@@ -131,6 +131,9 @@ applies with type 1.
 - Parallax only where a texture repeats (its coordinates span at least 1.5) and at most 0.25 units
   deep. On the intro's statue, whose texture is a sheet of patches that each belong to one place, the
   shift moved whole brows about, which looked like a shine sliding over the stone.
+- Where the line of sight meets the relief, `PastRelief` goes on toward the sun: what stands in the way casts a shadow into the
+  grooves. Surfaces without tangents and normal maps (the big rocks) have both now too, with the directions in which their paint
+  runs. shortcut: where two layers mix, their shadows count in equal parts.
 
 ## The game's shaders, translated
 
@@ -324,7 +327,7 @@ and in the game. From 17 to 18 ms of GPU time at 2560x1440 to about 6:
 
 `texture_packs/upscaled/` beside the program holds the textures four times as large in each direction, `textures/<name>.dds`
 for the game and `pictures/` to look at; `texture_packs/hd/` is the newer one, with the normal and specular maps too, made by
-PBRify, chosen by eye and by numbers among four networks (HDcube 4, GameAI 2.0, PBRify V3 and V4). `native_renderer_upscaled` (F1, or the F4 menu) switches between the game's own (0), the HD pack (1,
+a mix of networks chosen by eye and by numbers (see `tools/texture_pack/README.md`). `native_renderer_upscaled` (F1, or the F4 menu) switches between the game's own (0), the HD pack (1,
 the default) and the first pack (2) while it runs. The name is a hash of 64 samples of 16 bytes of the texture (`Content()` in native_renderer.cpp, the same in
 `tools/material_maps/extract.cpp`). `tools/texture_pack` makes the pack from a copy of the game.
 
@@ -388,7 +391,11 @@ stay traced.
 The colours of the vertices are light on the level but paint on figures. Leaving them out made Tree Rex twice as bright.
 Tracing switched off in a replay gives the game's own light: the quickest way to tell a wrong shader from wrong light.
 
-shortcut: some props (barrels) have the lamps too but are lit as the level is; loose stones turned white with it.
+Loose things (barrels, jars, gates, fruit) have the lamps too and are lit the same way. They still get dark in a traced
+shadow, which the game does not have there.
+
+What glows all over, as Hot Dog, is never darker than its paint under the game's lamps. With the bare paint as the limit its
+face was one flat red.
 
 ## Replays on another card
 

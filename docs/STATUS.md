@@ -141,7 +141,15 @@ Updated at the end of every session. Only record what a build actually did.
   longer bulges over the stones under it.
 - **Normal maps of the 66 character models**, 371 textures counted in their files: 138 have the game's, 230 one from the HD
   pack; of the other three one is a specular map and two have the game's on other parts. The pack is still being made.
-- Open: barrels are darker than the game's, for they stand in a traced shadow it lacks; parallax casts no shadows yet; Radiance Caching has only
+- **2026-12-22, built, seen in replayed frames only:** relief casts shadows into its own grooves (0.5 % of the pixels in two
+  frames). Hot Dog's face has the game's shading (53 % of it full red, before 75 %, the game 64 %). Barrels, jars and gates take the game's
+  lamps: closer in the three frames looked at, nothing turned white in 36. Sparkles along edges of what mirrors are gone (35 to
+  2 pixels in the frame that showed them).
+- **HD pack: every texture is made**, the 1286 of the interface with other networks (`tools/texture_pack/README.md`); all 12,506
+  files made with PBRify have the right size. PBRify V4 put a weave on smooth paint; the 4575 textures concerned are being made again.
+- The PC restarted by itself while three replays ran on the processor's graphics unit beside the pack's networks on the card; Windows
+  recorded AMD's driver as hung. One thing at a time since.
+- Open: barrels are darker than the game's, for they stand in a traced shadow it lacks; Radiance Caching has only
   run in replayed frames; a deep cave and mist in the shade have not been looked at.
 
 ## 2026-10-20: session log

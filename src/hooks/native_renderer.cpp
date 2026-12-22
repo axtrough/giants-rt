@@ -149,7 +149,7 @@ cbuffer Draw : register(b0) {
   row_major float4x4 old_from_view;  // to the view space of the frame before, with the mesh's own movement
   float painted_relief;  // for the normals, where the game has no normal map: how deep black paint lies under white, in texture coordinates
   uint relief_slot;  // for the normals, where the game has no normal map: the one the pack has, 0 for none
-  uint figure;  // 1: lit by the game's lamps and not by its baked light, see Lifted
+  uint figure;  // 1: a character or loose thing, lit by the game's lamps and not by its baked light, see Lifted
   float unused;
   float4 lamp_colors[3], to_lamps[3], lamp_ambient;
 };
@@ -225,7 +225,7 @@ constexpr char kPixelShader[] = R"(
 cbuffer Floats : register(b2) { float4 C[256]; };
 Texture2D heap[4096] : register(t0, space1);
 SamplerState samplers[9] : register(s0);
-static float3 to_eye;  // in tangent space
+static float3 to_eye, sunward;  // in tangent space
 static float2 shifts[2];
 static bool shifted[2] = {false, false};
 
@@ -249,7 +249,30 @@ float2 Parallax(int layer, float2 uv, float2 dx, float2 dy) {
   }
   return across;
 }
+// How much of the sun gets past the relief to where the line of sight meets it.
+float PastRelief(int layer, float2 uv, float2 dx, float2 dy) {
+  if (sunward.z <= 0) return 1;  // the surface is turned away
+  Texture2D maps = heap[layers[layer].slot];
+  const float2 across = sunward.xy / max(sunward.z, 0.2) * layers[layer].relief;
+  const float finest = max(min(length(dx), length(dy)), 1e-9), pixels = length(across) / finest;
+  if (pixels < 1) return 1;
+  float wide, high;
+  maps.GetDimensions(wide, high);
+  const float level = max(log2(finest * max(wide, high)), 0), from = maps.SampleLevel(samplers[0], uv, level).r;
+  const int steps = (int)clamp(ceil(pixels), 4, 16);
+  float over = 0;
+  for (int i = 1; i <= steps; ++i) {
+    const float up = (1 - from) * i / steps;
+    // The nearer what is in the way, the sharper its edge.
+    over = max(over, (maps.SampleLevel(samplers[0], uv + across * up, level).r - from - up) / max(up, 0.05));
+  }
+  return 1 - saturate(over * 3) * saturate(pixels - 1);
+}
+float3 Shown(float3 light) { return pow(max(light, 0), 1 / 2.2); }
 static float2 layer_uv[2];
+static float3 shade = 1;  // our light; ShadeBeforeFog multiplies it in
+static float3 unsunned = 0, sunned = 0;  // the traced light without the sun's, and that; linear
+static float past[2] = {1, 1};
 // The game's own light, which the shaders' constants are multiplied by: its lamps, 0 where the light is
 // traced, the sun's highlight, and what the sun adds to the relief of a baked surface before its colour.
 // mapped: the normal it would light, view space; see UseTracedLight.
@@ -268,6 +291,11 @@ float4 Fetch(int sampler_index, float2 uv) {
       shifts[layer] = layers[layer].relief.x > 0 && to_eye.z > 0 ? Parallax(layer, uv, dx, dy) : 0;
       shifted[layer] = true;
       layer_uv[layer] = uv + shifts[layer];
+      if (any(sunned > 0) && layers[layer].relief.x > 0) {
+        past[layer] = PastRelief(layer, layer_uv[layer], dx, dy);
+        // shortcut: two layers in equal parts; how much of each one sees only the game's shader knows.
+        shade = Shown(unsunned + sunned * (shifted[1 - layer] ? (past[0] + past[1]) / 2 : past[layer]));
+      }
     }
     uv += shifts[layer];
   }
@@ -285,10 +313,8 @@ float Highlight(int layer, float exponent, float cosine) {
   float k = clamp(pow(layers[layer].roughness / max(roughness, 0.05), 2), 0.25, 4);
   return exp2(exponent * k) * min(k, 1);
 }
-static float3 shade = 1;  // our light; ShadeBeforeFog multiplies it in
 static bool shaded = false;
 // The game mixes its light with the colours as they are shown.
-float3 Shown(float3 light) { return pow(max(light, 0), 1 / 2.2); }
 float Weight(float3 light) { return dot(light, float3(0.2126, 0.7152, 0.0722)); }
 static float4 around = 0;  // what is mirrored here, linear; alpha 0: nothing was traced
 static float mirror = 0;
@@ -349,11 +375,11 @@ float4 Stamp(float4 color, float2 uv, float3 n, float3 t, float3 b, float3 aroun
 }
 // The brightness of the paint as a height.
 float Painted(V v, float2 step, float level) {
-  return dot(heap[textures[0].x].SampleLevel(samplers[textures[0].y], v.values[0].xy + step, level).rgb, float3(0.3, 0.6, 0.1));
+  return dot(heap[textures[0].x].SampleLevel(samplers[textures[0].y], v.values[0].xy + shifts[0] + step, level).rgb, float3(0.3, 0.6, 0.1));
 }
 // The normal of the surface with that relief, after Mikkelsen's "Bump Mapping Unparametrized Surfaces on the GPU".
 float3 PaintedNormal(V v, float3 n) {
-  const float2 uv = v.values[0].xy, dx = ddx(uv), dy = ddy(uv);
+  const float2 unmoved = v.values[0].xy, dx = ddx(unmoved), dy = ddy(unmoved), uv = unmoved + shifts[0];
   const float3 px = ddx(v.eye), py = ddy(v.eye), r1 = cross(py, n), r2 = cross(n, px);
   const float on_paint = abs(dx.x * dy.y - dx.y * dy.x), whole = dot(px, r1);
   if (on_paint < 1e-14 || abs(whole) < 1e-14) return n;
@@ -376,10 +402,13 @@ float Behind(V v) {
 }
 // The level's light is what the game bakes, its figures have three lamps, one of them right above, which their shaders
 // double. How much more of the light that gets to a figure it takes for it to look as in the game under the open sky.
-float3 Lifted(float3 normal) {
+float3 Lamps(float3 normal) {
   float3 lit = lamp_ambient.rgb;
   for (int i = 0; i < 3; ++i) lit += lamp_colors[i].rgb * saturate(dot(normal, to_lamps[i].xyz));
-  return pow(2 * lit, 2.2) / max(sky_light.rgb + sun_light.rgb * saturate(dot(normal, to_sun.xyz)), 1e-3);
+  return lit;
+}
+float3 Lifted(float3 normal) {
+  return pow(2 * Lamps(normal), 2.2) / max(sky_light.rgb + sun_light.rgb * saturate(dot(normal, to_sun.xyz)), 1e-3);
 }
 // The traced light in the air at v, rgb from all around, a: how much of the sun is seen. As in AirLayer in
 // shaders/native_light.hlsl.
@@ -405,7 +434,15 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
   float3 t = v.tangent.xyz - n * dot(n, v.tangent.xyz);
   t = dot(t, t) > 1e-8 ? normalize(t) : 0;
   float3 b = cross(n, t) * (v.tangent.w < 0 ? -1 : 1), e = normalize(-v.eye);
+  if (!any(t) && layers[0].relief.x > 0) {  // no tangents: the way its paint runs
+    const float2 du = ddx(v.values[0].xy), dv = ddy(v.values[0].xy);
+    const float3 px = ddx(v.eye), py = ddy(v.eye), r1 = cross(py, n), r2 = cross(n, px);
+    const float whole = dot(px, r1) < 0 ? -1 : 1;
+    t = normalize((r1 * du.x + r2 * dv.x) * whole + 1e-20);
+    b = normalize((r1 * du.y + r2 * dv.y) * whole + 1e-20);
+  }
   to_eye = float3(dot(e, t), dot(e, b), dot(e, n));
+  sunward = float3(dot(to_sun.xyz, t), dot(to_sun.xyz, b), dot(to_sun.xyz, n));
   float4 o[16], more;
   layer_uv[0] = layer_uv[1] = 0;
   const float3 face = cross(ddy(v.eye), ddx(v.eye));  // toward the camera
@@ -425,7 +462,9 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     light = lerp(air.rgb, heap[light_slot].Load(int3(v.position.xy, 0)).rgb, close);
     reached = saturate(Weight(Shown(light + sun_light.rgb * 0.5 * seen)) / Weight(Shown(sky_light.rgb + sun_light.rgb * 0.25)));
     light *= lifted;
-    shade = Shown(light + sun * saturate(dot(surface, to_sun.xyz)) * seen);
+    unsunned = light;
+    sunned = sun * saturate(dot(surface, to_sun.xyz)) * seen;
+    shade = Shown(unsunned + sunned);
     lamp = 0;
     gloss = seen / max(Weight(shade), 0.1);  // shade is multiplied in after it
     relief = seen;
@@ -433,6 +472,15 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     // reflections if stone looks wrong when the camera turns.
     sheen = float4(Shown(light) / max(shade, 0.1), 0);
     around = heap[mirror_slot].Load(int3(v.position.xy, 0));
+    if (around.a > 0) {  // single rays that hit something bright sparkle along edges: no brighter than all but one near it
+      float3 most = 0, second = 0;
+      for (int i = 0; i < 4; ++i) {
+        const float3 there = heap[mirror_slot].Load(int3(v.position.xy + (i < 2 ? 2 : -2) * float2(i % 2, 1 - i % 2), 0)).rgb;
+        second = max(second, min(most, there));
+        most = max(most, there);
+      }
+      around.rgb = min(around.rgb, second);
+    }
     // Its blue is its own, with that of its vertex colours: under the light's yellow it would turn green.
     if (water) shade = Weight(shade) * 2;
   }
@@ -456,13 +504,15 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
       much += 0.5 - 0.25 * (heap[glow_slot].SampleLevel(samplers[textures[0].y], layer_uv[0] + dx * i + dy, 0).a +
                             heap[glow_slot].SampleLevel(samplers[textures[0].y], layer_uv[0] + dx * i - dy, 0).a);
     }
+    // A figure that glows all over, as Hot Dog, keeps the shape the game's lamps give it, or its face would be flat.
+    const float3 shaped = figure && much <= least_glow ? saturate(Lamps(any(mapped != 0) ? normalize(mapped) : n)) : 1;
     much = max(much, least_glow);
     if (kind == 6) return saturate(much);
     // What glows does not get dark in the shade: its own colour, not washed out to white. The 0.2 of coins is only for
     // their shimmer. What is white, as an eyeball, only half: it would lose its shape.
     const float3 lit = Fetch(0, v.values[0].xy).rgb * 2;
     const float most = max(lit.r, max(lit.g, lit.b)), pale = min(lit.r, min(lit.g, lit.b)) / max(most, 1e-3);
-    o[0].rgb = max(o[0].rgb, lit / max(most / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much) * (1 - 0.5 * pale * pale));
+    o[0].rgb = max(o[0].rgb, lit / max(most / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much) * (1 - 0.5 * pale * pale) * shaped);
   }
 #ifdef WRITES_DEPTH
   depth = more.x;
@@ -671,8 +721,7 @@ struct Constants {
 // shortcut: found by comparing the first level's pictures with the game's own; every level should be, once
 // others have been seen.
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
-// Those fit the level, whose light the game bakes; for its characters see Lifted.
-// shortcut: some props (barrels) have the lamps too, but loose stones would turn white.
+// Those fit the level, whose light the game bakes; for its characters and loose things (barrels, gates) see Lifted.
 // Light can be brighter than the display; both by eye.
 constexpr float kGlowStrength = 8, kSpriteStrength = 12;
 // How deep black paint lies under white, in texture coordinates. By eye: more makes the boulders' stone look crumpled.
@@ -2962,7 +3011,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (contents[3] && constants.traced) constants.shiny = solid && !opaque ? 3 : MapsOf(contents[3]).shiny;
     const Maps* const inside = contents[0] && contents[1] && solid && constants.traced ? &MapsOf(contents[0]) : nullptr;
     if (inside && inside->glows) constants.cracks = kCracks;
-    if (constants.traced && pixel.lit && skinned) {
+    if (constants.traced && pixel.lit) {
       constants.figure = 1;
       constants.baked_offset = -1;  // the colours of its vertices are paint, Tree Rex's darken him by half
       for (int k = 0; k < 3; ++k) {
@@ -2980,7 +3029,8 @@ void Renderer::Render(CapturedFrame& frame) {
     if (painted && constants.traced) constants.least_glow = strength;
     for (int i = 0; i < 2; ++i) {
       // A layer: its diffuse texture in sampler 0 or 1, its normal map in 4 or 8.
-      if (!contents[i] || !((pixel.textures >> (i ? 8 : 4)) & 1)) continue;
+      const bool bumps = (pixel.textures >> (i ? 8 : 4)) & 1;
+      if (!contents[i] || !(bumps || (!i && opaque && solid && !over && draw.layer_share == 1))) continue;
       const Maps& maps = MapsOf(contents[i]);
       if (!maps.slot) continue;
       if (maps.water) {

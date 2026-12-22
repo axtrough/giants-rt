@@ -2,7 +2,7 @@
 
 Usage: make_pack.py [--interface] <pack folder> <extracted folder>...     (make_pack.py --test: self-check)
 
---interface: only what is made for the interface, with Upscayl; without it all else, with PBRify.
+--interface: only what is made for the interface, with HDcube and Upscayl; without it all else, with PBRify.
 
 The extracted folders come from ../material_maps/extract.cpp. Writes
   <pack>/textures/<key>.dds             what the native renderer shows (native_renderer_upscaled)
@@ -25,10 +25,15 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 UPSCAYL = 'C:/Program Files/Upscayl/resources'
 # Compared on the game's textures, by eye and by how well each brings shrunken ones back: PBRify V4 is made for old games'
-# textures and gives stone, wood and dirt their grain; V3 is truest, for maps where nothing may be made up. Of Upscayl's
-# seven, standard has the smoothest edges, for the interface; digital-art outlines what has no
-# outline and smears stone, high-fidelity stays soft, the others sharpen the squares of the texture compression.
+# textures and gives stone, wood and dirt their grain; V3 is truest, for maps where nothing may be made up. For the
+# interface HDcube has the smoothest edges, but leaves soft pictures soft; Upscayl's standard model does not. UltraSharp
+# is truest for see-through parts, but in colours it sharpens the squares of the texture compression.
 MODEL = 'upscayl-standard-4x'
+# On smooth paint, such as skies, V4 makes up a weave and cracks, so V3 is shown there. How much fine detail the game's
+# paint needs for that to end and for V4 alone; by eye.
+SMOOTH, GRAINY = 0.6, 1.2
+DRAWN, DRAWN_ALPHA = 'hdcube4', 'ultrasharp2'
+SOFT = 1.2  # how much steeper Upscayl's edges must be for its picture to be taken; by eye, from 100 textures
 ALPHA = 'pbrify_v3'
 NETWORKS = {'paint': 'pbrify_v4', 'normal': ALPHA, 'specular': ALPHA}  # models/<name>.onnx, see README.md
 SCREEN = re.compile(r'ui_|/ui/|cardgame|font')  # in the path of what is made for the interface
@@ -109,9 +114,11 @@ def load(name):
         session = onnxruntime.InferenceSession(f'{HERE}/models/{name}.onnx', options,
                                                providers=[('DmlExecutionProvider', {'device_id': '0'})])
 
+    given = session.get_inputs()[0].name
+
     def run(x):
         with ONE_AT_A_TIME:
-            return session.run(None, {'x': x})[0]
+            return session.run(None, {given: x})[0]
     return run
 
 
@@ -121,6 +128,33 @@ def upscale(work):
                              UPSCAYL + '/models', '-n', MODEL, '-f', 'png'], capture_output=True, text=True)
     if result.returncode:
         raise SystemExit('Upscayl failed: ' + result.stderr[-500:])
+
+
+def around(a, radius):
+    """The mean around each texel; the picture goes on at the other side."""
+    for axis in (0, 1):
+        a = sum(np.roll(a, by, axis) for by in range(-radius, radius + 1)) / (2 * radius + 1)
+    return a
+
+
+def grain(a):
+    """How much V4 is to show, 0 to 1, at each texel of the game's paint."""
+    grey = a.astype(float).mean(2)
+    fine = np.sqrt(around((grey - around(grey, 1)) ** 2, 2))
+    # The least of what is near: one edge in smooth paint is no grain.
+    fine = np.min([np.roll(fine, (y, x), (0, 1)) for y in (-4, 0, 4) for x in (-4, 0, 4)], 0)
+    return np.clip((fine - SMOOTH) / (GRAINY - SMOOTH), 0, 1)
+
+
+def mixed(grainy, smooth, a):
+    share = np.asarray(Image.fromarray(grain(a).astype(np.float32)).resize(grainy.shape[1::-1], Image.BILINEAR))[..., None]
+    return (own_colours(grainy.astype(float), a) * share + own_colours(smooth.astype(float), a) * (1 - share)).round().clip(0, 255).astype(np.uint8)
+
+
+def edges(a, seen):
+    """How steep the steepest edges are in what is seen of a picture."""
+    grey = a.astype(float).mean(2) * seen
+    return np.percentile(np.hypot(np.diff(grey, axis=0)[:, :-1], np.diff(grey, axis=1)[:-1]), 97)
 
 
 def finish(job, work, pack, relief):
@@ -216,7 +250,7 @@ def main(pack, folders, interface):
         print(f'{done} of {len(jobs)}', flush=True)
 
     # One batch is written while the graphics card works on the next.
-    before = None
+    before, soft = None, 0
     with concurrent.futures.ThreadPoolExecutor(1) as behind:
         for start in range(0, len(jobs), BATCH):
             batch = jobs[start:start + BATCH]
@@ -224,24 +258,37 @@ def main(pack, folders, interface):
             for sub in ('in', 'out', 'raw'):
                 shutil.rmtree(f'{work}/{sub}', ignore_errors=True)
                 os.makedirs(f'{work}/{sub}')
+            drawn = {}
             for key, path, name, kind in batch:
                 a = np.asarray(Image.open(path).convert('RGBA'))
                 if kind == 'normal':
                     a = np.dstack((directions(a), a[..., 3] * 0 + 255))
                 parts = [('c', a[..., :3])] + ([('a', a[..., 3:].repeat(3, 2))] if np.ptp(a[..., 3]) else [])
                 for part, texels in parts:
-                    if interface:
-                        Image.fromarray(pad(texels)).save(f'{work}/in/{key}{part}.png', compress_level=1)
+                    if interface and part == 'c':
+                        Image.fromarray(pad(texels)).save(f'{work}/in/{key}c.png', compress_level=1)
+                        drawn[key] = enlarge(network(DRAWN), pad(texels)), pad(a[..., 3])
                     else:
-                        big = enlarge(network(ALPHA if part == 'a' else NETWORKS[kind]), pad(texels))
+                        big = enlarge(network((DRAWN_ALPHA if interface else ALPHA) if part == 'a' else NETWORKS[kind]), pad(texels))
+                        if kind == 'paint' and part == 'c':
+                            big = mixed(big, enlarge(network(ALPHA), pad(texels)), pad(texels))
                         Image.fromarray(big).save(f'{work}/out/{key}{part}.png', compress_level=1)
             if interface:
                 upscale(work)
+            for key, (big, seen) in drawn.items():
+                file = f'{work}/out/{key}c.png'
+                seen = seen.repeat(4, 0).repeat(4, 1) / 255
+                if edges(np.asarray(Image.open(file).convert('RGB')), seen) > SOFT * (edges(big, seen) + 0.5):
+                    soft += 1
+                else:
+                    Image.fromarray(big).save(file, compress_level=1)
             if before:
                 before.result()
             before = behind.submit(complete, batch, work, start + len(batch))
         if before:
             before.result()
+    if interface:
+        print(f'{soft} with Upscayl, the others with HDcube')
     shutil.rmtree(pack + '/work', ignore_errors=True)
 
 
@@ -260,6 +307,11 @@ def test():
         ['normal', 'specular', None, 'paint', 'paint']
     assert kind_of('odd.png', {'normal'}) == 'normal' and kind_of('spec_box.png', {'paint'}) == 'paint'
     assert (directions(np.full((1, 1, 4), 128, np.uint8))[0, 0] >= (127, 127, 254)).all()
+    step = np.zeros((8, 8, 3)); step[:, 4:] = 200
+    assert edges(step, np.ones((8, 8))) > 1.2 * edges(np.asarray(Image.fromarray(step.astype(np.uint8)).resize((4, 4)).resize((8, 8), 2)), np.ones((8, 8)))
+    assert edges(step, np.zeros((8, 8))) == 0
+    speckles = np.random.default_rng(1).integers(90, 110, (32, 32, 1)).repeat(3, 2)
+    assert grain(speckles).min() > 0.9 and grain(ramp[..., None].repeat(3, 2))[:, 8:-8].max() == 0 and grain(step.repeat(4, 0).repeat(4, 1)).max() == 0
     print('ok')
 
 
