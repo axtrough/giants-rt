@@ -1,0 +1,298 @@
+// The light of the native renderer (../native_shadows.cpp), ray traced from the depth and the normals of
+// the scene: how much of the sun's disc each point sees, and what comes to it from the sky and, off up to
+// two other surfaces, from the sun and the sky. In linear units: 1 lights a white surface to white. What
+// comes to it is noisy; it is averaged over the frames before and then over its surroundings.
+//
+// Built into native_light_cs.h, in this folder, with the Windows SDK's compiler:
+//   dxc -T cs_6_5 -E main -O3 -Fh native_light_cs.h -Vn kNativeLightShader native_light.hlsl
+
+cbuffer Frame : register(b0) {
+  row_major float4x4 world_from_view;
+  row_major float4x4 old_from_view;  // the view space of the frame before
+  float2 projection;                 // its scale
+  float2 depth_terms;                // the projection's [2][2] and [3][2]
+  float3 to_sun;                     // view space
+  float sun_radius;                  // of the disc, at distance 1
+  float3 sun_light;
+  float unused;
+  float3 sky_light;  // the average over all directions
+  float unused_too;
+  uint2 size;
+  uint number;  // of the frame
+  uint fresh;   // 1: nothing from the frame before
+  uint depth_slot, normals_slot, sky_slot, first_slot;
+};
+cbuffer Pass : register(b1) {
+  uint mode;   // see main
+  uint apart;  // the pixels between samples
+  uint from, to, old;  // pictures, counted from first_slot
+};
+
+RaytracingAccelerationStructure scene : register(t0);  // view space
+struct Caster {
+  uint triangles;  // byte offset of the first, 16 bytes each, see Surfaces in native_shadows.cpp
+  uint slot, sampler_index;
+  float alpha_cut;  // 0: solid
+  uint indices;     // of a mesh the GPU deforms: its first one. ~0: the mesh keeps its shape
+  uint vertices;    // byte offset of the deformed positions
+};
+StructuredBuffer<Caster> casters : register(t1);  // by instance ID + geometry
+ByteAddressBuffer kept_triangles : register(t2), deformed_triangles : register(t3);
+ByteAddressBuffer deformed_vertices : register(t4), deformed_indices : register(t5);
+Texture2D textures[4096] : register(t0, space1);
+RWTexture2D<float4> pictures[9] : register(u0, space2);
+SamplerState samplers[9] : register(s0);
+
+static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kSkyAverage = 8;  // as in NativeShadows
+static const float kLongestMemory = 32;                                // frames
+
+float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
+  const float d = textures[depth_slot].Load(int3(clamp(pixel, 0, int2(size) - 1), 0)).x;
+  return d >= 1 ? 0 : depth_terms.y / (d + depth_terms.x);
+}
+float3 Position(int2 pixel, float w) {
+  return float3(((pixel + 0.5) / size * 2 - 1) * float2(1, -1) / projection * w, -w);
+}
+float4 Picture(uint picture, int2 pixel) { return textures[NonUniformResourceIndex(first_slot + picture)].Load(int3(pixel, 0)); }
+float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// Three random numbers from three whole ones (pcg3d by Jarzynski and Olano).
+float3 Random(uint3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return (v >> 8) / 16777216.0;
+}
+
+uint4 Triangle(Caster caster, uint index) {
+  const uint at = caster.triangles + index * 16;
+  return caster.indices == ~0u ? kept_triangles.Load4(at) : deformed_triangles.Load4(at);
+}
+float4 Texel(Caster caster, uint4 corners, float2 barycentrics) {
+  const float2 a = f16tof32(uint2(corners.x, corners.x >> 16)), b = f16tof32(uint2(corners.y, corners.y >> 16)),
+               c = f16tof32(uint2(corners.z, corners.z >> 16));
+  return textures[NonUniformResourceIndex(caster.slot)].SampleLevel(
+      samplers[NonUniformResourceIndex(caster.sampler_index)],
+      a * (1 - barycentrics.x - barycentrics.y) + b * barycentrics.x + c * barycentrics.y, 0);
+}
+bool Solid(uint caster_index, uint triangle_index, float2 barycentrics) {
+  const Caster caster = casters[caster_index];
+  const uint4 corners = Triangle(caster, triangle_index);
+  const float3 alpha = (corners.w >> uint3(16, 21, 26) & 31) / 31.0;
+  return Texel(caster, corners, barycentrics).a *
+             dot(alpha, float3(1 - barycentrics.x - barycentrics.y, barycentrics)) >= caster.alpha_cut;
+}
+#define FIND(query)                                                                                          \
+  while (query.Proceed()) {                                                                                  \
+    if (Solid(query.CandidateInstanceID() + query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(), \
+              query.CandidateTriangleBarycentrics())) {                                                      \
+      query.CommitNonOpaqueTriangleHit();                                                                    \
+    }                                                                                                        \
+  }
+
+bool Blocked(float3 origin, float3 direction) {
+  RayDesc ray = {origin, 0, direction, 10000};
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, 255, ray);
+  FIND(query)
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
+struct Surface {
+  float along;  // the ray; 0: nothing
+  float3 normal, albedo;
+};
+Surface Nearest(float3 origin, float3 direction) {
+  Surface found = (Surface)0;
+  RayDesc ray = {origin, 0, direction, 10000};
+  RayQuery<RAY_FLAG_NONE> query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, 255, ray);
+  FIND(query)
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return found;
+  found.along = max(query.CommittedRayT(), 1e-6);
+  const Caster caster = casters[query.CommittedInstanceID() + query.CommittedGeometryIndex()];
+  const uint index = query.CommittedPrimitiveIndex();
+  const uint4 corners = Triangle(caster, index);
+  if (caster.indices == ~0u) {
+    float3 n = float3((int2(corners.w << 24, corners.w << 16) >> 24) / 127.0, 0);
+    n.z = 1 - abs(n.x) - abs(n.y);
+    if (n.z < 0) n.xy = (1 - abs(n.yx)) * select(n.xy < 0, -1, 1);
+    found.normal = mul((float3x3)query.CommittedObjectToWorld3x4(), n);
+  } else {
+    float3 p[3];
+    for (uint i = 0; i < 3; ++i) {
+      const uint which = caster.indices + index * 3 + i;
+      const uint vertex = deformed_indices.Load(which / 2 * 4) >> (which % 2 * 16) & 0xFFFF;
+      p[i] = asfloat(deformed_vertices.Load3(caster.vertices + vertex * 12));
+    }
+    found.normal = cross(p[1] - p[0], p[2] - p[0]);
+  }
+  found.normal = normalize(found.normal + float3(0, 0, 1e-12));
+  if (dot(found.normal, direction) > 0) found.normal = -found.normal;
+  // The game shows its textures twice as bright as they are.
+  const float3 seen = caster.slot ? Texel(caster, corners, query.CommittedTriangleBarycentrics()).rgb * 2 : 0.6;
+  found.albedo = min(pow(max(seen, 0), 2.2), 0.9);
+  return found;
+}
+
+// The sky is painted on the six sides of a box around the camera, side by side (Renderer::Render).
+float SkyPaint(float2 at) {
+  return Luminance(pow(max(textures[sky_slot].SampleLevel(samplers[8], at, 0).rgb, 0), 2.2));
+}
+// Its light: bright where the paint is, in the colour the level's shade has. The paint's own colour would
+// not do: the game lights a level under an orange sky in violet.
+float3 Sky(float3 direction) {
+  const float3 d = mul(direction, (float3x3)world_from_view), size_of = abs(d);
+  const uint axis = size_of.x > max(size_of.y, size_of.z) ? 0 : size_of.y > size_of.z ? 1 : 2;
+  const uint side = axis * 2 + (d[axis] < 0);
+  const float2 at = clamp(float2(d[(axis + 1) % 3], -d[(axis + 2) % 3]) / size_of[axis], -0.99, 0.99) * 0.5 + 0.5;
+  return SkyPaint(float2((side + at.x) / 6, at.y)) / Picture(kSkyAverage, 0).x * sky_light;
+}
+float SkyAverage() {
+  float2 sum = 1e-6;
+  for (uint i = 0; i < 6 * 16 * 16; ++i) {
+    const float2 at = (float2(i % 16, i / 16 % 16) + 0.5) / 16, off = at * 2 - 1;
+    sum += float2(SkyPaint(float2((i / 256 + at.x) / 6, at.y)), 1) * pow(1 + dot(off, off), -1.5);  // what it fills of the view
+  }
+  return sum.x / sum.y;
+}
+
+float3 Around(float3 axis, float2 random, float widest) {  // on a disc of that radius, as light counts
+  const float3 side = normalize(cross(axis, abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
+  const float r = sqrt(random.x) * widest, angle = random.y * 6.2831853;
+  return normalize((side * cos(angle) + cross(axis, side) * sin(angle)) * r + axis * (widest < 1 ? 1 : sqrt(max(1 - r * r, 0))));
+}
+
+float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
+  float3 sum = 0, through = 1;
+  // shortcut: light off three surfaces or more is left out; reuse the light found last frame if caves are too dark.
+  for (uint bounce = 0; bounce < 2; ++bounce) {
+    const float3 random = Random(uint3(pixel, number * 4 + bounce));
+    const float3 direction = Around(normal, random.xy, 1);
+    const Surface hit = Nearest(origin, direction);
+    if (hit.along <= 0) return sum + through * Sky(direction);
+    through *= hit.albedo;
+    normal = hit.normal;
+    origin += direction * hit.along;
+    origin += (normal - direction) * (0.01 + 0.0005 * length(origin));
+    const float facing = dot(normal, to_sun);
+    if (facing > 0 && !Blocked(origin, Around(to_sun, Random(uint3(pixel, number * 4 + 2 + bounce)).xy, sun_radius))) {
+      sum += through * sun_light * facing;
+    }
+  }
+  return sum;
+}
+
+float2 Check(float3 eye) {  // do rays meet the surfaces drawn?
+  const Surface hit = Nearest(0, normalize(eye));
+  return hit.along > 0 ? float2(abs(hit.along - length(eye)) < 0.02 + 0.005 * length(eye), 1) : 0;
+}
+
+void Trace(uint2 pixel, float w, bool check) {
+  const float3 eye = Position(pixel, w);
+  if (check) {
+    pictures[kSun][pixel] = float4(Check(eye), 0, 0);
+    return;
+  }
+  // Off the surface, toward the camera.
+  const float3 normal = normalize(textures[normals_slot].Load(int3(pixel, 0)).xyz + float3(0, 0, 1e-6));
+  const float3 origin = eye - normalize(eye) * (0.02 + 0.002 * w);
+  // Interleaved gradient noise: neighbours look at different points of the disc, the same ones each frame.
+  const float noise = frac(52.9829189 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
+  static const int kRays = 2;
+  float seen = 0;
+  for (int i = 0; i < kRays; ++i) {
+    seen += !Blocked(origin, Around(to_sun, float2((i + noise) / kRays, frac((i + noise) * 0.381966)), sun_radius));
+  }
+  pictures[kSunRaw][pixel] = seen / kRays;
+  float3 light = Arriving(origin, normal, pixel);
+  light *= min(1, 4 / max(Luminance(light), 1e-4));  // single bright paths would leave specks
+  pictures[kRaw][pixel] = float4(light, 1);
+}
+
+// Only over pixels at about the same distance.
+void SmoothSun(int2 pixel, float w) {
+  float2 sum = 0;
+  for (int y = -2; y <= 2; ++y) {
+    for (int x = -2; x <= 2; ++x) {
+      const int2 at = pixel + int2(x, y);
+      if (any(at < 0) || any(at >= int2(size))) continue;
+      if (abs(Distance(at) - w) < 0.02 * w) sum += float2(Picture(kSunRaw, at).x, 1);
+    }
+  }
+  pictures[kSun][pixel] = sum.x / sum.y;
+}
+
+// Mixes in what was found there in the frames before. a: how many frames that is.
+void Remember(int2 pixel, float w) {
+  const float3 light = Picture(from, pixel).rgb;
+  const float4 before = mul(float4(Position(pixel, w), 1), old_from_view);
+  float4 sum = 0;
+  float weights = 0;
+  if (!fresh && before.z < 0) {
+    const float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size - 0.5;
+    const int2 corner = int2(floor(place));
+    const float2 part = place - corner;
+    for (int i = 0; i < 4; ++i) {
+      const int2 step = int2(i & 1, i >> 1), at = corner + step;
+      if (any(at < 0) || any(at >= int2(size))) continue;
+      if (abs(Picture(kOldDistance, at).x + before.z) > 0.015 * w) continue;
+      const float2 share = lerp(1 - part, part, step);
+      const float weight = share.x * share.y;
+      sum += Picture(old, at) * weight;
+      weights += weight;
+    }
+  }
+  const bool moving = textures[normals_slot].Load(int3(pixel, 0)).a > 0.75;
+  const float frames = weights > 0.01 ? min(sum.a / weights + 1, moving ? 8 : kLongestMemory) : 1;
+  pictures[to][pixel] = float4(lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames), frames);
+}
+
+// Over the same surface, wider with each pass.
+void Smooth(int2 pixel, float w) {
+  const float3 normal = textures[normals_slot].Load(int3(pixel, 0)).xyz, here = Position(pixel, w);
+  const float4 center = Picture(from, pixel);
+  float3 sum = center.rgb;
+  float weights = 1;
+  for (int y = -1; y <= 1; ++y) {
+    for (int x = -1; x <= 1; ++x) {
+      const int2 at = pixel + int2(x, y) * int(apart);
+      if ((!x && !y) || any(at < 0) || any(at >= int2(size))) continue;
+      const float there = Distance(at);
+      if (there <= 0) continue;
+      const float off = abs(dot(normal, Position(at, there) - here)) / (0.003 * w * (1 + apart * 0.25));
+      const float alike = saturate(dot(normal, textures[normals_slot].Load(int3(at, 0)).xyz));
+      const float weight = (x && y ? 0.5 : 0.75) * exp(-off) * pow(alike, 16);
+      sum += Picture(from, at).rgb * weight;
+      weights += weight;
+    }
+  }
+  pictures[to][pixel] = float4(sum / weights, center.a);
+}
+
+// mode 0: trace, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
+// 6: the average of the sky
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (any(id.xy >= size)) return;
+  if (mode == 6) {
+    if (!any(id)) pictures[kSkyAverage][id.xy] = SkyAverage();
+    return;
+  }
+  const float w = Distance(id.xy);
+  if (mode == 5) {
+    pictures[kOldDistance][id.xy] = w;
+  } else if (w <= 0) {
+    if (mode < 3) pictures[mode ? kSun : kSunRaw][id.xy] = mode != 1;
+    if (mode == 0 || mode > 2) pictures[mode ? to : kRaw][id.xy] = 0;
+  } else if (mode < 2) {
+    Trace(id.xy, w, mode == 1);
+  } else if (mode == 2) {
+    SmoothSun(id.xy, w);
+  } else if (mode == 3) {
+    Remember(id.xy, w);
+  } else {
+    Smooth(id.xy, w);
+  }
+}

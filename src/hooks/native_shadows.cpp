@@ -11,13 +11,13 @@
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 
-#include "shaders/native_shadow_cs.h"
+#include "shaders/native_light_cs.h"
 
 namespace {
 
 using native_capture::CapturedDraw;
 
-constexpr UINT kLevelMask = 1, kMovingMask = 2;  // as in shaders/native_shadow.hlsl
+constexpr UINT kLevelMask = 1, kMovingMask = 2;
 constexpr float kSunRadius = 0.01f;              // twice the real sun's: the game's is a low, big one
 
 uint32_t Load32(const uint8_t* big_endian) {
@@ -59,6 +59,8 @@ std::vector<uint16_t> Triangles(const CapturedDraw& draw) {
   return indices;
 }
 
+constexpr uint32_t kTriangleBytes = 128 << 20;  // eight million: a level has some hundred thousand
+
 // Six floats per triangle: the texture coordinates of its corners.
 std::vector<float> Coordinates(const CapturedDraw& draw, const std::vector<uint16_t>& indices) {
   std::vector<float> out(indices.size() * 2);
@@ -71,6 +73,48 @@ std::vector<float> Coordinates(const CapturedDraw& draw, const std::vector<uint1
     const uint32_t halves = Load32(&draw.vertex_data[at]);
     out[i * 2] = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(halves >> 16));
     out[i * 2 + 1] = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(halves));
+  }
+  return out;
+}
+
+// What rays need to know of each triangle, as Caster::triangles in shaders/native_light.hlsl: the texture
+// coordinates of its corners, two halves each; its normal, folded onto a square of two signed bytes, and
+// the alpha of its corners in 5 bits each. xyz: the positions, null: no normals. fades: the alpha counts.
+std::vector<uint32_t> Surfaces(const CapturedDraw& draw, const std::vector<uint16_t>& indices, const float* xyz,
+                               bool fades) {
+  std::vector<uint32_t> out(indices.size() / 3 * 4);
+  const auto* element = Element(draw, 5, 0x2A);
+  const size_t offset = element ? draw.format.Offset(*element, draw.vertex_count) : 0,
+               stride = element ? draw.format.Stride(*element) : 0;
+  const auto* color = fades ? Element(draw, 4, 5) : nullptr;
+  const size_t color_offset = color ? draw.format.Offset(*color, draw.vertex_count) : 0,
+               color_stride = color ? draw.format.Stride(*color) : 0;
+  for (size_t i = 0; i < indices.size() / 3; ++i) {
+    for (int corner = 0; corner < 3; ++corner) {
+      const size_t at = color_offset + indices[i * 3 + corner] * color_stride;
+      const uint32_t alpha = color && at < draw.vertex_data.size() ? draw.vertex_data[at] >> 3 : 31;
+      out[i * 4 + 3] |= alpha << (16 + 5 * corner);
+    }
+    for (int corner = 0; element && corner < 3; ++corner) {
+      const size_t at = offset + indices[i * 3 + corner] * stride;
+      if (at + 4 <= draw.vertex_data.size()) out[i * 4 + corner] = _rotl(Load32(&draw.vertex_data[at]), 16);
+    }
+    if (!xyz) continue;
+    const float *a = xyz + indices[i * 3] * 3, *b = xyz + indices[i * 3 + 1] * 3, *c = xyz + indices[i * 3 + 2] * 3;
+    float n[3], length = 0;
+    for (int k = 0; k < 3; ++k) {
+      const int l = (k + 1) % 3, m = (k + 2) % 3;
+      n[k] = (b[l] - a[l]) * (c[m] - a[m]) - (b[m] - a[m]) * (c[l] - a[l]);
+      length += std::fabs(n[k]);
+    }
+    if (!(length > 0)) continue;
+    float flat[2] = {n[0] / length, n[1] / length};
+    if (n[2] < 0) {
+      const float x = flat[0], y = flat[1];
+      flat[0] = std::copysign(1 - std::fabs(y), x);
+      flat[1] = std::copysign(1 - std::fabs(x), y);
+    }
+    for (int k = 0; k < 2; ++k) out[i * 4 + 3] |= (int(std::lround(flat[k] * 127)) & 255) << (8 * k);
   }
   return out;
 }
@@ -209,46 +253,35 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
   width_ = width;
   height_ = height;
 
-  D3D12_DESCRIPTOR_RANGE ranges[4] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 3, 0},
-                                      {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0},
-                                      {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4096, 0, 1},
+  D3D12_DESCRIPTOR_RANGE ranges[3] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4096, 0, 1},
+                                      {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kPictures, 0, 2},
                                       {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 9, 0, 0}};
-  D3D12_ROOT_PARAMETER parameters[8] = {};
-  parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  parameters[0].Constants = {0, 0, 11};
+  D3D12_ROOT_PARAMETER parameters[11] = {};
+  parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+  parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  parameters[1].Constants = {1, 0, 5};
+  for (UINT i = 0; i < 6; ++i) {
+    parameters[2 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    parameters[2 + i].Descriptor = {i, 0};
+  }
   for (UINT i = 0; i < 3; ++i) {
-    parameters[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[1 + i].Descriptor = {i, 0};
+    parameters[8 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[8 + i].DescriptorTable = {1, &ranges[i]};
   }
-  for (UINT i = 0; i < 4; ++i) {
-    parameters[4 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[4 + i].DescriptorTable = {1, &ranges[i]};
-  }
-  const D3D12_ROOT_SIGNATURE_DESC root_desc = {8, parameters};
+  const D3D12_ROOT_SIGNATURE_DESC root_desc = {11, parameters};
   ComPtr<ID3DBlob> blob, errors;
   CHECK(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors));
   CHECK(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
                                     IID_PPV_ARGS(&root_signature_)));
   D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {};
   pipeline.pRootSignature = root_signature_.Get();
-  pipeline.CS = {kNativeShadowShader, sizeof(kNativeShadowShader)};
+  pipeline.CS = {kNativeLightShader, sizeof(kNativeLightShader)};
   CHECK(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipeline_)));
 
-  D3D12_HEAP_PROPERTIES default_heap = {D3D12_HEAP_TYPE_DEFAULT};
-  D3D12_RESOURCE_DESC desc = {};
-  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-  desc.Width = width;
-  desc.Height = height;
-  desc.DepthOrArraySize = desc.MipLevels = 1;
-  desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  desc.SampleDesc.Count = 1;
-  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-  CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
-                                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                        IID_PPV_ARGS(&traced_)));
-  CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
-                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                        IID_PPV_ARGS(&result_)));
+  triangles_ = Create(kTriangleBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+  if (!triangles_) return false;
+  unused_[0] = kTriangleBytes;
+
   const SIZE_T step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   auto slot = [&](UINT index) {
     D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
@@ -256,40 +289,75 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
     return handle;
   };
   D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
-  view.Format = desc.Format;
   view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
   view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
   view.Texture2D.MipLevels = 1;
-  device->CreateShaderResourceView(result_.Get(), &view, slot(kResultSlot));
-  device->CreateShaderResourceView(traced_.Get(), &view, slot(kTracedSlot));
+  D3D12_HEAP_PROPERTIES default_heap = {D3D12_HEAP_TYPE_DEFAULT};
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = desc.MipLevels = 1;
+  desc.SampleDesc.Count = 1;
+  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  for (UINT i = 0; i < kPictures; ++i) {
+    desc.Format = view.Format = i == kOldDistance          ? DXGI_FORMAT_R32_FLOAT
+                                : i == kSun                ? DXGI_FORMAT_R8G8_UNORM  // the check needs two
+                                : i == kSunRaw             ? DXGI_FORMAT_R8_UNORM
+                                                           : DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (i == kSkyAverage) desc.Width = desc.Height = 1;  // the last
+    states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
+                                          IID_PPV_ARGS(&pictures_[i])));
+    device->CreateShaderResourceView(pictures_[i].Get(), &view, slot(i));
+    device->CreateUnorderedAccessView(pictures_[i].Get(), nullptr, nullptr, slot(kTargetSlots + i));
+  }
   view.Format = DXGI_FORMAT_R32_FLOAT;
   device->CreateShaderResourceView(depth, &view, slot(kDepthSlot));
-  device->CreateUnorderedAccessView(traced_.Get(), nullptr, nullptr, slot(kTracedTargetSlot));
-  device->CreateUnorderedAccessView(result_.Get(), nullptr, nullptr, slot(kResultTargetSlot));
   return true;
+}
+
+bool NativeShadows::Take(uint32_t bytes, uint32_t& at) {
+  const auto piece = std::find_if(unused_.begin(), unused_.end(), [&](const auto& p) { return p.second >= bytes; });
+  if (piece == unused_.end()) return false;
+  at = piece->first;
+  const uint32_t left = piece->second - bytes;
+  unused_.erase(piece);
+  if (left) unused_[at + bytes] = left;
+  return true;
+}
+
+void NativeShadows::Return(const Mesh& mesh) {
+  if (!mesh.triangle_bytes) return;
+  auto piece = unused_.emplace(mesh.triangles, mesh.triangle_bytes).first;
+  if (const auto next = std::next(piece); next != unused_.end() && piece->first + piece->second == next->first) {
+    piece->second += next->second;
+    unused_.erase(next);
+  }
+  if (piece == unused_.begin()) return;
+  if (const auto before = std::prev(piece); before->first + before->second == piece->first) {
+    before->second += piece->second;
+    unused_.erase(piece);
+  }
 }
 
 void NativeShadows::Begin() {
   ++frame_;
   // Level meshes stay, see AddUnseen.
   std::erase_if(meshes_, [&](const auto& entry) {
-    return !entry.second->level && entry.second->last_frame + 60 < frame_;
+    const bool old = !entry.second->level && entry.second->last_frame + 60 < frame_;
+    if (old) Return(*entry.second);
+    return old;
   });
   instances_.clear();
   placed_.clear();
   casters_.clear();
   skinned_casters_.clear();
-  coordinates_.clear();
+  skinned_triangles_.clear();
   skinned_indices_.clear();
   skinned_geometry_.clear();
   skinned_bytes_ = 0;
   level_drawn_ = unseen_ = moving_ = 0;
-}
-
-uint32_t NativeShadows::AddCaster(const CutOut& cut_out, const std::vector<float>& coordinates) {
-  casters_.push_back({uint32_t(coordinates_.size() * 4), cut_out.slot, cut_out.sampler, cut_out.cut});
-  if (cut_out.slot) coordinates_.insert(coordinates_.end(), coordinates.begin(), coordinates.end());
-  return uint32_t(casters_.size() - 1);
 }
 
 void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask) {
@@ -299,15 +367,15 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
       instance.Transform[row][column] = view_from_model[column * 4 + row];
     }
   }
-  instance.InstanceID = AddCaster(mesh.cut_out, mesh.coordinates);
+  instance.InstanceID = UINT(casters_.size());
+  casters_.push_back({mesh.triangles, mesh.look.slot, mesh.look.sampler, mesh.look.cut});
   instance.InstanceMask = mask;
-  instance.InstanceContributionToHitGroupIndex = mask;  // for the shader to tell a hit's
   instance.AccelerationStructure = mesh.structure->GetGPUVirtualAddress();
   instances_.push_back(instance);
 }
 
 void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_model[16], bool level,
-                             const CutOut& cut_out) {
+                             const Look& look) {
   const auto* position = Element(draw, 0, 2);
   if (!position || !Usable(draw)) return;
   // The device's vertex stream 0 is fetch constant 95.
@@ -315,7 +383,7 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
   const uint64_t content = Content(draw.vertex_data.data(), draw.vertex_data.size());
   uint64_t key = Content(reinterpret_cast<const uint8_t*>(draw.index_data.data()), draw.index_data.size() * 2);
   for (uint64_t word : {uint64_t(address), uint64_t(draw.vertex_count), uint64_t(draw.first_index),
-                        uint64_t(draw.index_count), content, uint64_t(cut_out.slot != 0)}) {
+                        uint64_t(draw.index_count), content, uint64_t(look.cut > 0), uint64_t(look.fades)}) {
     key = Mix(key, word);
   }
   std::unique_ptr<Mesh>& mesh = meshes_[key];
@@ -325,27 +393,32 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
     const size_t vertex_bytes = size_t(draw.vertex_count) * 12;
     const size_t offset = draw.format.Offset(*position, draw.vertex_count), stride = draw.format.Stride(*position);
     if (offset + (draw.vertex_count - 1) * stride + 12 > draw.vertex_data.size()) return;
-    mesh->data = Create(vertex_bytes + indices.size() * 2, D3D12_HEAP_TYPE_UPLOAD,
+    std::vector<float> positions(size_t(draw.vertex_count) * 3);
+    for (size_t i = 0; i < positions.size(); ++i) {
+      const uint32_t word = Load32(&draw.vertex_data[offset + i / 3 * stride + i % 3 * 4]);
+      std::memcpy(&positions[i], &word, 4);
+    }
+    const std::vector<uint32_t> surfaces = Surfaces(draw, indices, positions.data(), look.fades);
+    mesh->triangles_at = (vertex_bytes + indices.size() * 2 + 15) & ~size_t(15);
+    // shortcut: with no room left a mesh casts no shadow; that takes eight million triangles.
+    if (!Take(uint32_t(surfaces.size() * 4), mesh->triangles)) return;
+    mesh->triangle_bytes = uint32_t(surfaces.size() * 4);
+    mesh->data = Create(mesh->triangles_at + mesh->triangle_bytes, D3D12_HEAP_TYPE_UPLOAD,
                         D3D12_RESOURCE_STATE_GENERIC_READ);
     uint8_t* mapped;
     if (!mesh->data || FAILED(mesh->data->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return;
     float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
-    for (size_t i = 0; i < draw.vertex_count; ++i) {
-      uint32_t words[3];
-      float xyz[3];
-      for (int k = 0; k < 3; ++k) words[k] = Load32(&draw.vertex_data[offset + i * stride + 4 * k]);
-      std::memcpy(xyz, words, 12);
-      std::memcpy(mapped + i * 12, words, 12);
-      for (int k = 0; k < 3; ++k) {
-        low[k] = std::min(low[k], xyz[k]);
-        high[k] = std::max(high[k], xyz[k]);
-      }
+    for (size_t i = 0; i < positions.size(); ++i) {
+      low[i % 3] = std::min(low[i % 3], positions[i]);
+      high[i % 3] = std::max(high[i % 3], positions[i]);
     }
+    std::memcpy(mapped, positions.data(), vertex_bytes);
+    std::memcpy(mapped + mesh->triangles_at, surfaces.data(), mesh->triangle_bytes);
     std::copy_n(low, 3, mesh->low);
     std::copy_n(high, 3, mesh->high);
     std::memcpy(mapped + vertex_bytes, indices.data(), indices.size() * 2);
     mesh->data->Unmap(0, nullptr);
-    mesh->geometry = Geometry(draw.vertex_count, UINT(indices.size()), cut_out.slot != 0);
+    mesh->geometry = Geometry(draw.vertex_count, UINT(indices.size()), look.cut > 0);
     mesh->geometry.Triangles.VertexBuffer.StartAddress = mesh->data->GetGPUVirtualAddress();
     mesh->geometry.Triangles.IndexBuffer = mesh->data->GetGPUVirtualAddress() + vertex_bytes;
     const auto inputs = Inputs(&mesh->geometry, 1, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
@@ -355,14 +428,13 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
     mesh->structure = Create(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
                              D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    if (cut_out.slot) mesh->coordinates = Coordinates(draw, indices);
     mesh->address = address;
     mesh->bytes = uint32_t(draw.vertex_data.size());
     mesh->content = content;
   }
   if (!mesh->structure) return;
   if (level && mesh->last_frame == frame_ && mesh->level) return;  // drawn in several passes
-  mesh->cut_out = cut_out;
+  mesh->look = look;
   mesh->last_frame = frame_;
   mesh->level |= level;
   ++(level ? level_drawn_ : moving_);
@@ -373,20 +445,19 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
   }
 }
 
-uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const CutOut& cut_out) {
+uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
   if (!Usable(draw)) return UINT32_MAX;
   const std::vector<uint16_t> indices = Triangles(draw);
   const uint32_t at = skinned_bytes_;
   skinned_bytes_ += draw.vertex_count * 12;
-  skinned_geometry_.push_back(Geometry(draw.vertex_count, UINT(indices.size()), cut_out.slot != 0));
+  skinned_geometry_.push_back(Geometry(draw.vertex_count, UINT(indices.size()), look.cut > 0));
   skinned_geometry_.back().Triangles.VertexBuffer.StartAddress = at;
   skinned_geometry_.back().Triangles.IndexBuffer = skinned_indices_.size() * 2;
   skinned_indices_.insert(skinned_indices_.end(), indices.begin(), indices.end());
-  skinned_casters_.push_back({uint32_t(coordinates_.size() * 4), cut_out.slot, cut_out.sampler, cut_out.cut});
-  if (cut_out.slot) {
-    const std::vector<float> coordinates = Coordinates(draw, indices);
-    coordinates_.insert(coordinates_.end(), coordinates.begin(), coordinates.end());
-  }
+  skinned_casters_.push_back({uint32_t(skinned_triangles_.size() * 4), look.slot, look.sampler, look.cut,
+                              uint32_t(skinned_indices_.size() - indices.size()), at});
+  const std::vector<uint32_t> surfaces = Surfaces(draw, indices, nullptr, look.fades);
+  skinned_triangles_.insert(skinned_triangles_.end(), surfaces.begin(), surfaces.end());
   ++moving_;
   return at;
 }
@@ -414,7 +485,9 @@ void NativeShadows::AddUnseen(const float view_from_world[16], const float world
   };
   std::erase_if(meshes_, [&](const auto& entry) {
     const Mesh& mesh = *entry.second;
-    return mesh.level && mesh.last_frame != frame_ && gone(mesh);
+    const bool left = mesh.level && mesh.last_frame != frame_ && gone(mesh);
+    if (left) Return(mesh);
+    return left;
   });
   for (const auto& [key, mesh] : meshes_) {
     if (!mesh->level || mesh->last_frame == frame_) continue;
@@ -481,7 +554,8 @@ void NativeShadows::Build(ID3D12GraphicsCommandList4* list,
   scratch_at += (info.ScratchDataSizeInBytes + 255) & ~UINT64(255);
 }
 
-void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projection[16], const float to_sun[3],
+void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projection[16],
+                          const float view_from_world[16], const float world_from_view[16], const Light& light,
                           D3D12_GPU_DESCRIPTOR_HANDLE samplers, bool check) {
   auto transition = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
     D3D12_RESOURCE_BARRIER barrier = {};
@@ -534,16 +608,21 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   scratch += (info.ScratchDataSizeInBytes + 255) & ~UINT64(255);
   const D3D12_GPU_VIRTUAL_ADDRESS casters =
       Put(caster_buffer_, casters_.data(), casters_.size() * sizeof(casters_[0]));
-  const D3D12_GPU_VIRTUAL_ADDRESS coordinates =
-      Put(coordinate_buffer_, coordinates_.data(), coordinates_.size() * 4);
-  if (!scene.InstanceDescs || !casters || !coordinates ||
+  const D3D12_GPU_VIRTUAL_ADDRESS skinned_triangles =
+      Put(triangle_buffer_, skinned_triangles_.data(), skinned_triangles_.size() * 4);
+  if (!scene.InstanceDescs || !casters || !skinned_triangles ||
       !Fit(scene_, info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, kStructure) ||
       !Fit(scratch_, scratch, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON)) {
     return;
   }
 
+  constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                 kShow = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  bool copied = false;
   for (const auto& [key, mesh] : meshes_) {
     if (mesh->built || !mesh->structure) continue;
+    list->CopyBufferRegion(triangles_.Get(), mesh->triangles, mesh->data.Get(), mesh->triangles_at, mesh->triangle_bytes);
+    copied = true;
     Build(list, Inputs(&mesh->geometry, 1, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
           mesh->structure->GetGPUVirtualAddress(), scratch_at);
     mesh->built = true;
@@ -551,42 +630,79 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   if (skinned.NumDescs) {
     Build(list, skinned, skinned_structure_.resource->GetGPUVirtualAddress(), scratch_at);
   }
+  if (copied) transition(triangles_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
   written();
   Build(list, scene, scene_.resource->GetGPUVirtualAddress(), scratch_at);
   written();
 
+  // The view space of the frame before, from this one's.
+  const bool fresh = last_traced_ + 1 != frame_;
+  last_traced_ = frame_;
   struct {
-    float projection[2], depth_terms[2], to_sun[3], sun_radius;
-    UINT size[2], mode;
-  } constants = {{projection[0], projection[5]}, {projection[10], projection[14]},
-                 {to_sun[0], to_sun[1], to_sun[2]}, kSunRadius, {width_, height_}, check ? 2u : 0u};
+    float world_from_view[16], old_from_view[16];
+    float projection[2], depth_terms[2], to_sun[3], sun_radius, sun[3], unused, sky[3], unused_too;
+    UINT size[2], number, fresh, depth_slot, normals_slot, sky_slot, first_slot;
+  } constants = {{}, {}, {projection[0], projection[5]}, {projection[10], projection[14]},
+                 {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius,
+                 {light.sun[0], light.sun[1], light.sun[2]}, 0,
+                 {light.sky[0], light.sky[1], light.sky[2]}, 0,
+                 {width_, height_}, traced_frames_++, fresh, first_slot_ + kDepthSlot, light.normals_slot, light.sky_slot, first_slot_};
+  std::memcpy(constants.world_from_view, world_from_view, 64);
+  std::memcpy(constants.old_from_view, Product(world_from_view, old_view_from_world_).data(), 64);
+  std::memcpy(old_view_from_world_, view_from_world, 64);
+  const D3D12_GPU_VIRTUAL_ADDRESS frame = Put(constant_buffer_, &constants, sizeof(constants));
+  if (!frame) return;
   auto slot = [&](UINT index) {
     D3D12_GPU_DESCRIPTOR_HANDLE handle = heap_->GetGPUDescriptorHandleForHeapStart();
     handle.ptr += UINT64(index) * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     return handle;
   };
-  constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                 kShow = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  auto turn = [&](UINT picture, D3D12_RESOURCE_STATES state) {
+    if (states_[picture] != state) transition(pictures_[picture].Get(), states_[picture], state);
+    states_[picture] = state;
+  };
   list->SetComputeRootSignature(root_signature_.Get());
   list->SetPipelineState(pipeline_.Get());
-  list->SetComputeRoot32BitConstants(0, 11, &constants, 0);
-  list->SetComputeRootShaderResourceView(1, scene_.resource->GetGPUVirtualAddress());
-  list->SetComputeRootShaderResourceView(2, casters);
-  list->SetComputeRootShaderResourceView(3, coordinates);
-  list->SetComputeRootDescriptorTable(4, slot(first_slot_ + kDepthSlot));
-  list->SetComputeRootDescriptorTable(6, slot(0));
-  list->SetComputeRootDescriptorTable(7, samplers);
-  transition(result_.Get(), kShow, kWrite);
-  if (!check) {
-    list->SetComputeRootDescriptorTable(5, slot(first_slot_ + kTracedTargetSlot));
-    list->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
-    transition(traced_.Get(), kWrite, kRead);
-    list->SetComputeRoot32BitConstant(0, 1, 10);
+  list->SetComputeRootConstantBufferView(0, frame);
+  const bool any = !skinned_geometry_.empty();
+  for (const auto& [parameter, address] : std::initializer_list<std::pair<UINT, D3D12_GPU_VIRTUAL_ADDRESS>>{
+           {2, scene_.resource->GetGPUVirtualAddress()}, {3, casters}, {4, triangles_->GetGPUVirtualAddress()},
+           {5, skinned_triangles}, {6, any ? skinned_vertices_.resource->GetGPUVirtualAddress() : casters},
+           {7, any ? skinned_index_buffer_.resource->GetGPUVirtualAddress() : casters}}) {
+    list->SetComputeRootShaderResourceView(parameter, address);
   }
-  list->SetComputeRootDescriptorTable(5, slot(first_slot_ + kResultTargetSlot));
-  list->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
-  if (!check) transition(traced_.Get(), kRead, kWrite);
-  transition(result_.Get(), kWrite, kShow);
+  list->SetComputeRootDescriptorTable(8, slot(0));
+  list->SetComputeRootDescriptorTable(9, slot(first_slot_ + kTargetSlots));
+  list->SetComputeRootDescriptorTable(10, samplers);
+  // As in the shader.
+  struct Step {
+    UINT mode, apart, from, to, old;
+  };
+  const UINT now = traced_frames_ % 2 ? kHistory : kOtherHistory, before = traced_frames_ % 2 ? kOtherHistory : kHistory;
+  auto run = [&](const Step& step, std::initializer_list<UINT> reads, std::initializer_list<UINT> writes) {
+    const bool one = step.mode == 6;
+    for (UINT picture : reads) turn(picture, kRead);
+    for (UINT picture : writes) turn(picture, kWrite);
+    list->SetComputeRoot32BitConstants(1, 5, &step, 0);
+    list->Dispatch(one ? 1 : (width_ + 7) / 8, one ? 1 : (height_ + 7) / 8, 1);
+  };
+  if (check) {
+    run({1}, {}, {kSun});
+  } else {
+    run({6}, {}, {kSkyAverage});
+    run({0}, {kSkyAverage}, {kSunRaw, kRaw});
+    run({2}, {kSunRaw}, {kSun});
+    run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
+    UINT from = now, to = kLight;
+    for (UINT apart = 1; apart <= 16; apart *= 2) {  // an odd number of passes: the last goes to kLight
+      run({4, apart, from, to}, {from}, {to});
+      from = to;
+      to = to == kLight ? kSmoothing : kLight;
+    }
+    run({5}, {}, {kOldDistance});
+  }
+  turn(kSun, kShow);
+  turn(kLight, kShow);
 }
 
 #endif

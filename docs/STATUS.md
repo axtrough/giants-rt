@@ -69,6 +69,12 @@ Updated at the end of every session. Only record what a build actually did.
   build; standing there, 0.1% of that grass or less changes for a single frame now. On the portal the
   figure's name, its symbols and dust are black: the fix is checked on the draws of 17 saved frames, not
   yet seen.
+- **Run 158 (159 s, exit 0, no GPU hang): the light is ray traced.** Sun, sky and two bounces replace the baked
+  light and the game's lamps on solid surfaces. Seen on the first bridge, standing and running: soft shadows
+  in the right places, no noise or trails in three pictures. The shade was darker than the game's; the sky is
+  raised from 1.0 to 1.35 after it, not yet seen in the game. Native frame 22 to 30 ms. The portal's texts were
+  not photographed.
+
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals
   are a median 1.3 degrees from the game's. Metal is chosen by eye, 20 names in a list.

@@ -174,52 +174,39 @@ applies with type 1.
   read from the disc instead (the few not found stay 0), and all booleans
   were taken as set. The capture of both, and of the vertex shader copies, has since worked in
   the game: the live picture matches there too.
-- **Ray traced sun shadows** (`src/hooks/native_shadows.cpp`, `src/hooks/shaders/native_shadow.hlsl`).
-  Run 142 in the game: no crash, but wrong shadows, because the rays did not know the game's depth
-  range (the scene gets 0 to 0.99, the sky 1). Fixed, and seen in the game in run 143: 98.99% of the
-  rays right, the rest at the edges of leaves.
+- **Ray traced light** (`src/hooks/native_shadows.cpp`, `src/hooks/shaders/native_light.hlsl`). All light on
+  solid surfaces is traced: two rays a pixel to the sun's disc, one path with up to two bounces for the sky
+  and what other surfaces throw back. The game's lamps and the light baked into its vertex colours are out.
+  - Order: sky box into an atlas of six sides, then depth and normals (relief included), then the rays,
+    then the game's own draws with `shade = (light + sun * facing * seen)^(1/2.2)` in place of the game's.
+  - The noise is averaged over up to 32 frames (8 on moving things) and five passes over the surroundings.
+    A replayed still frame changes by more than 4 of 255 in 0.002% of its pixels from one frame to the next.
   - The sun is light 0 of the pixel shaders: colours in c0-c2, directions (view space, away from the
     light) in c3, c6 or c9, whichever the shader reads as `dp3 normal, -c`. In Level_213 it stands low,
-    at (-0.83, 0.5, -0.25) in world space. The game's own shadow map is drawn from almost straight above,
-    and holds moving things only.
-  - Shaders with their directions in c9, or that use each light once, do all the light themselves (they
-    draw characters and objects, never the level). Their sun terms (c0, and c6 when the directions are in
-    c9) are multiplied by what the rays see.
-  - All others add only the normal map's part to light baked into the vertex colours. That light has the
-    level's own shadows in it: in the saved frame, vertices facing the sun that the level hides from it
-    have 0.70 of the red, 0.71 of the green and 1.17 of the blue of the others (2500 vertices). So the
-    level gets only the shadows of moving things.
-  - How much sun there is to take away, the baked light tells itself (`WithoutSun` in
-    native_renderer.cpp): the vertex colour is split into the sun's colour and that of the shade,
-    ambient plus the first fill light (red 0.69 times blue; the shade of two levels has 0.72). Rays
-    cannot tell it: vertices are too coarse to hold the shadow of a low ring of pebbles, which left a lit
-    strip between a boulder and its shadow. Where sun and shade have about the same colour the older
-    guess from rays serves, which does not count gaps thinner than about 0.25 units as sun. In
-    `native_renderer_view=4` a gap between planks is a bright stripe, and that is right.
+    at (-0.83, 0.5, -0.25) in world space. `kSunStrength` and `kSkyStrength` are matched by eye and by the
+    mean light on the same surfaces in saved frames; they are not values of the game.
+  - The sky's light has the brightness pattern of the painted sky and the colour of the level's shade. The
+    paint's own orange made every shade orange, where the game's is violet.
+  - Level vertex colours are baked light and become white. Those of things are paint around a grey of 0.5:
+    grey is taken out, colour stays.
+  - A triangle carries its UVs, normal and corner alphas in 16 bytes, so rays pass where a sheet fades out.
+    Without the alphas the grass fringe and track decals threw hard dark shapes.
   - The scene has the meshes that write depth and colour and have normals. Rigid ones keep their
     structure from frame to frame; skinned ones are placed by the game's own vertex shader, run as a
     compute shader. Leaves are cut out by their texture's alpha.
   - Off screen: the level's meshes stay in the scene after they were seen once, while their vertices are
     still in the game's memory. Moving things come from the game's shadow map draws. A rigid thing that
-    stood still for three frames stays too: the game draws a barrel beside the picture only in some
-    frames, and its long shadow blinked. What is remembered goes once a corner of its box is in the
-    picture and the game does not draw it, like a gate that opened: of 1905 level meshes drawn in 17
-    saved frames none had its box outside.
-  - The shadow picture has four parts: x the sun past the level, y past moving things, z how much of the
-    baked sun the moving things hide, w how much of the sky's light the moving things nearby leave. w is
-    the shade right under a thing: 4 rays a pixel, up to 16 units long, against moving things only.
-  - A moving thing casts its shadow only where it is the first thing the sun meets, so none through a
-    wall or a floor. The ray goes from the sun to the surface for that and takes its nearest hit. An
-    earlier version took any hit of a moving thing and asked whether the sun reached that one. With
-    several things in a row the answer hung on which was found.
-  - Surfaces turned away from the sun take no shadow of moving things.
-  - A see-through surface takes the shadows only near the solid surface behind it (`Behind`). Sheets of
-    mist in front of rocks took the rocks' shadows before.
-  - The shade goes in before the shader's own fog (`ShadeBeforeFog`): the game ends its shaders with up to
-    two mixes toward the fog's colour, and shading the result darkened the fog too.
-  - `native_renderer_view=4` shows the shadows, `5` where rays meet the surfaces drawn (yellow: right).
-    In three saved frames 99.7 to 99.97% of the picture is right.
-  - Cost at 2560x1440, two times two rays a pixel: a replayed frame takes 13.7 ms instead of 5.2 ms.
+    stood still for three frames stays too. What is remembered goes once a corner of its box is in the
+    picture and the game does not draw it, like a gate that opened.
+  - The shade goes in before the shader's own fog, or the fog darkens too.
+  - `native_renderer_view=4` shows the light on white, `5` where rays meet the surfaces drawn (yellow: right).
+  - GPU time at 2560x1440 in three replayed frames: 24 to 29 ms, of which tracing 10 to 15, smoothing 2.5,
+    building the scene 0.7, drawing 7 to 8.
+  - Known faults: water is treated as a matt surface and turns turquoise in the sun; some cliff rims whose
+    paint is cyan look colder than the game's.
+- **Measuring with tools/frame_replay:** `frames=N` draws the frame N times, each from a fresh copy.
+  `FillGrass` adds layers to the frame it is given; drawing one copy again and again showed 37 ms of grass
+  that the game does not have.
 - **What follows the scene** is drawn without indices, by D3DDevice_DrawVertices (sub_823E03E0: device,
   type, first vertex, count), which igVisualContext::draw (0x822FC560) calls; never through
   igGeometryAttr::draw. Hooks at 0x823E03E0 and, once the state is sent, 0x823E0640 capture it as

@@ -134,7 +134,7 @@ bool ReadDraws(const std::string& path, std::vector<CapturedDraw>& draws) {
 
 int main(int count, char** arguments) {
   if (count < 3) return std::puts("replay <frame> <picture.bmp> [setting=value ...]"), 1;
-  int only = -1, skip = -1, hide_first = -1, hide_last = -1;
+  int frames = 1, only = -1, skip = -1, hide_first = -1, hide_last = -1;
   FLAG_native_renderer_shot = arguments[2];
   for (int i = 3; i < count; ++i) {
     const std::string text = arguments[i], value = text.substr(text.find('=') + 1);
@@ -142,6 +142,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("shaders=")) FLAG_native_renderer_shaders = value;
     if (text.starts_with("view=")) FLAG_native_renderer_view = std::stoi(value);
     if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
+    if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
     if (text.starts_with("only=")) only = std::stoi(value);
     if (text.starts_with("skip=")) skip = std::stoi(value);
     if (text.starts_with("again=")) {
@@ -172,5 +173,11 @@ int main(int count, char** arguments) {
     frame.draws.erase(frame.draws.begin() + hide_first,
                       frame.draws.begin() + std::min<size_t>(hide_last + 1, frame.draws.size()));
   }
+  FLAG_native_renderer_shot = "";
+  for (int i = 1; i < frames; ++i) {
+    CapturedFrame again = frame;  // the renderer adds to it
+    renderer.Render(again);
+  }
+  FLAG_native_renderer_shot = arguments[2];
   renderer.Render(frame);
 }

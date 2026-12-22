@@ -1,6 +1,7 @@
 #pragma once
 
-// The ray tracing scene of the native renderer, and the sun's shadows traced in it.
+// The ray tracing scene of the native renderer, and the light traced in it: the sun, the sky, and what
+// comes from them off other surfaces.
 
 #ifdef _WIN32
 
@@ -24,13 +25,18 @@ float RepeatSize(const native_capture::CapturedDraw& draw);
 
 class NativeShadows {
  public:
-  // The descriptors it uses in the renderer's heap, from first_slot on.
-  enum : UINT { kResultSlot, kDepthSlot, kTracedSlot, kTracedTargetSlot, kResultTargetSlot, kSlots };
+  // Its pictures, as in shaders/native_light.hlsl. kSun: how much of the sun's disc is seen. kLight: what
+  // comes from everything else, linear.
+  enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kPictures };
+  // The descriptors it uses in the renderer's heap, from first_slot on: to read the pictures, to write
+  // them, the depth.
+  enum : UINT { kTargetSlots = kPictures, kDepthSlot = 2 * kPictures, kSlots };
 
-  // Where rays pass through a texture: below cut in its alpha channel. slot 0: nowhere.
-  struct CutOut {
+  // What rays see of a mesh: its texture. They pass through where that is below cut in its alpha channel.
+  struct Look {
     UINT slot = 0, sampler = 0;
     float cut = 0;
+    bool fades = false;  // the alpha of its vertices counts too
   };
 
   // False if the GPU can't do it.
@@ -42,20 +48,24 @@ class NativeShadows {
   // A mesh that keeps its shape. level: it stands in the level itself, in world space, with light
   // baked into it; it stays in the scene when the camera turns away from it.
   void AddRigid(const native_capture::CapturedDraw& draw, const float view_from_model[16], bool level,
-                const CutOut& cut_out);
+                const Look& look);
   // A mesh the GPU deforms. Returns where in SkinnedVertices() its view space positions belong, in
   // bytes.
-  uint32_t AddSkinned(const native_capture::CapturedDraw& draw, const CutOut& cut_out);
+  uint32_t AddSkinned(const native_capture::CapturedDraw& draw, const Look& look);
   // The buffer for them, as an unordered access view, once all skinned meshes are added.
   ID3D12Resource* SkinnedVertices();
   // What was seen before but not in this frame: the level's meshes, and things that stood still when
   // the picture lost them. sun_in_world tells another level by its sun.
   void AddUnseen(const float view_from_world[16], const float world_from_view[16], const float projection[16],
                  const float sun_in_world[3]);
-  // Builds the scene and traces it. depth in the state NON_PIXEL_SHADER_RESOURCE; leaves the picture
-  // for pixel shaders in kResultSlot. check: see "mode" in shaders/native_shadow.hlsl.
-  void Trace(ID3D12GraphicsCommandList4* list, const float projection[16], const float to_sun[3],
-             D3D12_GPU_DESCRIPTOR_HANDLE samplers, bool check);
+  struct Light {
+    float to_sun[3], sun[3], sky[3];  // view space; linear, the sky's the average over all directions
+    UINT sky_slot, normals_slot;
+  };
+  // Builds the scene and traces it. The depth, the normals and the sky must be readable by compute
+  // shaders; leaves kSun and kLight for pixel shaders. check: see "mode" in shaders/native_light.hlsl.
+  void Trace(ID3D12GraphicsCommandList4* list, const float projection[16], const float view_from_world[16],
+             const float world_from_view[16], const Light& light, D3D12_GPU_DESCRIPTOR_HANDLE samplers, bool check);
 
   size_t level() const { return level_drawn_; }
   size_t unseen() const { return unseen_; }
@@ -65,11 +75,12 @@ class NativeShadows {
   template <typename T>
   using ComPtr = Microsoft::WRL::ComPtr<T>;
   struct Mesh {
-    ComPtr<ID3D12Resource> data, structure;  // positions, then indices
+    ComPtr<ID3D12Resource> data, structure;  // positions, indices, then what belongs in triangles_
     uint64_t scratch_size = 0;
     D3D12_RAYTRACING_GEOMETRY_DESC geometry = {};
-    std::vector<float> coordinates;  // of the cut-outs: 6 per triangle
-    CutOut cut_out;
+    uint32_t triangles = 0, triangle_bytes = 0;  // its place in triangles_
+    uint64_t triangles_at = 0;                   // and in data
+    Look look;
     uint32_t address = 0, bytes = 0;  // of the vertices in the game's memory
     uint64_t content = 0;
     uint64_t last_frame = 0;
@@ -83,8 +94,9 @@ class NativeShadows {
     int frames;  // it has been in this place
   };
   struct Caster {  // as in the shader
-    uint32_t first_uv, slot, sampler;
+    uint32_t triangles, slot, sampler;
     float alpha_cut;
+    uint32_t indices = UINT32_MAX, vertices = 0;
   };
   struct Buffer {
     ComPtr<ID3D12Resource> resource;
@@ -99,7 +111,9 @@ class NativeShadows {
            D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_GENERIC_READ);
   D3D12_GPU_VIRTUAL_ADDRESS Put(Buffer& buffer, const void* data, size_t bytes);
   void AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask);
-  uint32_t AddCaster(const CutOut& cut_out, const std::vector<float>& coordinates);
+  // A piece of triangles_ and back. False: there is none that big.
+  bool Take(uint32_t bytes, uint32_t& at);
+  void Return(const Mesh& mesh);
   void Build(ID3D12GraphicsCommandList4* list,
              const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs,
              D3D12_GPU_VIRTUAL_ADDRESS target, UINT64& scratch_at);
@@ -109,7 +123,13 @@ class NativeShadows {
   UINT first_slot_ = 0, width_ = 0, height_ = 0;
   ComPtr<ID3D12RootSignature> root_signature_;
   ComPtr<ID3D12PipelineState> pipeline_;
-  ComPtr<ID3D12Resource> traced_, result_;
+  ComPtr<ID3D12Resource> pictures_[kPictures];
+  D3D12_RESOURCE_STATES states_[kPictures] = {};
+  float old_view_from_world_[16] = {};
+  uint32_t traced_frames_ = 0;
+  uint64_t last_traced_ = 0;
+  ComPtr<ID3D12Resource> triangles_;        // of the meshes that keep their shape, 16 bytes each
+  std::map<uint32_t, uint32_t> unused_;     // pieces of it: where, how long
 
   uint64_t frame_ = 0;
   std::map<uint64_t, std::unique_ptr<Mesh>> meshes_;
@@ -121,12 +141,12 @@ class NativeShadows {
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;
   std::vector<Caster> casters_, skinned_casters_;
   std::vector<std::pair<uint64_t, std::array<float, 16>>> placed_;  // things' keys, view from model
-  std::vector<float> coordinates_;
+  std::vector<uint32_t> skinned_triangles_;
   std::vector<uint16_t> skinned_indices_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> skinned_geometry_;  // offsets instead of addresses
   uint32_t skinned_bytes_ = 0;
   Buffer skinned_vertices_, skinned_index_buffer_, skinned_structure_, scene_, scratch_, instance_buffer_,
-      caster_buffer_, coordinate_buffer_;
+      caster_buffer_, triangle_buffer_, constant_buffer_;
 };
 
 #endif

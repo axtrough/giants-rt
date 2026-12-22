@@ -57,7 +57,7 @@ REXCVAR_DEFINE_STRING(native_renderer_shaders, "native_shaders", "Graphics",
                       "Folder the compiled shaders of the native renderer are kept in; empty: nowhere");
 REXCVAR_DEFINE_INT32(native_renderer_view, 0, "Graphics",
                      "What the native window shows: 0 the picture, 1 height, 2 roughness, 3 metal, "
-                     "4 shadows (red: sun past the level, green: past moving things, blue: sky past them), 5 where rays "
+                     "4 the ray traced light on white, 5 where rays "
                      "meet the surfaces drawn (yellow: right, green: elsewhere, black: nothing)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
@@ -87,17 +87,21 @@ cbuffer Draw : register(b0) {
     float roughness;  // the average
     uint slot;  // 0: there are no maps
   } layers[2];
-  row_major float4x4 eye_from_clip;
-  float4 to_light[3];      // view space; the first is the sun
-  float4 light[3], ambient;
-  uint shadow;  // 0: none, 1: the shader does the sun's light, 2: it is baked into the surface
-  uint shadow_slot;
+  row_major float4x4 eye_from_clip;  // kind 4: a side of the sky's box from clip space
+  float4 to_sun;     // view space
+  float4 sun_light;  // linear, as all traced light
+  float4 sky_light;  // for what has no traced light of its own
+  uint traced;  // 1: its light is the ray traced one, none of the game's
+  uint sun_slot;
   uint vertex_count, skinned_at;
-  int baked_offset;  // of the colour that holds the level's light, -1: none
+  int baked_offset;  // of the colour whose light is left out, see Vertex; -1: none
   float layer_share;  // as in CapturedDraw
-  uint kind;  // 1: stamped into the ground, 2: solid bits lying or flying about
+  uint kind;  // 1: stamped into the ground, 2: solid bits lying or flying about, 3: only normals, 4: sky
   float far_depth;  // the scene's depth at no end
   uint scene_depth;  // the slot
+  uint light_slot, normals_slot;
+  uint moving;  // not a part of the level
+  uint baked_stream, baked_stride;
 };
 // Direct3D 9 rules: zero times anything is zero.
 float4 Mul(float4 a, float4 b) { return a == 0 || b == 0 ? 0 : a * b; }
@@ -109,7 +113,6 @@ struct V {
   float3 eye : EYE;  // view space position
   float3 normal : NORMAL;
   float4 tangent : TANGENT;
-  float3 baked : BAKED;
 };
 )";
 
@@ -120,7 +123,14 @@ uint Swap(uint v) { return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF000
 // The GPU doesn't check a root buffer's size: a read past it hangs the GPU.
 uint Vertex(uint stream, int offset) {
   uint at = stream_base[stream] + offset;
-  return at < vertex_bytes && at + 4 <= vertex_bytes ? Swap(vertices.Load(at)) : 0;
+  const uint word = at < vertex_bytes && at + 4 <= vertex_bytes ? Swap(vertices.Load(at)) : 0;
+  if (baked_offset < 0 || stream != baked_stream || offset % int(baked_stride) != baked_offset) return word;
+  // The level's colours are its light. Those of things are paint, half grey for none: where they are grey
+  // the darkness is shade, which is left out; colour stays.
+  const float3 color = (word >> uint3(16, 8, 0) & 255) / 255.0;
+  const float most = max(max(color.r, color.g), max(color.b, 1e-3)), least = min(color.r, min(color.g, color.b));
+  const uint3 tint = 255 * (moving ? lerp(1, saturate(color * 2), saturate(3 * (most - least) / most)) : 1);
+  return word & 0xFF000000 | tint.r << 16 | tint.g << 8 | tint.b;
 }
 float Highlight(int layer, float exponent, float cosine) { return exp2(exponent); }
 #include "shader"
@@ -131,8 +141,7 @@ V main(uint index : SV_VertexID) {
   Shader(input, v.values, v.position);
   v.eye = float3(v.position.xy / projection, -v.position.w);
   v.normal = v.tangent = 0;
-  v.baked = 0;
-  if (baked_offset >= 0) v.baked = (Vertex(0, index * vertex_stride + baked_offset) >> uint3(16, 8, 0) & 255) / 255.0;
+  if (kind == 4) v.position = mul(v.position, eye_from_clip);
   if (normal_offset >= 0) {
     const int at = index * vertex_stride;
     const int normal = int(Vertex(0, at + normal_offset));  // three signed 10-bit numbers
@@ -178,7 +187,12 @@ float2 Parallax(int layer, float2 uv) {
   return across;
 }
 static float2 layer_uv[2];
-static float sun = 1;  // how much of it is seen; shaders that do its light multiply it in
+// The game's own light, which the shaders' constants are multiplied by: its lamps, 0 where the light is
+// traced, the sun's highlight, and what the sun adds to the relief of a baked surface before its colour.
+// mapped: the normal it would light, view space; see UseTracedLight.
+static float lamp = 1, gloss = 1, relief = 1;
+static float3 mapped = 0;
+float4 Fill(float4 ambient) { return lamp ? ambient : 0.5 / 3; }  // which the shaders double
 float4 Fetch(int sampler_index, float2 uv) {
   float2 dx = ddx(uv), dy = ddy(uv);
   // Diffuse, normal and specular of the two texture layers.
@@ -205,37 +219,15 @@ float Highlight(int layer, float exponent, float cosine) {
   float k = clamp(pow(layers[layer].roughness / max(roughness, 0.05), 2), 0.25, 4);
   return exp2(exponent * k) * min(k, 1);
 }
-static float3 shade = 1;  // what our shadows leave of the light; ShadeBeforeFog multiplies it in
+static float3 shade = 1;  // our light; ShadeBeforeFog multiplies it in
 static bool shaded = false;
 #include "shader"
-// What is left of baked light where the sun is hidden: the share of the other lights, by the
-// strengths the game lights its characters with.
-float3 WithoutSun(float3 n, float sun_before = 1) {
-  float3 rest = ambient.rgb;
-  for (int i = 1; i < 3; ++i) rest += light[i].rgb * max(dot(n, to_light[i].xyz), 0);
-  return rest / max(rest + sun_before * light[0].rgb * max(dot(n, to_light[0].xyz), 0), 1e-4);
-}
-// The same for a surface of the level, from its own baked light: how much of the sun's colour is
-// mixed into it. guess serves where that cannot be told, for a sun of about the other lights' colour.
-float3 WithoutSun(float3 baked, float3 guess) {
-  // Of the shade in two levels red is 0.72 times blue: 0.69 here. The second fill light is warm, the
-  // level has none of it.
-  const float3 rest = ambient.rgb + light[1].rgb, s = light[0].rgb;
-  const float ss = dot(s, s), rr = dot(rest, rest), sr = dot(s, rest), apart = 1 - sr * sr / max(ss * rr, 1e-9);
-  const float scale = 1 / max(ss * rr - sr * sr, 1e-9), bs = dot(baked, s), br = dot(baked, rest);
-  const float sun_part = max((bs * rr - br * sr) * scale, 0);
-  // Never more of the sun than at its full strength: paint as yellow as the sun would turn black.
-  const float rest_part = max((br * ss - bs * sr) * scale, max(sun_part, 1e-3));
-  return lerp(guess, rest * rest_part / (rest * rest_part + s * sun_part), smoothstep(0.02, 0.1, apart));
-}
-float3 LightOn(float3 n, float sun_seen) {
-  float3 sum = ambient.rgb;
-  for (int i = 0; i < 3; ++i) sum += light[i].rgb * max(dot(n, to_light[i].xyz), 0) * (i ? 1 : sun_seen);
-  return sum;
-}
+// The game mixes its light with the colours as they are shown.
+float3 Shown(float3 light) { return pow(max(light, 0), 1 / 2.2); }
+float Weight(float3 light) { return dot(light, float3(0.2126, 0.7152, 0.0722)); }
 // A footprint. The game lays a flat brown picture of one over the ground; this keeps its earth and
 // presses its shape into the ground: its alpha channel, the deeper the denser, shades both.
-float4 Stamp(float4 color, float2 uv, float3 n, float3 t, float3 b, float sun_seen) {
+float4 Stamp(float4 color, float2 uv, float3 n, float3 t, float3 b, float3 around, float sun_seen) {
   static const float kDepth = 0.05;  // of the picture's width
   static const float kStep = 1.5 / 128;
   Texture2D picture = heap[textures[0].x];
@@ -244,9 +236,9 @@ float4 Stamp(float4 color, float2 uv, float3 n, float3 t, float3 b, float sun_se
   const float2 slope = float2(picture.Sample(by, uv + float2(kStep, 0)).a - picture.Sample(by, uv - float2(kStep, 0)).a,
                               picture.Sample(by, uv + float2(0, kStep)).a - picture.Sample(by, uv - float2(0, kStep)).a) *
                        (kDepth / (2 * kStep));
-  const float3 weights = float3(0.3, 0.6, 0.1);
-  const float lit = dot(LightOn(normalize(n + t * slope.x + b * slope.y), sun_seen), weights) /
-                    max(dot(LightOn(n, sun_seen), weights), 1e-4) * (1 - 0.15 * deep);
+  const float3 inside = normalize(n + t * slope.x + b * slope.y), direct = sun_light.rgb * sun_seen;
+  const float lit = Shown(Weight(around + direct * saturate(dot(inside, to_sun.xyz))) /
+                          max(Weight(around + direct * saturate(dot(n, to_sun.xyz))), 1e-4)).x * (1 - 0.15 * deep);
   const float shade = saturate(1 - lit) * age, shine = saturate(lit - 1) * 0.5 * age, dirt = color.a;
   // The dirt, then black or light over it.
   const float over = max(shade, shine), alpha = 1 - (1 - dirt) * (1 - over);
@@ -269,44 +261,51 @@ float4 main(V v) : SV_Target {
   float4 o[16], more;
   layer_uv[0] = layer_uv[1] = 0;
   const float3 face = cross(ddy(v.eye), ddx(v.eye));  // toward the camera
-  float4 seen = shadow ? heap[shadow_slot].Load(int3(v.position.xy, 0)) : float4(1, 1, 0, 1);
-  // The shadows are those of the solid surface: on something see-through only close to it, as a decal
-  // or grass is. A sheet of mist hangs far in front.
-  if (shadow && scene_depth) seen = lerp(float4(1, 1, 0, 1), seen, saturate(2 - Behind(v)));
-  if (shadow == 1) sun = seen.x * seen.y;
-  // Baked light has the level's own shadows in it already: only those of moving things are missing,
-  // where it holds any sun for them to hide.
-  const float3 around = any(v.normal != 0) ? n : normalize(face + float3(0, 0, 1e-12));
-  if (shadow == 2) {
-    // Nor on the side turned away from the sun, such as under a floor someone stands on, whatever its
-    // colours say. Leaves let light through.
-    if (alpha_cut < 0) seen.yz = lerp(float2(1, 0), seen.yz, smoothstep(-0.1, 0.1, dot(normalize(face + float3(0, 0, 1e-12)), to_light[0].xyz)));
-    const float3 guess = lerp(1, WithoutSun(around), seen.z);
-    const float3 rest = any(v.baked) && min(seen.y, seen.w) < 1 ? WithoutSun(v.baked, guess) : guess;
-    shade = lerp(rest, 1, any(v.baked) ? seen.y : 0) - rest * (1 - seen.w);
+  const float3 toward = normalize(face + float3(0, 0, 1e-12));
+  float seen = 1;
+  float3 light = 0;  // but the sun's
+  if (traced) {
+    // Traced for the solid surface: on something see-through right only close to it, as a decal or grass
+    // is. A sheet of mist hangs far in front.
+    const float close = scene_depth ? saturate(2 - Behind(v)) : 1;
+    const float3 own = any(v.normal != 0) ? n : toward;
+    const float3 surface = lerp(own, heap[normals_slot].Load(int3(v.position.xy, 0)).xyz, close);
+    seen = lerp(1, heap[sun_slot].Load(int3(v.position.xy, 0)).x, close);
+    light = lerp(sky_light.rgb, heap[light_slot].Load(int3(v.position.xy, 0)).rgb, close);
+    shade = Shown(light + sun_light.rgb * saturate(dot(surface, to_sun.xyz)) * seen);
+    lamp = 0;
+    gloss = seen / max(Weight(shade), 0.1);  // shade is multiplied in after it
+    relief = seen;
   }
-  // The rest of the light is the sky's, which things close by hide.
-  if (shadow == 1) shade = 1 - WithoutSun(around, sun) * (1 - seen.w);
   Shader(v.values, o, more);
   if (!shaded) o[0].rgb *= shade;
 #ifdef WRITES_DEPTH
   depth = more.x;
 #endif
   clip(o[0].a - alpha_cut);
-  if (view > 3) return float4(heap[shadow_slot].Load(int3(v.position.xy, 0)).rga * float3(1, 1, view == 4), 1);
+  if (kind == 3) {
+    float3 normal = any(mapped != 0) ? normalize(mapped) : any(v.normal != 0) ? n : toward;
+    normal -= min(2 * dot(normal, toward), 0) * toward;  // the side that is seen
+    return float4(normalize(normal), moving ? 1 : 0.25);
+  }
+  if (view == 4) {
+    clip(int(traced) - 1);
+    return float4(shade, 1);
+  }
+  if (view > 4) return float4(heap[sun_slot].Load(int3(v.position.xy, 0)).rg, 0, 1);
   if (view) {
     float3 maps = layers[0].slot ? heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0).rgb : 0;
     return float4(maps[view - 1].xxx, 1);
   }
-  if (kind == 1) return Stamp(o[0], v.values[0].xy, n, t, b, seen.x * seen.y);
+  if (kind == 1) return Stamp(o[0], v.values[0].xy, n, t, b, light, seen);
   if (kind == 2) {
     // The game fades leaves away for half their life, like ghosts. Whole until shortly before the end.
     const float whole = heap[textures[0].x].Sample(samplers[textures[0].y], v.values[0].xy).a;
     o[0].a = whole * saturate(3 * o[0].a / max(whole, 0.01));
-    // The game gives them no light: the ground's, near it. Not all of it, they are painted dim.
-    const float4 there = heap[shadow_slot].Load(int3(v.position.xy, 0));
-    const float close = saturate(2 - Behind(v)), dark = 0.6 * close * (1 - there.x * there.y);
-    o[0].rgb *= lerp(1, WithoutSun(to_light[0].xyz), dark) * lerp(1, there.w, close);
+    // The game gives them no light: the ground's, near it. They are painted as if in the sun.
+    const float3 there = heap[light_slot].Load(int3(v.position.xy, 0)).rgb;
+    const float open = heap[sun_slot].Load(int3(v.position.xy, 0)).x;
+    o[0].rgb *= lerp(1, Shown((there + sun_light.rgb * open) / (there + sun_light.rgb)), saturate(2 - Behind(v)));
   }
   if (layer_share < 1) o[0].a = 1 - pow(saturate(1 - o[0].a), layer_share);
   return o[0];
@@ -341,14 +340,22 @@ struct Constants {
     uint32_t slot;
   } layers[2];
   float eye_from_clip[16];
-  float to_light[3][4], light[3][4], ambient[4];
-  uint32_t shadow, shadow_slot, vertex_count, skinned_at;
+  float to_sun[4], sun_light[4], sky_light[4];
+  uint32_t traced, sun_slot, vertex_count, skinned_at;
   int32_t baked_offset;
   float layer_share = 1;
   uint32_t kind = 0;
   float far_depth = 0;
   uint32_t scene_depth = 0;
+  uint32_t light_slot = 0, normals_slot = 0, moving = 0, baked_stream = 0, baked_stride = 1;
 };
+
+// How bright the traced light is beside the game's paint, in linear units.
+// shortcut: found by comparing the first level's pictures with the game's own; every level should be, once
+// others have been seen.
+constexpr float kSunStrength = 0.7f, kSkyStrength = 1.35f;
+constexpr float kSkyDepth = 0.995f;  // the game draws the sky into the last hundredth of the depth range
+constexpr UINT kSkySize = 256;  // of each side of the box the sky is painted on
 
 constexpr float kDeepestRelief = 0.25f;  // in the game's units, a barrel is 6 high
 
@@ -478,11 +485,18 @@ enum Place : UINT { kScene, kGlow, kHalf, kFinal, kPlaces };
 constexpr UINT WidthOf(UINT place) { return place == kHalf ? kWidth / 2 : kWidth; }
 constexpr UINT HeightOf(UINT place) { return place == kHalf ? kHeight / 2 : kHeight; }
 
+constexpr UINT kNormalsTarget = kBuffers + kPlaces, kSkyTarget = kNormalsTarget + 1;  // for TargetView
+constexpr DXGI_FORMAT kNormalFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr D3D12_RESOURCE_STATES kReadable =
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
 // Descriptors that are always there; 0 is a null view, for textures that can't be read (black).
 enum : UINT {
   kNoShadowSlot = 1,
   kSceneDepthSlot,
   kRampSlot,
+  kNormalsSlot,
+  kSkySlot,
   kPlaceSlots,
   kLastPlaceSlot = kPlaceSlots + kPlaces - 1,
   kShadowSlots,
@@ -606,6 +620,38 @@ std::string ShadeBeforeFog(const std::string& code) {
   return result;
 }
 
+// Takes the game's own light out of a pixel shader, for the traced one to take its place: the three lamps,
+// the light from all around, all highlights but the sun's. That one, and the sun's part of the relief it
+// paints onto baked light (it warms rocks that are painted blue), are left where the traced sun shines. Hands out the normal it would light.
+std::string UseTracedLight(std::string code, const TranslatedShader& translated) {
+  const int first = translated.lights;
+  if (first < 0) return code;
+  const std::string sun = "C[" + std::to_string(first) + "].";
+  // Baked light has the light of the vertex normal in it: the shader takes that off the normal map's, and
+  // asks for the vertex normal's first.
+  for (size_t from = 0, n = 0; n < (translated.lit ? 1 : 2) && (from = code.find(sun, from)) != std::string::npos; from += 5) {
+    const size_t line = code.rfind('\n', from) + 1;
+    int which = 0;
+    char have[5] = {}, want[5] = {};
+    if (std::sscanf(code.c_str() + line, "  v = (dot(Mul(r%d.%4[xyzw], (-C[%*d].%4[xyzw])).xyz", &which, have, want) != 3) continue;
+    ++n;
+    const std::string take = "  mapped." + std::string(want, 3) + " = r" + std::to_string(which) + "." + std::string(have, 3) + ";\n";
+    code.insert(line, take);
+    from += take.size();
+  }
+  const int glosses = translated.lit ? (first == 9 ? 6 : -1) : first == 6 ? 3 : -1;
+  auto replace = [&](int constant, const char* before, const char* after) {
+    const std::string name = "C[" + std::to_string(constant) + "]", with = before + name + after;
+    for (size_t from = 0; (from = code.find(name, from)) != std::string::npos; from += with.size()) code.replace(from, name.size(), with);
+  };
+  for (int i = 0; i < 3; ++i) {
+    replace(i, "(", i || translated.lit ? " * lamp)" : " * relief)");
+    if (translated.lit) replace(3 + i, "Fill(", ")");
+    if (glosses >= 0) replace(glosses + i, "(", i ? " * lamp)" : " * gloss)");
+  }
+  return code;
+}
+
 // On any thread.
 Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std::array<uint32_t, 8>& booleans) {
   const bool pixel = stage == kPixel;
@@ -618,15 +664,7 @@ Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std:
     std::string source = std::string(translated.writes_depth ? "#define WRITES_DEPTH\n" : "") + kCommon + (pixel ? kPixelShader : kVertexShader);
     const std::string mark = "#include \"shader\"";
     std::string code = translated.code;
-    if (pixel && translated.lit) {
-      for (const char* sun : {"C[0]", "C[6]"}) {  // its light, its highlight
-        if (sun[2] == '6' && translated.lights != 9) continue;
-        const std::string with_shadow = std::string("(") + sun + " * sun)";
-        for (size_t at = 0; (at = code.find(sun, at)) != std::string::npos; at += with_shadow.size()) {
-          code.replace(at, 4, with_shadow);
-        }
-      }
-    }
+    if (pixel) code = UseTracedLight(code, translated);
     if (pixel) code = ShadeBeforeFog(code);
     source.replace(source.find(mark), mark.size(), code);
     const char* const target = stage == kSkin ? "cs_5_1" : pixel ? "ps_5_1" : "vs_5_1";
@@ -670,7 +708,7 @@ class Renderer {
   uint64_t ShaderKey(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
   // Compiles the shaders these draws bring in, all at once.
   void Precompile(const std::vector<CapturedDraw>& draws, const std::function<bool(const CapturedDraw&)>& drawn);
-  // color: false writes only the depth.
+  // color: false writes the depth, and the normals for the rays.
   ID3D12PipelineState* Pipeline(const CapturedDraw& draw, const Shader& vertex, const Shader& pixel,
                                 bool color);
   // The level's lights this frame, in view space.
@@ -680,7 +718,7 @@ class Renderer {
   };
   Lights FindLights(const CapturedFrame& frame, const std::function<bool(const CapturedDraw&)>& in_scene);
   using AddSkinnedMesh =
-      std::function<void(const CapturedDraw&, const NativeShadows::CutOut&, const float eye_from_clip[16],
+      std::function<void(const CapturedDraw&, const NativeShadows::Look&, const float eye_from_clip[16],
                          D3D12_GPU_VIRTUAL_ADDRESS floats, D3D12_GPU_VIRTUAL_ADDRESS vertices)>;
   void AddUnseenMoving(const CapturedFrame& frame, const CapturedDraw& scene,
                        const std::function<bool(const CapturedDraw&)>& in_scene,
@@ -689,7 +727,8 @@ class Renderer {
   void Copy(UINT place);
   void CopyDepth() { CopyResource(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, scene_depth_.Get()); }
   void CopyResource(ID3D12Resource* from, D3D12_RESOURCE_STATES state, ID3D12Resource* to);
-  D3D12_CPU_DESCRIPTOR_HANDLE TargetView(UINT number);  // the window's buffers, then the places
+  D3D12_CPU_DESCRIPTOR_HANDLE TargetView(UINT number);  // the window's buffers, the places, two more
+  D3D12_CPU_DESCRIPTOR_HANDLE SkyDepthView();
   bool Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
               const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
               ComPtr<ID3D12Resource>& resource);
@@ -732,7 +771,7 @@ class Renderer {
   std::set<uint32_t> unknown_formats_;
   uint32_t scene_surface_ = 0;  // the last seen
   std::set<uint64_t> glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
-  ComPtr<ID3D12Resource> no_shadow_;
+  ComPtr<ID3D12Resource> no_shadow_, normals_, sky_, sky_depth_;
   NativeShadows shadows_;
   bool has_shadows_ = false;
   float ambient_[4] = {};  // the last seen
@@ -818,9 +857,9 @@ bool Renderer::Initialize() {
                                         &swap_chain));
   CHECK(swap_chain.As(&swap_chain_));
 
-  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + kPlaces};
+  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + kPlaces + 2}  /* the normals, the sky */;
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&rtv_heap_)));
-  heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
+  heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};  // the sky's last
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&dsv_heap_)));
   heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxTextures,
                D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -870,6 +909,27 @@ bool Renderer::Initialize() {
     device_->CreateRenderTargetView(places_[place].Get(), nullptr, TargetView(kBuffers + place));
   }
   MakeView(scene_depth_.Get(), DXGI_FORMAT_R32_FLOAT, kSceneDepthSlot);
+  {
+    D3D12_RESOURCE_DESC desc = depth_desc;
+    desc.Format = kNormalFormat;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, kReadable, nullptr,
+                                           IID_PPV_ARGS(&normals_)));
+    device_->CreateRenderTargetView(normals_.Get(), nullptr, TargetView(kNormalsTarget));
+    MakeView(normals_.Get(), kNormalFormat, kNormalsSlot);
+    desc.Format = kColorFormat;
+    desc.Width = kSkySize * 6;
+    desc.Height = kSkySize;
+    CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, kReadable, nullptr,
+                                           IID_PPV_ARGS(&sky_)));
+    device_->CreateRenderTargetView(sky_.Get(), nullptr, TargetView(kSkyTarget));
+    MakeView(sky_.Get(), kColorFormat, kSkySlot);
+    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                           D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS(&sky_depth_)));
+    device_->CreateDepthStencilView(sky_depth_.Get(), &depth_view, SkyDepthView());
+  }
   has_shadows_ = shadows_.Initialize(device_.Get(), srv_heap_.Get(), kShadowSlots, depth_.Get(), kWidth, kHeight);
 
   // Samplers by the Xenos clamp modes, u + 3 * v: repeat, mirror, clamp to the edge.
@@ -1205,8 +1265,9 @@ const Renderer::Shader& Renderer::ShaderOf(const std::vector<uint32_t>& microcod
 
 ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& vertex,
                                         const Shader& pixel, bool color) {
-  const uint32_t depth = draw.depth_control & 0x76, blend = draw.blend_control & 0x1FFF1FFF,
-                 mask = color ? draw.color_mask & 15 : 0;
+  constexpr uint32_t kNormals = 31;
+  const uint32_t depth = draw.depth_control & 0x76, blend = color ? draw.blend_control & 0x1FFF1FFF : 0x00010001,
+                 mask = color ? draw.color_mask & 15 : kNormals;
   auto [it, added] = pipelines_.try_emplace({depth, blend, mask, vertex.number, pixel.number});
   if (!added) return it->second.Get();
   D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
@@ -1221,7 +1282,7 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
   target.SrcBlendAlpha = Factor((blend >> 16) & 31, true);
   target.BlendOpAlpha = BlendOperation((blend >> 21) & 7);
   target.DestBlendAlpha = Factor((blend >> 24) & 31, true);
-  target.RenderTargetWriteMask = UINT8(mask);
+  target.RenderTargetWriteMask = UINT8(mask & 15);
   desc.SampleMask = UINT_MAX;
   desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
   desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -1233,7 +1294,7 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
   desc.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF;
   desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
   desc.NumRenderTargets = 1;
-  desc.RTVFormats[0] = kColorFormat;
+  desc.RTVFormats[0] = color ? kColorFormat : kNormalFormat;
   desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
   desc.SampleDesc.Count = 1;
   if (FAILED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&it->second)))) {
@@ -1337,6 +1398,12 @@ void Renderer::Copy(UINT place) {
 D3D12_CPU_DESCRIPTOR_HANDLE Renderer::TargetView(UINT number) {
   D3D12_CPU_DESCRIPTOR_HANDLE view = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
   view.ptr += SIZE_T(number) * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+  return view;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE Renderer::SkyDepthView() {
+  D3D12_CPU_DESCRIPTOR_HANDLE view = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
+  view.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
   return view;
 }
 
@@ -1613,6 +1680,7 @@ void Renderer::Render(CapturedFrame& frame) {
   for (const CapturedDraw& draw : frame.draws) {
     // Twice the constants and vertices: for the picture and for the ray tracing scene.
     needed += 2 * (draw.vertex_data.size() + 2 * sizeof(Constants) + 2 * 4096 + 5 * 256) + draw.index_data.size() * 2;
+    if (draw.depth_offset > kSkyDepth) needed += 6 * (sizeof(Constants) + 256);
   }
   for (const CapturedDraw& pass : frame.passes) {
     needed += pass.vertex_data.size() + sizeof(Constants) + 2 * 4096 + 5 * 256 + pass.vertex_count * 6;
@@ -1753,6 +1821,23 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     shadows_.Begin();
   }
+  // The sun and the light from all around in linear units, from the lamps the game lights its characters
+  // with. The first of the two fill lights is the sky's, from above; the level's shade has 0.7 of it.
+  float sun_light[3] = {}, sky_light[3] = {};
+  auto linear = [](float shown) { return std::pow(std::max(shown, 0.0f), 2.2f); };
+  for (int k = 0; k < 3; ++k) {
+    const float ambient = lights.ambient[k];
+    sun_light[k] = kSunStrength * (linear(lights.light[0][k] + ambient) - linear(ambient));
+    sky_light[k] = kSkyStrength * linear(ambient + 0.7f * lights.light[1][k]);
+  }
+  auto set_light = [&](Constants& constants) {
+    std::copy_n(lights.to_light[0], 3, constants.to_sun);
+    std::copy_n(sun_light, 3, constants.sun_light);
+    std::copy_n(sky_light, 3, constants.sky_light);
+    constants.sun_slot = UINT(kShadowSlots) + NativeShadows::kSun;
+    constants.light_slot = UINT(kShadowSlots) + NativeShadows::kLight;
+    constants.normals_slot = kNormalsSlot;
+  };
 
   // What is needed to draw a mesh once its data is in place.
   struct Ready {
@@ -1768,6 +1853,11 @@ void Renderer::Render(CapturedFrame& frame) {
     bool over = false;  // a menu's figure, on top of the finished picture
   };
   std::vector<Ready> ready;
+  struct Sky {
+    size_t mesh;  // of ready
+    Constants constants;
+  };
+  std::vector<Sky> sky;
   const CapturedDraw* surface = nullptr;  // the first one shadows fall on
   // The meshes the GPU deforms, for the ray tracing scene.
   struct Skinning {
@@ -1776,7 +1866,7 @@ void Renderer::Render(CapturedFrame& frame) {
     UINT count;
   };
   std::vector<Skinning> skinnings;
-  auto add_skinned = [&](const CapturedDraw& draw, const NativeShadows::CutOut& cut_out,
+  auto add_skinned = [&](const CapturedDraw& draw, const NativeShadows::Look& look,
                          const float eye_from_clip[16], D3D12_GPU_VIRTUAL_ADDRESS floats,
                          D3D12_GPU_VIRTUAL_ADDRESS vertices) {
     const Shader& skin = ShaderOf(draw.vertex_shader, kSkin, draw.booleans);
@@ -1785,7 +1875,7 @@ void Renderer::Render(CapturedFrame& frame) {
     set_streams(draw, skin, constants);
     std::memcpy(constants.eye_from_clip, eye_from_clip, 64);
     constants.vertex_count = draw.vertex_count;
-    constants.skinned_at = shadows_.AddSkinned(draw, cut_out);
+    constants.skinned_at = shadows_.AddSkinned(draw, look);
     if (constants.skinned_at == UINT32_MAX) return;
     skinnings.push_back({skin.skin.Get(), put(&constants, sizeof(constants)), floats ? floats : put_floats(draw, 0),
                          vertices ? vertices : put(draw.vertex_data.data(), draw.vertex_data.size()),
@@ -1879,10 +1969,7 @@ void Renderer::Render(CapturedFrame& frame) {
       TextureSlot(pass.texture_fetch[0], nullptr, &solid);
       if (solid) {
         constants.kind = 2;
-        std::memcpy(constants.to_light, lights.to_light, sizeof(lights.to_light));
-        std::memcpy(constants.light, lights.light, sizeof(lights.light));
-        std::memcpy(constants.ambient, lights.ambient, sizeof(lights.ambient));
-        constants.shadow_slot = UINT(kShadowSlots) + NativeShadows::kResultSlot;
+        set_light(constants);
         set_depth(constants);
         reads |= 1 << kScene;
       }
@@ -1934,7 +2021,12 @@ void Renderer::Render(CapturedFrame& frame) {
     bool skinned = false, colored = false;
     for (const auto& element : draw.format.elements) {
       if (element.usage == 1 && element.type == 0x28) constants.normal_offset = element.offset;
-      if (element.usage == 4 && element.type == 5) constants.baked_offset = element.offset;
+      if (element.usage == 4 && element.type == 5) {
+        const auto stream = std::find(vertex.streams.begin(), vertex.streams.end(), draw.format.first_stream_stride ? 94 : 95);
+        if (stream != vertex.streams.end()) constants.baked_offset = element.offset;
+        constants.baked_stream = uint32_t(stream - vertex.streams.begin());
+        constants.baked_stride = draw.format.Stride(element);
+      }
       if (element.usage == 2 && element.type == 3) constants.tangent_offset = element.offset;
       skinned |= element.usage == 6;
       colored |= element.usage == 4;
@@ -1944,38 +2036,29 @@ void Renderer::Render(CapturedFrame& frame) {
     const bool parallax = !skinned && constants.normal_offset >= 0 && constants.tangent_offset >= 0 &&
                           constants.alpha_cut < 0;
     if (!parallax) constants.tangent_offset = -1;
-    if (skinned) constants.normal_offset = constants.baked_offset = -1;  // it would need the bones
-
-    // The colours of what stands in the level hold its light, those of other things only their own.
-    if (std::memcmp(constants.view_from_model, view_from_world, 64)) constants.baked_offset = -1;
+    if (skinned) constants.normal_offset = -1;  // it would need the bones
 
     const uint32_t blend = draw.blend_control & 0x1FFF1FFF;
     const bool opaque = blend == 0x00010001;
+    // The surfaces light falls on. Not effects, which have no normals (mist can write depth), nor what is
+    // drawn for its depth alone.
+    const bool solid = lights.found && !over && (draw.depth_control & 6) == 6 && has_normals && (draw.color_mask & 7);
     if (lights.found && !glow && !over) {
-      std::memcpy(constants.to_light, lights.to_light, sizeof(lights.to_light));
-      std::memcpy(constants.light, lights.light, sizeof(lights.light));
-      std::memcpy(constants.ambient, lights.ambient, sizeof(lights.ambient));
-      constants.shadow_slot = UINT(kShadowSlots) + NativeShadows::kResultSlot;
-      // Not on what adds or multiplies light, nor on what glows: neither lights nor baked light.
-      if (opaque || (blend & 0x1FFF) == 0x0706) {
-        constants.shadow = pixel.lit ? 1 : pixel.lights >= 0 || colored ? 2 : 0;
-        if (!opaque) set_depth(constants);
-      }
-      // An object with a sun of its own.
-      if (pixel.lights >= 0) {
-        float along = 0;
-        for (int k = 0; k < 3; ++k) {
-          const uint32_t word = _byteswap_ulong(draw.constants[1024 + pixel.lights * 4 + k]);
-          float value;
-          std::memcpy(&value, &word, 4);
-          along -= value * lights.to_light[0][k];
-        }
-        if (!(along > 0.99f)) constants.shadow = 0;
+      set_light(constants);
+      // Not on what adds or multiplies light, nor on what glows (neither lights nor baked light), nor on the
+      // sky, which is a light itself.
+      if (draw.depth_offset <= kSkyDepth && (opaque || (blend & 0x1FFF) == 0x0706) &&
+          (pixel.lights >= 0 || colored)) {
+        constants.traced = 1;
+        if (!opaque || !solid) set_depth(constants);
       }
     }
+    const bool level = !std::memcmp(constants.view_from_model, view_from_world, 64);
+    constants.moving = !level;
+    if (!constants.traced) constants.baked_offset = -1;
 
     // Footprints: painted on the ground, with the sun's shadow and one texture, but not deep in it.
-    if (constants.shadow == 2 && pixel.textures == 0x1001 && has_normals && !(draw.depth_control & 4) &&
+    if (constants.traced && !pixel.lit && pixel.textures == 0x1001 && has_normals && !(draw.depth_control & 4) &&
         (blend & 0x1FFF) == 0x0706) {
       constants.kind = 1;
       for (const auto& element : draw.format.elements) {
@@ -2007,18 +2090,16 @@ void Renderer::Render(CapturedFrame& frame) {
     const float nearest = std::clamp(draw.depth_offset, 0.0f, 1.0f),
                 farthest = std::clamp(draw.depth_offset + draw.depth_scale, 0.0f, 1.0f);
     const D3D12_VIEWPORT viewport = {0, 0, float(kWidth), float(kHeight), nearest, farthest};
-    // The surfaces shadows fall on and come from. Not effects, which have no normals (mist can write
-    // depth), nor what is drawn for its depth alone.
-    const bool solid = lights.found && !over && (draw.depth_control & 6) == 6 && has_normals && (draw.color_mask & 7);
     if (solid && !surface) surface = &draw;
     Ready mesh = {pipeline, solid ? Pipeline(draw, vertex, pixel, false) : nullptr,
                   put(&constants, sizeof(constants)), 0, {put_floats(draw, 0), put_floats(draw, 1)},
                   put(draw.vertex_data.data(), draw.vertex_data.size())};
-    mesh.depth_constants = mesh.constants;
-    if (solid && !opaque) {  // sheets of leaves: no shadows on the air between them
-      Constants cut = constants;
-      cut.alpha_cut = 0.5f;
-      mesh.depth_constants = put(&cut, sizeof(cut));
+    if (solid) {
+      Constants normals = constants;
+      normals.kind = 3;
+      normals.traced = 0;
+      if (!opaque) normals.alpha_cut = 0.5f;  // sheets of leaves: no light on the air between them
+      mesh.depth_constants = put(&normals, sizeof(normals));
     }
     const UINT available = UINT(draw.index_data.size());
     mesh.indices = {put(draw.index_data.data(), available * 2), available * 2, DXGI_FORMAT_R16_UINT};
@@ -2033,19 +2114,18 @@ void Renderer::Render(CapturedFrame& frame) {
     mesh.reads = reads;
     ready.push_back(mesh);
 
-    if (!solid) continue;
-    NativeShadows::CutOut cut_out;
-    if (constants.alpha_cut >= 0 || !opaque) {
-      cut_out = {constants.textures[0][0], constants.textures[0][1], opaque ? constants.alpha_cut : 0.5f};
+    float eye_from_clip[16];
+    if (lights.found && mesh.place == kScene && draw.depth_offset > kSkyDepth && Invert(draw.projection, eye_from_clip)) {
+      sky.push_back({ready.size() - 1, constants});
+      std::memcpy(sky.back().constants.eye_from_clip, eye_from_clip, 64);
     }
+    if (!solid) continue;
+    const NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
+                                      opaque ? std::max(constants.alpha_cut, 0.0f) : 0.5f, !opaque};
     if (skinned) {
-      float eye_from_clip[16];
-      if (Invert(draw.projection, eye_from_clip)) {
-        add_skinned(draw, cut_out, eye_from_clip, mesh.floats[0], mesh.vertices);
-      }
+      if (Invert(draw.projection, eye_from_clip)) add_skinned(draw, look, eye_from_clip, mesh.floats[0], mesh.vertices);
     } else {
-      shadows_.AddRigid(draw, constants.view_from_model,
-                        !std::memcmp(constants.view_from_model, view_from_world, 64), cut_out);
+      shadows_.AddRigid(draw, constants.view_from_model, level, look);
     }
   }
 
@@ -2072,17 +2152,56 @@ void Renderer::Render(CapturedFrame& frame) {
 
   if (lights.found) {
     AddUnseenMoving(frame, *scene->first, in_scene, add_skinned);
-    float world_from_view[16], sun[3] = {};
+    float world_from_view[16] = {}, sun[3] = {};
     if (Invert(view_from_world, world_from_view)) {
       for (int k = 0; k < 3; ++k) {
         for (int i = 0; i < 3; ++i) sun[k] += lights.to_light[0][i] * world_from_view[i * 4 + k];
       }
       shadows_.AddUnseen(view_from_world, world_from_view, scene->first->projection, sun);
     }
-    // The depth first, for the rays to start from.
+    // The sky on the six sides of a box around the camera, along the axes of the world, for the rays that
+    // meet nothing: with the shaders it is drawn with, side by side. See Sky in shaders/native_light.hlsl.
+    Barrier(sky_.Get(), kReadable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_CPU_DESCRIPTOR_HANDLE sky_target = TargetView(kSkyTarget), sky_depth = SkyDepthView();
+    float around[4] = {0, 0, 0, 1};
+    for (int k = 0; k < 3; ++k) around[k] = std::min(2 * lights.ambient[k], 1.0f);
+    list_->ClearRenderTargetView(sky_target, around, 0, nullptr);
+    list_->ClearDepthStencilView(sky_depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+    list_->OMSetRenderTargets(1, &sky_target, FALSE, &sky_depth);
+    for (int side = 0; side < 6; ++side) {
+      const D3D12_RECT scissor = {LONG(kSkySize) * side, 0, LONG(kSkySize) * (side + 1), LONG(kSkySize)};
+      list_->RSSetScissorRects(1, &scissor);
+      const int axis = side / 2;
+      float clip_from_view[16] = {};
+      for (int row = 0; row < 3; ++row) {
+        const float forward = world_from_view[row * 4 + axis] * (side % 2 ? -1.0f : 1.0f);
+        const float clip[4] = {world_from_view[row * 4 + (axis + 1) % 3], world_from_view[row * 4 + (axis + 2) % 3],
+                               forward * 0.5f, forward};
+        std::copy_n(clip, 4, clip_from_view + row * 4);
+      }
+      for (Sky& part : sky) {
+        Constants constants = part.constants;
+        constants.kind = 4;
+        Multiply(part.constants.eye_from_clip, clip_from_view, constants.eye_from_clip);
+        Ready mesh = ready[part.mesh];
+        mesh.constants = put(&constants, sizeof(constants));
+        mesh.viewport.TopLeftX = float(kSkySize * side);
+        mesh.viewport.Width = mesh.viewport.Height = float(kSkySize);
+        draw_mesh(mesh, false);
+      }
+    }
+    Barrier(sky_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kReadable);
+    // The depth and the normals first, for the rays to start from.
+    Barrier(normals_.Get(), kReadable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_CPU_DESCRIPTOR_HANDLE normals = TargetView(kNormalsTarget);
+    list_->OMSetRenderTargets(1, &normals, FALSE, &dsv);
+    const D3D12_RECT all = {0, 0, LONG(kWidth), LONG(kHeight)};
+    list_->RSSetScissorRects(1, &all);
     for (const Ready& mesh : ready) {
       if (mesh.depth_pipeline) draw_mesh(mesh, true);
     }
+    Barrier(normals_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kReadable);
+    draw_into(kScene);
     if (!skinnings.empty()) {
       list_->SetComputeRootSignature(root_signature_.Get());
       list_->SetComputeRootDescriptorTable(4, srv_heap_->GetGPUDescriptorHandleForHeapStart());
@@ -2105,7 +2224,11 @@ void Renderer::Render(CapturedFrame& frame) {
       to_depth[10] = surface->projection[10] * surface->depth_scale - surface->depth_offset;
       to_depth[14] = surface->projection[14] * surface->depth_scale;
     }
-    shadows_.Trace(list_.Get(), to_depth, lights.to_light[0],
+    NativeShadows::Light light = {{}, {}, {}, kSkySlot, kNormalsSlot};
+    std::copy_n(lights.to_light[0], 3, light.to_sun);
+    std::copy_n(sun_light, 3, light.sun);
+    std::copy_n(sky_light, 3, light.sky);
+    shadows_.Trace(list_.Get(), to_depth, view_from_world, world_from_view, light,
                    sampler_heap_->GetGPUDescriptorHandleForHeapStart(), REXCVAR_GET(native_renderer_view) == 5);
     Barrier(depth_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     list_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
@@ -2226,10 +2349,12 @@ void Renderer::Render(CapturedFrame& frame) {
               with_maps, maps_found, maps_.size());
   if (lights.found) {
     REXLOG_INFO("NativeRenderer:   shadows from {} level meshes, {} more out of sight, {} moving ones; to the "
-                "sun {:.2f} {:.2f} {:.2f}, its light {:.2f} {:.2f} {:.2f}, ambient {:.2f} {:.2f} {:.2f}",
+                "sun {:.2f} {:.2f} {:.2f}, its light {:.2f} {:.2f} {:.2f}, ambient {:.2f} {:.2f} {:.2f}, "
+                "the fill lights {:.2f} {:.2f} {:.2f} and {:.2f} {:.2f} {:.2f}",
                 shadows_.level(), shadows_.unseen(), shadows_.moving(), lights.to_light[0][0],
                 lights.to_light[0][1], lights.to_light[0][2], lights.light[0][0], lights.light[0][1],
-                lights.light[0][2], lights.ambient[0], lights.ambient[1], lights.ambient[2]);
+                lights.light[0][2], lights.ambient[0], lights.ambient[1], lights.ambient[2], lights.light[1][0],
+                lights.light[1][1], lights.light[1][2], lights.light[2][0], lights.light[2][1], lights.light[2][2]);
   }
   for (const Camera& camera : cameras) {
     const float* p = camera.first->projection;
