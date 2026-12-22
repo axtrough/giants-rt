@@ -104,6 +104,9 @@ class FrameCapture {
   // shader object's own microcode, else a copy patched for the vertex layout in the command buffer.
   void SetVertexShaderCopy(uint32_t address = 0, uint32_t bytes = 0);
 
+  // Once the device has written the vertex layout into the draw's vertex shader.
+  void RefreshVertexShader();
+
   // Called at frame boundaries to swap the captured frame to the renderer.
   void EndFrame();
 
@@ -111,8 +114,6 @@ class FrameCapture {
   bool TakeFrame(CapturedFrame& out);
 
  private:
-  void RefreshVertexShader();
-
   std::mutex mutex_;
   CapturedFrame building_;     // the frame being built (game thread)
   CapturedFrame completed_;    // the last complete frame (renderer reads)

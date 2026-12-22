@@ -90,6 +90,7 @@ cbuffer Draw : register(b0) {
   uint shadow;  // 0: none, 1: the shader does the sun's light, 2: it is baked into the surface
   uint shadow_slot;
   uint vertex_count, skinned_at;
+  int baked_offset;  // of the colour that holds the level's light, -1: none
 };
 // Direct3D 9 rules: zero times anything is zero.
 float4 Mul(float4 a, float4 b) { return a == 0 || b == 0 ? 0 : a * b; }
@@ -101,6 +102,7 @@ struct V {
   float3 eye : EYE;  // view space position
   float3 normal : NORMAL;
   float4 tangent : TANGENT;
+  float3 baked : BAKED;
 };
 )";
 
@@ -122,6 +124,8 @@ V main(uint index : SV_VertexID) {
   Shader(input, v.values, v.position);
   v.eye = float3(v.position.xy / projection, -v.position.w);
   v.normal = v.tangent = 0;
+  v.baked = 0;
+  if (baked_offset >= 0) v.baked = (Vertex(0, index * vertex_stride + baked_offset) >> uint3(16, 8, 0) & 255) / 255.0;
   if (normal_offset >= 0) {
     const int at = index * vertex_stride;
     const int normal = int(Vertex(0, at + normal_offset));  // three signed 10-bit numbers
@@ -202,6 +206,19 @@ float3 WithoutSun(float3 n) {
   for (int i = 1; i < 3; ++i) rest += light[i].rgb * max(dot(n, to_light[i].xyz), 0);
   return rest / max(rest + light[0].rgb * max(dot(n, to_light[0].xyz), 0), 1e-4);
 }
+// The same for a surface of the level, from its own baked light: how much of the sun's colour is
+// mixed into it. guess serves where that cannot be told, for a sun of about the other lights' colour.
+float3 WithoutSun(float3 baked, float3 guess) {
+  // Of the shade in two levels red is 0.72 times blue: 0.69 here. The second fill light is warm, the
+  // level has none of it.
+  const float3 rest = ambient.rgb + light[1].rgb, s = light[0].rgb;
+  const float ss = dot(s, s), rr = dot(rest, rest), sr = dot(s, rest), apart = 1 - sr * sr / max(ss * rr, 1e-9);
+  const float scale = 1 / max(ss * rr - sr * sr, 1e-9), bs = dot(baked, s), br = dot(baked, rest);
+  const float sun_part = max((bs * rr - br * sr) * scale, 0);
+  // Never more of the sun than at its full strength: paint as yellow as the sun would turn black.
+  const float rest_part = max((br * ss - bs * sr) * scale, max(sun_part, 1e-3));
+  return lerp(guess, rest * rest_part / (rest * rest_part + s * sun_part), smoothstep(0.02, 0.1, apart));
+}
 #ifdef WRITES_DEPTH
 float4 main(V v, out float depth : SV_Depth) : SV_Target {
 #else
@@ -228,10 +245,11 @@ float4 main(V v) : SV_Target {
     return float4(maps[view - 1].xxx, 1);
   }
   // Baked light has the level's own shadows in it already: only those of moving things are missing,
-  // where the level leaves them any sun to hide.
+  // where it holds any sun for them to hide.
   if (shadow == 2) {
     const float3 around = any(v.normal != 0) ? n : normalize(face + float3(0, 0, 1e-12));
-    o[0].rgb *= lerp(1, WithoutSun(around), seen.z);
+    const float3 guess = lerp(1, WithoutSun(around), seen.z);
+    o[0].rgb *= any(v.baked) && seen.y < 1 ? lerp(1, WithoutSun(v.baked, guess), 1 - seen.y) : guess;
   }
   return o[0];
 }
@@ -255,6 +273,7 @@ struct Constants {
   float eye_from_clip[16];
   float to_light[3][4], light[3][4], ambient[4];
   uint32_t shadow, shadow_slot, vertex_count, skinned_at;
+  int32_t baked_offset;
 };
 
 constexpr float kDeepestRelief = 0.25f;  // in the game's units, a barrel is 6 high
@@ -1450,10 +1469,11 @@ void Renderer::Render(const CapturedFrame& frame) {
     constants.view = uint32_t(std::clamp(REXCVAR_GET(native_renderer_view), 0, lights.found ? 5 : 3));
 
     set_streams(draw, vertex, constants);
-    constants.normal_offset = constants.tangent_offset = -1;
+    constants.normal_offset = constants.tangent_offset = constants.baked_offset = -1;
     bool skinned = false, colored = false;
     for (const auto& element : draw.format.elements) {
       if (element.usage == 1 && element.type == 0x28) constants.normal_offset = element.offset;
+      if (element.usage == 4 && element.type == 5) constants.baked_offset = element.offset;
       if (element.usage == 2 && element.type == 3) constants.tangent_offset = element.offset;
       skinned |= element.usage == 6;
       colored |= element.usage == 4;
@@ -1463,7 +1483,10 @@ void Renderer::Render(const CapturedFrame& frame) {
     const bool parallax = !skinned && constants.normal_offset >= 0 && constants.tangent_offset >= 0 &&
                           constants.alpha_cut < 0;
     if (!parallax) constants.tangent_offset = -1;
-    if (skinned) constants.normal_offset = -1;  // it would need the bones
+    if (skinned) constants.normal_offset = constants.baked_offset = -1;  // it would need the bones
+
+    // The colours of what stands in the level hold its light, those of other things only their own.
+    if (std::memcmp(constants.view_from_model, view_from_world, 64)) constants.baked_offset = -1;
 
     const uint32_t blend = draw.blend_control & 0x1FFF1FFF;
     const bool opaque = blend == 0x00010001;

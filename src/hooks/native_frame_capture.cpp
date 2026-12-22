@@ -178,8 +178,8 @@ void FrameCapture::CaptureGeometryDraw(uint32_t attr_guest, uint32_t ctx_guest) 
 }
 
 // The draw itself writes the vertex layout into the vertex shader's fetch instructions, after
-// CaptureDeviceDraw: they are copied again before the next draw can change them. It writes to the
-// shader object for the first layout, to a copy in the command buffer for others.
+// CaptureDeviceDraw: they are copied again once it has. It writes to the shader object for the first
+// layout, to a copy in the command buffer for others.
 void FrameCapture::RefreshVertexShader() {
   if (!last_vertex_shader_) return;
   std::vector<uint32_t>& shader = building_.draws.back().vertex_shader;
@@ -215,7 +215,7 @@ void AddLiterals(std::vector<uint32_t>& constants, uint32_t header, uint32_t dat
 }
 
 void FrameCapture::CaptureDeviceDraw(uint32_t device, uint32_t first_index, uint32_t index_count) {
-  RefreshVertexShader();
+  last_vertex_shader_ = 0;
   if (!has_pending_ || !ValidGuest(device)) return;
   has_pending_ = false;
   CapturedDraw& draw = pending_;
@@ -267,7 +267,7 @@ void FrameCapture::CaptureDeviceDraw(uint32_t device, uint32_t first_index, uint
 
 void FrameCapture::EndFrame() {
   if (!Enabled()) return;
-  RefreshVertexShader();
+  last_vertex_shader_ = 0;
   std::lock_guard lock(mutex_);
   building_.frame_number = ++frame_counter_;
   const auto now = std::chrono::steady_clock::now();
@@ -336,6 +336,9 @@ void NativeFrameEndHook() {
 void NativeDeviceDrawHook(PPCRegister& r3, PPCRegister& r5, PPCRegister& r6) {
   native_capture::FrameCapture::Get().CaptureDeviceDraw(r3.u32, r5.u32, r6.u32);
 }
+
+// The same draw, once the device has sent its state.
+void NativeDeviceDrawSetHook() { native_capture::FrameCapture::Get().RefreshVertexShader(); }
 
 // The device sets up another vertex shader or layout: until NativeVertexShaderCopyHook says otherwise
 // it uses the shader object's own microcode.

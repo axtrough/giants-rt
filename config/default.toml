@@ -425,3 +425,12 @@ registers = []
 address = 0x823EEA94
 name = "NativeVertexShaderCopyHook"
 registers = ["r26", "r27"]
+
+# 0x823E0A58, in the same D3DDevice_DrawIndexedVertices: all its paths meet here once the device has
+# sent its state, the patched vertex shader included. Found 2026-12-22 in the generated code.
+# src/hooks/native_frame_capture.cpp takes the draw's vertex shader here: a later draw that is not
+# captured patches it for another layout. It changes no guest state.
+[[midasm_hook]]
+address = 0x823E0A58
+name = "NativeDeviceDrawSetHook"
+registers = []

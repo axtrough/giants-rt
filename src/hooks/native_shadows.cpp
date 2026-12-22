@@ -340,8 +340,8 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
         high[k] = std::max(high[k], xyz[k]);
       }
     }
-    for (int k = 0; k < 3; ++k) mesh->centre[k] = (low[k] + high[k]) / 2;
-    mesh->radius = std::hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / 2;
+    std::copy_n(low, 3, mesh->low);
+    std::copy_n(high, 3, mesh->high);
     std::memcpy(mapped + vertex_bytes, indices.data(), indices.size() * 2);
     mesh->data->Unmap(0, nullptr);
     mesh->geometry = Geometry(draw.vertex_count, UINT(indices.size()), cut_out.slot != 0);
@@ -448,16 +448,20 @@ void NativeShadows::AddUnseen(const float view_from_world[16], const float world
     if (thing.frames < 3 || found == meshes_.end() || gone(*found->second)) return true;
     Mesh& mesh = *found->second;
     const std::array<float, 16> view = Product(thing.world_from_model.data(), view_from_world);
-    float centre[3];
-    for (int k = 0; k < 3; ++k) {
-      centre[k] = mesh.centre[0] * view[k] + mesh.centre[1] * view[4 + k] + mesh.centre[2] * view[8 + k] + view[12 + k];
+    // The game draws whatever has a corner of its box in the picture (none of 1905 drawn meshes in 17
+    // saved frames was outside): this one is not there any more, like a gate that has opened.
+    bool outside[5] = {true, true, true, true, true};
+    for (int corner = 0; corner < 8; ++corner) {
+      float at[3];
+      for (int k = 0; k < 3; ++k) {
+        at[k] = view[12 + k];
+        for (int i = 0; i < 3; ++i) at[k] += (corner >> i & 1 ? mesh.high : mesh.low)[i] * view[i * 4 + k];
+      }
+      const float x = at[0] * projection[0], y = at[1] * projection[5], w = -at[2];
+      const bool past[5] = {x > w, x < -w, y > w, y < -w, w < 0};
+      for (int side = 0; side < 5; ++side) outside[side] &= past[side];
     }
-    const float radius = mesh.radius * std::hypot(view[0], view[1], view[2]);
-    // All of it would be in the picture, yet it was not drawn: it is not there any more.
-    if (std::fabs(centre[0]) * projection[0] + radius * std::hypot(1.0f, projection[0]) < -centre[2] &&
-        std::fabs(centre[1]) * projection[5] + radius * std::hypot(1.0f, projection[5]) < -centre[2]) {
-      return true;
-    }
+    if (std::none_of(outside, outside + 5, [](bool all) { return all; })) return true;
     mesh.last_frame = frame_;
     ++unseen_;
     AddInstance(mesh, view.data(), kMovingMask);

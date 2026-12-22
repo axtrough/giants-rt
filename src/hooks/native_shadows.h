@@ -74,7 +74,7 @@ class NativeShadows {
     uint64_t content = 0;
     uint64_t last_frame = 0;
     bool built = false, level = false;
-    float centre[3] = {}, radius = 0;
+    float low[3] = {}, high[3] = {};  // the corners of its box
   };
   struct Thing {  // a rigid mesh outside the level's
     uint64_t mesh;  // its key
