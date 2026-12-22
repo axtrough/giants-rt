@@ -9,9 +9,17 @@
 #include <cstring>
 
 #include <rex/logging.h>
+#include <rex/cvar.h>
 #include <rex/system/kernel_state.h>
 
 #include "shaders/native_light_cs.h"
+
+REXCVAR_DEFINE_INT32(native_renderer_rays, 1, "Graphics",
+                     "Rays of light in the native renderer for each pixel that is traced, a quarter of them in each frame")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(native_renderer_shadow_softness, 1, "Graphics",
+                      "How wide the sun is in the native renderer: the wider, the softer the shadows' edges")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace {
 
@@ -738,23 +746,24 @@ ID3D12Resource* NativeShadows::SkinnedVertices() {
 
 void NativeShadows::AddUnseen(const float view_from_world[16], const float world_from_view[16],
                               const float projection[16], const float sun_in_world[3], bool whole) {
-  // Another level: another sun, or nothing of what was there before.
+  // Another level has another sun: the next whole frame is to come soon then. Not before that is
+  // anything forgotten but what the memory has lost: in a cave no mesh of the level may be in the picture at all.
   const float same_sun = level_sun_[0] * sun_in_world[0] + level_sun_[1] * sun_in_world[1] +
                          level_sun_[2] * sun_in_world[2];
-  bool known = false;
-  for (const auto& [key, mesh] : meshes_) known |= mesh->level && mesh->last_frame == frame_ && mesh->built;
-  const bool other_level = same_sun < 0.9998f || !known;
-  std::memcpy(level_sun_, sun_in_world, sizeof(level_sun_));
+  if (!whole) {
+    if (same_sun < 0.9998f) native_capture::FrameCapture::Get().AskWhole();
+    std::memcpy(level_sun_, sun_in_world, sizeof(level_sun_));
+  }
   const uint8_t* memory = rex::system::kernel_state()->memory()->physical_membase();
   // shortcut: a level mesh the game removes while it is out of sight keeps its shadow until its memory
-  // is used again; look at the game's own scene graph if that shows.
+  // is used again or the next whole frame; look at the game's own scene graph if that shows.
   auto gone = [&](const Mesh& mesh) {
-    return other_level || size_t(mesh.address) + mesh.bytes > 0x20000000u ||
+    return size_t(mesh.address) + mesh.bytes > 0x20000000u ||
            Content(memory + mesh.address, mesh.bytes) != mesh.content;
   };
   std::erase_if(meshes_, [&](const auto& entry) {
     Mesh& mesh = *entry.second;
-    const bool left = mesh.level && mesh.last_frame != frame_ && gone(mesh);
+    const bool left = mesh.level && mesh.last_frame != frame_ && (whole || gone(mesh));
     if (left && mesh.merged) Split();
     if (left) Retire(mesh);
     return left;
@@ -792,20 +801,14 @@ void NativeShadows::AddUnseen(const float view_from_world[16], const float world
     if (thing.frames < 3 || found == meshes_.end() || gone(*found->second)) return true;
     Mesh& mesh = *found->second;
     const std::array<float, 16> view = Product(thing.world_from_model.data(), view_from_world);
-    // The game draws whatever has a corner of its box in the picture (none of 1905 drawn meshes in 17
-    // saved frames was outside): this one is not there any more, like a gate that has opened.
-    bool outside[5] = {true, true, true, true, true};
-    for (int corner = 0; corner < 8; ++corner) {
-      float at[3];
-      for (int k = 0; k < 3; ++k) {
-        at[k] = view[12 + k];
-        for (int i = 0; i < 3; ++i) at[k] += (corner >> i & 1 ? mesh.high : mesh.low)[i] * view[i * 4 + k];
-      }
-      const float x = at[0] * projection[0], y = at[1] * projection[5], w = -at[2];
-      const bool past[5] = {x > w, x < -w, y > w, y < -w, w < 0};
-      for (int side = 0; side < 5; ++side) outside[side] &= past[side];
+    // With its middle in the picture the game would draw it: this one is not there any more, like a gate that has
+    // opened. A corner of its box alone says nothing, the game's own look at it is closer than the box.
+    float at[3];
+    for (int k = 0; k < 3; ++k) {
+      at[k] = view[12 + k];
+      for (int i = 0; i < 3; ++i) at[k] += (mesh.low[i] + mesh.high[i]) / 2 * view[i * 4 + k];
     }
-    if (std::none_of(outside, outside + 5, [](bool all) { return all; })) return true;
+    if (std::fabs(at[0] * projection[0]) < -at[2] && std::fabs(at[1] * projection[5]) < -at[2]) return true;
     mesh.last_frame = frame_;
     ++unseen_;
     AddInstance(mesh, view.data(), kMovingMask);
@@ -943,12 +946,16 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     UINT lamp_count;
     float jitter[2];
     UINT unused_too;
-    float old_jitter[2], unused_at_last[2], cache_corner[3], cache_size;
+    float old_jitter[2];
+    UINT paths;
+    UINT motion_slot;
+    float cache_corner[3], cache_size;
   } constants = {{}, {}, {projection[0], projection[5]}, {projection[10], projection[14]},
-                 {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius,
+                 {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius * std::clamp(float(REXCVAR_GET(native_renderer_shadow_softness)), 0.0f, 8.0f),
                  {light.sun[0], light.sun[1], light.sun[2]}, !sprite_geometry_.empty(),
                  {light.sky[0], light.sky[1], light.sky[2]}, 0,
                  {width_, height_}, traced_frames_++, fresh, first_slot_ + kDepthSlot, light.normals_slot, light.sky_slot, first_slot_};
+  constants.motion_slot = light.motion_slot;
   // The brightest from the camera; what is left out is still met by chance.
   auto shows = [](const Lamp& lamp) {
     const auto& [x, y, z, radius] = lamp.ball;
@@ -979,6 +986,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   constants.cached = !cache_ ? 0 : cache_age_++ < kCacheYouth ? 1 : 2;
   for (int k = 0; k < 3; ++k) constants.cache_corner[k] = cache_middle_[k] - kCacheSize / 2;
   constants.cache_size = kCacheSize;
+  constants.paths = std::clamp(REXCVAR_GET(native_renderer_rays), 1, 16);
   const D3D12_GPU_VIRTUAL_ADDRESS frame = Put(constant_buffer_, &constants, sizeof(constants));
   if (!frame) return;
   auto slot = [&](UINT index) {
@@ -1078,13 +1086,13 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
       bind();
       written();
       stamp("rays: regenerate");
-      if (regenerated) run({14, 0, 0, now, before}, {kHalfLight, before, kOldDistance}, {now, kLight});
+      if (regenerated) run({14, 0, 0, now, before}, {kHalfLight, before, kOldDistance}, {now});
     }
-    if (!regenerated) {
-      run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
+    {
+      if (!regenerated) run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
       UINT from = now, to = kLight;
       for (UINT apart = 1; apart <= 16; apart *= 2) {  // an odd number of passes: the last goes to kLight
-        run({4, apart, from, to}, {from}, {to});
+        run({4, apart, from, to, regenerated}, {from}, {to});
         from = to;
         to = to == kLight ? kSmoothing : kLight;
       }

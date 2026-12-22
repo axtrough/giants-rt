@@ -1,6 +1,7 @@
 #include "portal_rex/movie_skip.h"
 #include "settings_pages.h"
 
+#include <set>
 #include <string>
 #include <utility>
 
@@ -327,7 +328,7 @@ SettingsPage RayTracingPage() {
   renderer.restart = true;
   renderer.current = [] { return std::string(rex::cvar::GetFlagByName("native_renderer") == "true" ? "on" : "off"); };
   renderer.preset = [](const std::string& value) -> std::vector<std::pair<std::string, std::string>> {
-    if (value == "on") return {{"native_renderer", "true"}, {"rt_accel", "false"}};
+    if (value == "on") return {{"native_renderer", "true"}, {"rt_accel", "false"}, {"scene_size", "1280x720"}, {"gpu_backend", "any"}};
     return {{"native_renderer", "false"}};
   };
   page.settings.push_back(renderer);
@@ -348,6 +349,26 @@ SettingsPage RayTracingPage() {
                {"4", "Performance", "Leistung"}}};
   fsr.enabled_by = "native_renderer";
   page.settings.push_back(fsr);
+  Setting rays{"native_renderer_rays", "Light rays per pixel", "Lichtstrahlen pro Pixel",
+               "For the new renderer. More: calmer light, most of all in caves, and fewer frames: 2 costs about "
+               "2 ms of each frame on a Radeon RX 9070 XT, 4 about 4 ms.",
+               "F\xC3\xBCr den neuen Renderer. Mehr: ruhigeres Licht, vor allem in H\xC3\xB6hlen, und weniger Bilder: 2 kosten "
+               "etwa 2 ms pro Bild auf einer Radeon RX 9070 XT, 4 etwa 4 ms.",
+               {{"1", "1 (recommended)", "1 (empfohlen)"}, {"2", "2", "2"}, {"4", "4", "4"}, {"8", "8", "8"}}};
+  rays.enabled_by = "native_renderer";
+  page.settings.push_back(rays);
+  Setting softness{"native_renderer_shadow_softness", "Shadow softness", "Schattenweichheit",
+                   "For the new renderer: how soft the edges of the sun's shadows get with the distance from what casts them.",
+                   "F\xC3\xBCr den neuen Renderer: wie weich die Kanten der Sonnenschatten mit dem Abstand zum Werfer werden.",
+                   {{"0", "Hard", "Hart"}, {"1", "Normal", "Normal"}, {"2", "Soft", "Weich"}, {"4", "Very soft", "Sehr weich"}}};
+  softness.enabled_by = "native_renderer";
+  page.settings.push_back(softness);
+  Setting glow{"native_renderer_glow", "Light from glowing things", "Licht von Leuchtendem",
+               "For the new renderer: how much light fire, eyes, crystals and lamps throw on what is around them.",
+               "F\xC3\xBCr den neuen Renderer: wie viel Licht Feuer, Augen, Kristalle und Lampen auf ihre Umgebung werfen.",
+               {{"0", "None", "Keins"}, {"0.5", "Weak", "Schwach"}, {"1", "Normal", "Normal"}, {"2", "Strong", "Stark"}}};
+  glow.enabled_by = "native_renderer";
+  page.settings.push_back(glow);
   page.settings.push_back({"hdr", "HDR", "HDR",
                            "For the new renderer, on an HDR screen with HDR on in Windows: sunlight, fire and glowing "
                            "things get brighter than white.",
@@ -762,6 +783,20 @@ SettingsPage ExtrasPage() {
   return page;
 }
 
+// The rows of the renderer that isn't in use do nothing.
+void LeaveOutUnused(std::vector<SettingsPage>& pages) {
+  const bool native = rex::cvar::GetFlagByName("native_renderer") == "true";
+  static const std::set<std::string> emulated = {
+      "resolution_scale", "scene_size", "anisotropic_override", skylanders::HdTexturesSetting().cvar,
+      "swap_post_effect", "render_target_path_d3d12", "gpu_backend", "rt_accel"};
+  for (SettingsPage& page : pages) {
+    std::erase_if(page.settings, [&](const Setting& setting) {
+      if (!native) return setting.cvar == "native_renderer_upscaled";
+      return emulated.contains(setting.cvar) || setting.enabled_by == "rt_accel" || setting.en == "Preset";
+    });
+  }
+}
+
 std::vector<SettingsPage> BuildSettingsPages(std::function<void()> open_all_settings) {
   std::vector<SettingsPage> pages = {GraphicsPage(), RayTracingPage(), FrameRatePage(), GamePage(), PortalPage(),
                                      ControlsPage(), ExtrasPage(), skylanders::ModsPage("giants")};
@@ -779,6 +814,7 @@ std::vector<SettingsPage> BuildSettingsPages(std::function<void()> open_all_sett
   all.action = std::move(open_all_settings);
   advanced.settings.push_back(std::move(all));
   pages.push_back(std::move(advanced));
+  LeaveOutUnused(pages);
   return pages;
 }
 

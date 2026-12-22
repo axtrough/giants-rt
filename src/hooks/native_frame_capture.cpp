@@ -23,7 +23,7 @@
 REXCVAR_DEFINE_BOOL(native_capture, false, "Graphics",
                     "Capture the engine's draw calls and log what each frame holds");
 REXCVAR_DECLARE(bool, native_renderer);
-REXCVAR_DEFINE_INT32(native_renderer_whole, 300, "Graphics",
+REXCVAR_DEFINE_INT32(native_renderer_whole, 900, "Graphics",
                      "Every so many frames the game draws what is out of sight too, for the light and "
                      "shadows of the native renderer (0: never)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -317,8 +317,9 @@ bool FrameCapture::WantsWhole(bool perspective) {
   const int32_t every = REXCVAR_GET(native_renderer_whole);
   if (!REXCVAR_GET(native_renderer) || every <= 0 || !perspective) return false;
   std::lock_guard lock(mutex_);
-  if (!building_.whole && frame_counter_ < last_whole_ + every) return false;
+  if (!building_.whole && frame_counter_ < last_whole_ + (whole_asked_ ? std::min(every, 60) : every)) return false;
   building_.whole = true;
+  whole_asked_ = false;
   last_whole_ = frame_counter_;
   return true;
 }

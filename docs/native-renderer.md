@@ -208,12 +208,14 @@ applies with type 1.
     compute shader. Leaves are cut out by their texture's alpha.
   - Off screen: the level's meshes stay in the scene after they were seen once, while their vertices are
     still in the game's memory. Moving things come from the game's shadow map draws. A rigid thing that
-    stood still for three frames stays too. What is remembered goes once a corner of its box is in the
-    picture and the game does not draw it, like a gate that opened.
+    stood still for three frames stays too. What is remembered goes once the middle of its box is
+    in the picture and the game does not draw it, like a gate that opened. A level mesh goes only when its memory
+    changed or a whole frame did not draw it: dropping them all made the cave stand still for 0.4 s every other second.
   - The shade goes in before the shader's own fog, or the fog darkens too.
   - `native_renderer_view=4` shows the light on white, `5` where rays meet the surfaces drawn (yellow: right).
   - Skinned meshes have an identity model matrix; they count as moving things by their bone weights.
-  - What never was in the picture: every 300 frames (`native_renderer_whole`) the game draws one frame without
+  - What never was in the picture: every 900 frames (`native_renderer_whole`), and when asked
+    (`AskWhole`: a new level, a sun that changed), the game draws one frame without
     leaving out what is out of sight, see `NativeCullingHook` in config/default.toml. In Level_213 that is some 870
     draws in place of 450. It cost the game 1 to 9 ms and the native renderer 2 to 13 ms, once. Figures only
     that frame shows are left out of the ray scene, their shadows would flash.
@@ -322,6 +324,25 @@ and in the game. From 17 to 18 ms of GPU time at 2560x1440 to about 6:
 - **Depth first**, then normals and colours only for what is seen. **Bloom swaps pictures** instead of copying them.
   **Parallax** takes no steps finer than half a pixel.
 - The game waits until the renderer has taken its last frame (`FrameCapture::EndFrame`): each one is shown, evenly spaced.
+
+## Shaders beside the game
+
+A new shader or pipeline is made on other threads (`Start`, `Precompile`), and its draw is left out until it is ready. Only
+the first frames of a level wait. Before, 14 new ones at once (Hot Dog's fire attack in the cave) held the picture for 3 s.
+`native_shaders/known.bin` beside the program lists the shaders met so far; the next start makes them right away. A damaged
+list is deleted and begins anew.
+
+## Settings
+
+F4 > "Ray tracing": `native_renderer_rays` (paths of light for each traced pixel, 1 to 8),
+`native_renderer_shadow_softness` (the sun's size, 0 to 4), `native_renderer_glow` (light from glowing things, 0 to 2). Rows
+that do nothing under the new renderer are left out (`LeaveOutUnused` in settings_pages.cpp). F7 (`bind_save_scene`) saves the
+picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, for tools/frame_replay.
+
+What glows may get brighter only over 3 s, and a flash counts a third: collecting something lit up the whole surroundings.
+
+Sun rays pass thin sheets that lie on a surface (`kSheet`, back faces within 2 units and nearly parallel): dirt and grass
+patches over the ground shaded it with a hard edge.
 
 ## Texture packs
 

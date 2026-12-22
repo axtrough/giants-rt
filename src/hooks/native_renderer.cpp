@@ -69,6 +69,9 @@ REXCVAR_DEFINE_INT32(native_renderer_fsr, 0, "Graphics",
 REXCVAR_DEFINE_BOOL(native_renderer_regeneration, false, "Graphics",
                     "AMD FSR Ray Regeneration smooths the traced light in the native renderer (RX 9000 series)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(native_renderer_glow, 1, "Graphics",
+                      "How much light glowing things give in the native renderer, 1: as measured")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(native_renderer_caching, false, "Graphics",
                     "AMD FSR Radiance Caching learns the light on what is out of the picture, in the native renderer")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -723,7 +726,7 @@ struct Constants {
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
 // Those fit the level, whose light the game bakes; for its characters and loose things (barrels, gates) see Lifted.
 // Light can be brighter than the display; both by eye.
-constexpr float kGlowStrength = 8, kSpriteStrength = 12;
+constexpr float kGlowStrength = 8, kSpriteStrength = 12;  // times the setting
 // How deep black paint lies under white, in texture coordinates. By eye: more makes the boulders' stone look crumpled.
 constexpr float kPaintedRelief = 0.012f;
 // Of the green in the cracks of boulders, which the game does not have in its mask: between its eyes and lamps.
@@ -922,6 +925,7 @@ enum : UINT {
   kSceneDepthSlot,
   kRampSlot,
   kNormalsSlot,
+  kMotionSlot,
   kSkySlot,
   kPlaceSlots,  // two pictures each, see Renderer::Swap
   kLastPlaceSlot = kPlaceSlots + 2 * kPlaces - 1,
@@ -1155,6 +1159,10 @@ class Renderer {
   };
   const Shader& ShaderOf(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
   uint64_t ShaderKey(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
+  // Compiles a shader on another thread, into compiled_. False: it is there or on its way.
+  bool Start(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
+  // Does so with all the shaders of earlier runs.
+  void StartKnown();
   // Compiles the shaders these draws bring in, all at once.
   void Precompile(const std::vector<CapturedDraw>& draws, const std::function<bool(const CapturedDraw&)>& drawn);
   // What it draws: the picture; the depth, the normals for the rays and the motion; the motion alone; the depth alone.
@@ -1235,10 +1243,14 @@ class Renderer {
   UINT64 geometry_sizes_[2] = {};
   ComPtr<ID3D12RootSignature> root_signature_;
   // By depth control, blend control and colour mask, only the bits used, and the shaders' numbers.
-  std::map<std::array<size_t, 5>, ComPtr<ID3D12PipelineState>> pipelines_;
+  std::map<std::array<size_t, 5>, std::shared_future<ComPtr<ID3D12PipelineState>>> pipelines_;
   std::map<uint64_t, std::vector<uint32_t>> booleans_of_;  // by the hash of the microcode
   std::map<uint64_t, Shader> shaders_;  // by the same, with the booleans' values hashed in
   std::map<uint64_t, std::future<Compiled>> compiled_;  // on their way into shaders_, by the same key
+  // Whether the picture waits for shaders that are not ready: only until a level is in it. Later what needs them is
+  // missing for a moment, as compiling a new attack's takes seconds.
+  bool wait_ = true, had_lights_ = false;
+  size_t pending_ = 0;  // how often something wasn't ready
   ComPtr<ID3D12Resource> places_[kPlaces], copies_[kPlaces], scene_depth_;  // see Copy
   bool swapped_[kPlaces] = {};
   UINT width_ = kWidth, height_ = kHeight;  // of the scene
@@ -1255,7 +1267,8 @@ class Renderer {
   bool old_known_ = false;  // the last frame had a scene
   bool regeneration_ = false, caching_ = false;  // as native_renderer_regeneration and ..._caching say
   ComPtr<ID3D12Resource> old_skinned_;  // the vertices the GPU deformed for it, in its view space
-  std::chrono::steady_clock::time_point last_scene_{};
+  std::chrono::steady_clock::time_point last_scene_{}, last_glow_{};
+  std::map<std::array<uint32_t, 3>, float> steady_glow_;  // of each mesh that glows; rises within three seconds
   ComPtr<ID3D12PipelineState> stretch_, far_;
   ComPtr<ID3D12PipelineState> smooth_, show_, hand_over_;  // into the window's buffers, into handed_
   // Shown in the game's window in turns: the game's GPU work reads one while the next is drawn.
@@ -1278,6 +1291,8 @@ class Renderer {
   std::set<uint32_t> unknown_formats_;
   uint32_t scene_surface_ = 0;  // the last seen
   std::set<std::array<uint32_t, 3>> figures_before_;  // the skinned meshes of the last frame that was not whole
+  std::map<std::array<uint32_t, 4>, NativeShadows::Look> looks_;  // of the things drawn so far, by where their vertices are
+  std::set<std::array<uint32_t, 4>> asked_about_;  // those only the shadow map had, see AddUnseenMoving
   std::set<uint64_t> glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
   ComPtr<ID3D12Resource> no_shadow_, normals_, sky_, sky_depth_;
   ComPtr<ID3D12Resource> solid_depth_;  // of the scene without its sheets of leaves
@@ -1405,6 +1420,7 @@ bool Renderer::Initialize() {
   MakeSamplers();
   if (!MakeTargets(kWidth, kHeight)) return false;
   has_shadows_ = shadows_.Initialize(device_.Get(), srv_heap_.Get(), kShadowSlots, depth_.Get(), kWidth, kHeight);
+  StartKnown();
 
   // The constants of the draw, the vertex shader's, the pixel shader's; the vertices; all textures;
   // the samplers; where skinned vertices go.
@@ -1548,6 +1564,7 @@ bool Renderer::MakeTargets(UINT width, UINT height) {
     CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, kReadable, nullptr,
                                            IID_PPV_ARGS(motion_.ReleaseAndGetAddressOf())));
     device_->CreateRenderTargetView(motion_.Get(), nullptr, TargetView(kMotionTarget));
+    MakeView(motion_.Get(), kMotionFormat, kMotionSlot);
     desc.Format = PaintFormat();
     desc.Width = kSkySize * 6;
     desc.Height = kSkySize;
@@ -1946,12 +1963,52 @@ uint64_t Renderer::ShaderKey(const std::vector<uint32_t>& microcode, Stage stage
   return key;
 }
 
+bool Renderer::Start(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]) {
+  const uint64_t key = ShaderKey(microcode, stage, booleans);
+  if (shaders_.contains(key) || compiled_.contains(key)) return false;
+  compiled_[key] = std::async(std::launch::async, [microcode, stage, words = Words(booleans)] {
+    // The game comes first.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    Compiled compiled = Compile(microcode, stage, words);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    return compiled;
+  });
+  return true;
+}
+
+// The game's shaders that were ever seen, one after another: the stage, the booleans, the length, the words.
+std::filesystem::path KnownShaders() {
+  const std::string folder = REXCVAR_GET(native_renderer_shaders);
+  return folder.empty() ? std::filesystem::path() : std::filesystem::path(folder) / "known.bin";
+}
+
+void Renderer::StartKnown() {
+  const std::filesystem::path path = KnownShaders();
+  FILE* file = path.empty() ? nullptr : _wfopen(path.c_str(), L"rb");
+  if (!file) return;
+  uint32_t head[10];
+  size_t read;
+  bool whole = true;
+  while (whole && (read = std::fread(head, 4, 10, file)) != 0) {
+    whole = read == 10 && head[0] <= kSkin && head[9] && head[9] < 0x10000;
+    std::vector<uint32_t> microcode(whole ? head[9] : 0);
+    whole = whole && std::fread(microcode.data(), 4, microcode.size(), file) == microcode.size();
+    if (whole && (head[0] != kSkin || has_shadows_)) Start(microcode, Stage(head[0]), head + 1);
+  }
+  std::fclose(file);
+  std::error_code error;
+  if (!whole) std::filesystem::remove(path, error);  // it fills again
+  REXLOG_INFO("NativeRenderer: {} shaders known from earlier runs", compiled_.size());
+}
+
 void Renderer::Precompile(const std::vector<CapturedDraw>& draws, const std::function<bool(const CapturedDraw&)>& drawn) {
+  std::vector<uint32_t> added;
   auto add = [&](const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]) {
-    const uint64_t key = ShaderKey(microcode, stage, booleans);
-    if (shaders_.contains(key) || compiled_.contains(key)) return;
-    compiled_[key] = std::async(std::launch::async, Compile, microcode, stage,
-                                Words(booleans));
+    if (!Start(microcode, stage, booleans)) return;
+    added.push_back(stage);
+    added.insert(added.end(), booleans, booleans + 8);
+    added.push_back(uint32_t(microcode.size()));
+    added.insert(added.end(), microcode.begin(), microcode.end());
   };
   for (const CapturedDraw& draw : draws) {
     if (!drawn(draw)) continue;
@@ -1961,22 +2018,31 @@ void Renderer::Precompile(const std::vector<CapturedDraw>& draws, const std::fun
                                      [](const auto& element) { return element.usage == 6; });
     if (skinned && has_shadows_) add(draw.vertex_shader, kSkin, draw.booleans);
   }
+  const std::filesystem::path path = KnownShaders();
+  if (added.empty() || path.empty()) return;
+  std::error_code error;
+  std::filesystem::create_directories(path.parent_path(), error);
+  if (FILE* file = _wfopen(path.c_str(), L"ab")) {
+    std::fwrite(added.data(), 4, added.size(), file);
+    std::fclose(file);
+  }
 }
 
 const Renderer::Shader& Renderer::ShaderOf(const std::vector<uint32_t>& microcode, Stage stage,
                                            const uint32_t booleans[8]) {
   const uint64_t key = ShaderKey(microcode, stage, booleans);
-  auto [it, added] = shaders_.try_emplace(key);
-  Shader& shader = it->second;
-  if (!added) return shader;
-  shader.number = shaders_.size();
-  Compiled compiled;
-  if (const auto ready = compiled_.find(key); ready != compiled_.end()) {
-    compiled = ready->second.get();
-    compiled_.erase(ready);
-  } else {
-    compiled = Compile(microcode, stage, Words(booleans));
+  if (const auto it = shaders_.find(key); it != shaders_.end()) return it->second;
+  Start(microcode, stage, booleans);
+  const auto ready = compiled_.find(key);
+  if (!wait_ && ready->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+    static const Shader none;
+    ++pending_;
+    return none;
   }
+  const Compiled compiled = ready->second.get();
+  compiled_.erase(ready);
+  Shader& shader = shaders_[key];
+  shader.number = shaders_.size();
   const TranslatedShader& translated = compiled.translated;
   shader.code = compiled.code;
   shader.textures = translated.textures;
@@ -2007,7 +2073,12 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
                  blend = color ? draw.blend_control & 0x1FFF1FFF : 0x00010001,
                  mask = color ? draw.color_mask & 15 : alone ? 32 : output == Output::kMotion ? 16 : 31;
   auto [it, added] = pipelines_.try_emplace({depth, blend, mask, vertex.number, alone ? SIZE_MAX : pixel.number});
-  if (!added) return it->second.Get();
+  auto made = [&]() -> ID3D12PipelineState* {
+    if (wait_ || it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) return it->second.get().Get();
+    ++pending_;
+    return nullptr;
+  };
+  if (!added) return made();
   D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
   desc.pRootSignature = root_signature_.Get();
   desc.VS = {vertex.code->GetBufferPointer(), vertex.code->GetBufferSize()};
@@ -2042,11 +2113,14 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
   }
   desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
   desc.SampleDesc.Count = 1;
-  if (FAILED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&it->second)))) {
-    REXLOG_ERROR("NativeRenderer: no pipeline for depth {:08X} blend {:08X} mask {:X}", depth, blend,
-                 mask);
-  }
-  return it->second.Get();
+  it->second = std::async(std::launch::async, [=, device = device_, root = root_signature_, code = vertex.code, paint = pixel.code] {
+    ComPtr<ID3D12PipelineState> pipeline;
+    if (FAILED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)))) {
+      REXLOG_ERROR("NativeRenderer: no pipeline for depth {:08X} blend {:08X} mask {:X}", depth, blend, mask);
+    }
+    return pipeline;
+  }).share();
+  return made();
 }
 
 // The frame's draws as they were captured, for offline study: "GNF4", the draw count, then for each
@@ -2290,16 +2364,24 @@ void Renderer::AddUnseenMoving(const CapturedFrame& frame, const CapturedDraw& s
   if (best == places.end() || best->second < 3) return;
   std::set<std::pair<std::array<uint32_t, 4>, std::array<float, 16>>> added;
   for (const CapturedDraw* draw : unseen) {
+    // The game hides things that are to come, but has them in its shadow map: they would lie black on the ground. A
+    // whole frame shows what is hidden and what is only out of sight.
+    if (frame.whole) looks_.erase(mesh_of(*draw));
+    const auto look = looks_.find(mesh_of(*draw));
+    if (look == looks_.end()) {
+      if (asked_about_.insert(mesh_of(*draw)).second) native_capture::FrameCapture::Get().AskWhole();
+      continue;
+    }
     if (!added.emplace(mesh_of(*draw), view_of(*draw)).second) continue;
     float view_from_model[16], light_from_clip[16], eye_from_clip[16];
     Multiply(view_of(*draw).data(), best->first.data(), view_from_model);
     const bool skinned = std::any_of(draw->format.elements.begin(), draw->format.elements.end(),
                                      [](const auto& element) { return element.usage == 6; });
     if (!skinned) {
-      shadows_.AddRigid(*draw, view_from_model, false, {});
+      shadows_.AddRigid(*draw, view_from_model, false, look->second);
     } else if (Invert(draw->projection, light_from_clip)) {
       Multiply(light_from_clip, best->first.data(), eye_from_clip);
-      add_skinned(*draw, {}, eye_from_clip, 0, 0);
+      add_skinned(*draw, look->second, eye_from_clip, 0, 0);
     }
   }
 }
@@ -2600,12 +2682,12 @@ void Renderer::Render(CapturedFrame& frame) {
   }
   // The scene's particles too are painted once more, into the mask of its glowing things, before the pass
   // that reads the scene and that mask: without blending, unlike any that belong in the scene.
-  size_t scene_masks = 0, scene_masks_end = 0;
+  size_t scene_masks = 0, scene_masks_end = 0, scene_ends = SIZE_MAX;
   for (size_t i = 0; i < frame.passes.size(); ++i) {
     const auto& fetch = frame.passes[i].texture_fetch;
     auto scene_picture = [&](size_t k) { return (fetch[k][1] & 0x3F) == 6 && fetch[k][2] == ((703u << 13) | 1263u); };
     if (!scene_picture(0) || !scene_picture(1) || (fetch[0][1] ^ fetch[1][1]) >> 12 == 0) continue;
-    scene_masks = scene_masks_end = i;
+    scene_masks = scene_masks_end = scene_ends = i;
     while (scene_masks && frame.passes[scene_masks - 1].surface_info == scene_surface_ &&
            (frame.passes[scene_masks - 1].blend_control & 0x1FFF1FFF) == 0x00010001) {
       --scene_masks;
@@ -2615,6 +2697,9 @@ void Renderer::Render(CapturedFrame& frame) {
   Precompile(frame.draws, [&](const CapturedDraw& draw) { return in_scene(draw) || glows(draw) || figure(draw); });
   Precompile(frame.passes, [&](const CapturedDraw& pass) { return place_of(pass) != kPlaces; });
   const Lights lights = has_shadows_ && scene ? FindLights(frame, in_scene) : Lights{};
+  if (!lights.found) native_capture::FrameCapture::Get().AskWhole();  // a level may come next
+  wait_ = !lights.found || !had_lights_;
+  had_lights_ = lights.found;
   // The camera: the level's meshes are in world space, all others have matrices of their own.
   float view_from_world[16] = {};
   if (lights.found) {
@@ -2631,7 +2716,7 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     shadows_.Begin();
   }
-  // For FSR: the shift of this frame's picture, and where things were in the last one.
+  // For FSR the shift of this frame's picture; for it and the traced light where things were in the last one.
   float jitter[2] = {}, world_now_from_view[16] = {}, camera_old_from_view[16] = {};
   const bool scaled = upscaler_ && lights.found && !view;
   if (scaled) upscaler_.NextJitter(jitter);
@@ -2648,6 +2733,7 @@ void Renderer::Render(CapturedFrame& frame) {
   // The sun and the light from all around in linear units, from the lamps the game lights its characters
   // with. The first of the two fill lights is the sky's, from above; the level's shade has 0.7 of it.
   float sun_light[3] = {}, sky_light[3] = {};
+  const float glow_strength = kGlowStrength * std::clamp(float(REXCVAR_GET(native_renderer_glow)), 0.0f, 10.0f);
   auto linear = [](float shown) { return std::pow(std::max(shown, 0.0f), 2.2f); };
   for (int k = 0; k < 3; ++k) {
     const float ambient = lights.ambient[k];
@@ -2683,6 +2769,17 @@ void Renderer::Render(CapturedFrame& frame) {
       glow_of[mesh_of(draw)] = std::clamp(constant(draw, 6), 0.0f, 1.0f);
     }
   }
+  // What a character always has, as Hot Dog, is its own. A flash, as when it collects something, has the game's bloom
+  // already: of the paint and the light a third of it is enough.
+  const float since = std::chrono::duration<float>(start - last_glow_).count();
+  last_glow_ = start;
+  std::map<std::array<uint32_t, 3>, float> steady;
+  for (auto& [mesh, strength] : glow_of) {
+    const auto before = steady_glow_.find(mesh);
+    float& kept = steady[mesh] = before == steady_glow_.end() ? strength : std::min(strength, before->second + since / 3);
+    strength = std::max(kept, strength / 3);
+  }
+  steady_glow_ = std::move(steady);
   // The scene's sprites that add their colour to it give light too. Their vertices are in world space: three
   // floats, a colour, two texture coordinates.
   auto add_sprites = [&](const CapturedDraw& pass, const Constants& constants, const std::vector<uint16_t>& indices) {
@@ -2714,7 +2811,7 @@ void Renderer::Render(CapturedFrame& frame) {
     NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1]};
     for (int k = 0; k < 3; ++k) {
       const float shown = 4 * constant(pass, 4 + k) * constant(pass, 7) * color[k] / (255.0f * indices.size());
-      look.glow[k] = kSpriteStrength * linear(shown);
+      look.glow[k] = glow_strength * kSpriteStrength / kGlowStrength * linear(shown);
     }
     shadows_.AddSprites(corners, surfaces, look);
   };
@@ -2903,8 +3000,11 @@ void Renderer::Render(CapturedFrame& frame) {
     ready.push_back(mesh);
   };
   size_t next_pass = 0;
+  // The title's logo comes after the pass that ends the scene: that pass waits for it, or the logo would be a hole.
+  const size_t last_in_scene = frame.draws.rend() - std::find_if(frame.draws.rbegin(), frame.draws.rend(), in_scene);
   auto add_passes_before = [&](size_t draw) {
     for (; next_pass < frame.passes.size() && frame.passes[next_pass].primitive_count <= draw; ++next_pass) {
+      if (next_pass >= scene_ends && draw < last_in_scene) break;
       add_pass(frame.passes[next_pass]);
     }
   };
@@ -2979,7 +3079,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (!over) {
       set_place(constants);
       std::copy_n(camera_old_from_view, 16, constants.old_from_view);
-      if (scaled && !glow && !level) {
+      if (lights.found && !glow && !level) {
         std::copy_n(mesh_of(draw).begin(), 3, placed_as.begin());
         while (new_meshes.contains(placed_as)) ++placed_as[3];
         std::copy_n(constants.view_from_model, 16, new_meshes[placed_as].view_from_model);
@@ -3061,10 +3161,16 @@ void Renderer::Render(CapturedFrame& frame) {
     if (solid && !surface) surface = &draw;
     // Of solid things the depth is there before the picture. Those without holes can have it before their normals too.
     const bool whole = solid && opaque && constants.alpha_cut < 0 && !pixel.writes_depth;
+    const size_t pending = pending_;
     if (solid && opaque && !pixel.writes_depth) pipeline = Pipeline(draw, vertex, pixel, Output::kColorSeen);
+    ID3D12PipelineState* const first_pipeline = whole ? Pipeline(draw, vertex, pixel, Output::kDepth) : nullptr;
+    ID3D12PipelineState* const depth_pipeline = solid ? Pipeline(draw, vertex, pixel, whole ? Output::kNormalsSeen : Output::kNormals) : only_moves ? Pipeline(draw, vertex, pixel, Output::kMotion) : nullptr;
+    if (pending_ != pending) {
+      ++no_shader;
+      continue;
+    }
     uint32_t* const textures_put = reinterpret_cast<uint32_t*>(geometry_data + offset + offsetof(Constants, textures));
-    Ready mesh = {whole ? Pipeline(draw, vertex, pixel, Output::kDepth) : nullptr, pipeline,
-                  solid ? Pipeline(draw, vertex, pixel, whole ? Output::kNormalsSeen : Output::kNormals) : only_moves ? Pipeline(draw, vertex, pixel, Output::kMotion) : nullptr,
+    Ready mesh = {first_pipeline, pipeline, depth_pipeline,
                   put(&constants, sizeof(constants)), 0, {put_floats(draw, 0), put_floats(draw, 1)},
                   put(draw.vertex_data.data(), draw.vertex_data.size())};
     if (solid || only_moves) {
@@ -3118,18 +3224,19 @@ void Renderer::Render(CapturedFrame& frame) {
     NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
                                 opaque ? std::max(constants.alpha_cut, 0.0f) : contents[3] ? 0.02f : 0.5f, !opaque};
     // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
-    std::fill_n(look.glow, 3, kGlowStrength * strength * strength);
+    std::fill_n(look.glow, 3, glow_strength * strength * strength);
     if (constants.cracks > 0 && !skinned) {
       look = {constants.textures[1][0], constants.textures[1][1], -1};
       auto all = [&](int k) { return sun_light[k] + 0.3f * sky_light[k]; };  // as in kPixelShader
-      for (int k = 0; k < 3; ++k) look.glow[k] = kGlowStrength * kCracks * kCracks * inside->glow[k] * all(k) / std::max(all(1), 1e-3f);
+      for (int k = 0; k < 3; ++k) look.glow[k] = glow_strength * kCracks * kCracks * inside->glow[k] * all(k) / std::max(all(1), 1e-3f);
     }
     if (constants.glow_slot) {
-      std::fill_n(look.glow, 3, kGlowStrength);
+      std::fill_n(look.glow, 3, glow_strength);
       look.glow_slot = constants.glow_slot;
       look.least_glow = strength * strength;
       look.glow_map = &painted->parts;
     }
+    if (!level) looks_[{draw.fetch_constants[95 * 2], draw.vertex_count, draw.first_index, draw.index_count}] = look;
     if (skinned) {
       // Those that only this frame shows would throw their shadows into the picture for the blink of an eye.
       figures.insert(mesh_of(draw));
@@ -3271,7 +3378,7 @@ void Renderer::Render(CapturedFrame& frame) {
         list_->SetComputeRootShaderResourceView(3, skinning.vertices);
         list_->Dispatch((skinning.count + 63) / 64, 1, 1);
       }
-      if (scaled) {  // for the next frame; this one has read those of the last
+      if (lights.found) {  // for the next frame; this one has read those of the last
         ID3D12Resource* const from = shadows_.SkinnedVertices();
         const UINT64 bytes = from->GetDesc().Width;
         Barrier(from, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -3295,7 +3402,7 @@ void Renderer::Render(CapturedFrame& frame) {
       to_depth[10] = surface->projection[10] * surface->depth_scale - surface->depth_offset;
       to_depth[14] = surface->projection[14] * surface->depth_scale;
     }
-    NativeShadows::Light light = {{}, {}, {}, kSkySlot, kNormalsSlot, {jitter[0], jitter[1]}};
+    NativeShadows::Light light = {{}, {}, {}, kSkySlot, kNormalsSlot, kMotionSlot, {jitter[0], jitter[1]}};
     std::copy_n(lights.to_light[0], 3, light.to_sun);
     std::copy_n(sun_light, 3, light.sun);
     std::copy_n(sky_light, 3, light.sky);
@@ -3390,7 +3497,7 @@ void Renderer::Render(CapturedFrame& frame) {
     ++drawn;
   }
   if (!resolved) resolve();
-  old_known_ = scaled;
+  old_known_ = lights.found;
   old_meshes_ = std::move(new_meshes);
   std::copy_n(view_from_world, 16, old_view_from_world_);
 

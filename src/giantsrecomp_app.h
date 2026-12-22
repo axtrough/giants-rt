@@ -366,6 +366,11 @@ class GiantsrecompApp : public rex::ReXApp {
       const std::string now = rex::cvar::GetFlagByName("native_renderer_upscaled");
       rex::cvar::SetFlagByName("native_renderer_upscaled", now == "0" ? "1" : now == "1" ? "2" : "0");
     });
+    rex::ui::RegisterBind("bind_save_scene", "F7", "Save the new renderer's picture and its scene, to look into what is wrong with it", [] {
+      const auto now = std::chrono::system_clock::now().time_since_epoch();
+      rex::cvar::SetFlagByName("native_renderer_shot",
+                               "scene_" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count()) + ".bmp");
+    });
   }
 
   void OnConfigurePaths(rex::PathConfig& paths) override {

@@ -18,6 +18,8 @@
 // The window stays hidden.
 #define ShowWindow(window, how) ShowWindow(window, SW_HIDE)
 #include "../../src/hooks/native_renderer.cpp"
+extern int32_t FLAG_native_renderer_rays;  // in native_shadows.cpp
+extern double FLAG_native_renderer_shadow_softness;
 
 namespace native_capture {
 FrameCapture& FrameCapture::Get() {
@@ -131,6 +133,67 @@ bool ReadDraws(const std::string& path, std::vector<CapturedDraw>& draws) {
   return true;
 }
 
+// Moves what the draw shows in view space. The shaders have the matrices once more, among their constants.
+void Move(CapturedDraw& draw, const float change[16]) {
+  if (!draw.projection[11]) return;
+  // To the view and to clip space, from the model and from the world; from the view to the world, its columns.
+  float old[5][16], now[5][16];
+  auto find = [&](float to[5][16]) {
+    float back[16] = {};
+    Invert(draw.view, back);
+    for (int i = 0; i < 16; ++i) to[4][i] = back[i % 4 * 4 + i / 4];
+    Multiply(draw.model, draw.view, to[0]);
+    std::copy_n(draw.view, 16, to[1]);
+    Multiply(to[0], draw.projection, to[2]);
+    Multiply(to[1], draw.projection, to[3]);
+  };
+  find(old);
+  float before[16];
+  std::copy_n(draw.view, 16, before);
+  Multiply(before, change, draw.view);
+  find(now);
+  for (size_t at = 0; at + 16 <= 1024; at += 4) {  // the vertex shader's
+    float there[16];
+    for (int i = 0; i < 16; ++i) there[i] = std::bit_cast<float>(_byteswap_ulong(draw.constants[at + i]));
+    for (int m = 4; m >= 0; --m) {
+      // The third column, depth, may have another range.
+      bool same = true;
+      for (int i = 0; i < 16 && same; ++i) same = (m < 4 && i % 4 == 2) || (m == 4 && i > 11) || std::fabs(there[i] - old[m][i]) <= 1e-3f * (1 + std::fabs(old[m][i]));
+      if (!same) continue;
+      for (int i = 0; i < (m < 4 ? 16 : 12); ++i) draw.constants[at + i] = _byteswap_ulong(std::bit_cast<uint32_t>(now[m][i]));
+      at += m < 4 ? 12 : 8;
+      break;
+    }
+  }
+}
+
+// Puts the camera elsewhere. A frame saved with native_renderer_whole 1 has all of the level.
+void Look(CapturedFrame& frame, const float camera[5]) {
+  std::map<std::array<float, 16>, int> views;  // the level's: the one most meshes have
+  for (const CapturedDraw& draw : frame.draws) {
+    std::array<float, 16> view;
+    Multiply(draw.model, draw.view, view.data());
+    if (draw.projection[11] && !draw.format.first_stream_stride) ++views[view];
+  }
+  const auto level = std::max_element(views.begin(), views.end(), [](auto& a, auto& b) { return a.second < b.second; });
+  float world_from_view[16], view[16], change[16];
+  if (level == views.end() || !Invert(level->first.data(), world_from_view)) return;
+  const float around = camera[3] * 0.01745329f, up = camera[4] * 0.01745329f;
+  const float back[3] = {-std::sin(around) * std::cos(up), -std::sin(up), -std::cos(around) * std::cos(up)};
+  const float side[3] = {-std::cos(around), 0, std::sin(around)};
+  const float top[3] = {back[1] * side[2] - back[2] * side[1], back[2] * side[0] - back[0] * side[2], back[0] * side[1] - back[1] * side[0]};
+  const float* const axes[3] = {side, top, back};
+  for (int i = 0; i < 16; ++i) view[i] = i == 15;
+  for (int k = 0; k < 3; ++k) {
+    for (int i = 0; i < 3; ++i) {
+      view[i * 4 + k] = axes[k][i];
+      view[12 + k] -= camera[i] * axes[k][i];
+    }
+  }
+  Multiply(world_from_view, view, change);
+  for (CapturedDraw& draw : frame.draws) Move(draw, change);
+}
+
 // The picture for the game's window as it is, from the common state.
 bool SaveHalves(ID3D12Device* device, ID3D12Resource* picture, const std::string& path) {
   if (!picture) return false;
@@ -173,6 +236,8 @@ bool SaveHalves(ID3D12Device* device, ID3D12Resource* picture, const std::string
 int main(int count, char** arguments) {
   if (count < 3) return std::puts("replay <frame> <picture.bmp> [setting=value ...]"), 1;
   bool debugged = false;
+  float pan = 0, walk = 0, camera[5] = {};  // the camera: a place in the level, and where it looks in degrees: around, up
+  bool moved = false;
   int frames = 1, only = -1, skip = -1, hide_first = -1, hide_last = -1;
   FLAG_native_renderer_shot = arguments[2];
   for (int i = 3; i < count; ++i) {
@@ -185,8 +250,14 @@ int main(int count, char** arguments) {
     if (text.starts_with("fsr=")) FLAG_native_renderer_fsr = std::stoi(value);  // its libraries beside replay.exe
     if (text.starts_with("regeneration=")) FLAG_native_renderer_regeneration = value == "1";  // the same
     if (text.starts_with("caching=")) FLAG_native_renderer_caching = value == "1";  // the same
+    if (text.starts_with("rays=")) FLAG_native_renderer_rays = std::stoi(value);
+    if (text.starts_with("softness=")) FLAG_native_renderer_shadow_softness = std::stod(value);
+    if (text.starts_with("glow=")) FLAG_native_renderer_glow = std::stod(value);
     if (text.starts_with("hdr=")) rex::ui::d3d12::hdr_on = value == "1";  // also writes <picture.bmp>.half: four floats of 16 bits a pixel
     if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
+    if (text.starts_with("camera=")) moved = std::sscanf(value.c_str(), "%f,%f,%f,%f,%f", camera, camera + 1, camera + 2, camera + 3, camera + 4) == 5;
+    if (text.starts_with("walk=")) walk = std::stof(value);  // the same for the figures
+    if (text.starts_with("pan=")) pan = std::stof(value);  // how far the camera slides with each frame; the last one is the frame as it was
     if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
     if (text.starts_with("only=")) only = std::stoi(value);
     if (text.starts_with("skip=")) skip = std::stoi(value);
@@ -232,10 +303,18 @@ int main(int count, char** arguments) {
     frame.draws.erase(frame.draws.begin() + hide_first,
                       frame.draws.begin() + std::min<size_t>(hide_last + 1, frame.draws.size()));
   }
+  if (moved) Look(frame, camera);
   FLAG_native_renderer_shot = "";
   CapturedFrame again[3];  // the renderer adds to it, and looks at it until the next one is there
   for (int i = 1; i < frames; ++i) {
     again[i % 3] = frame;
+    for (CapturedDraw& draw : again[i % 3].draws) {
+      const float change[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, pan * (frames - i), 0, 0, 1};
+      if (pan) Move(draw, change);
+      const bool figure = std::any_of(draw.format.elements.begin(), draw.format.elements.end(), [](const auto& e) { return e.usage == 6; });
+      const float step[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, walk * (frames - i), 0, 0, 1};
+      if (walk && figure) Move(draw, step);
+    }
     renderer.Render(again[i % 3]);
   }
   FLAG_native_renderer_shot = arguments[2];

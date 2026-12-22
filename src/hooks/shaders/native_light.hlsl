@@ -27,7 +27,8 @@ cbuffer Frame : register(b0) {
   uint glowing_count;
   float2 jitter;      // how far the picture is shifted right and down, in pixels
   float2 old_jitter;  // the same of the frame before
-  float2 unused;
+  uint paths;  // of light for each pixel that is traced
+  uint motion_slot;
   float3 cache_corner;  // of the box the cache knows, in world space
   float cache_size;
 };
@@ -137,6 +138,45 @@ bool Blocked(float3 origin, float3 direction) {
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
+// Across a triangle, of any length.
+float3 Across(Caster caster, uint4 corners, uint index, float3x3 placed) {
+  if (caster.indices == ~0u) {
+    float3 n = float3((int2(corners.w << 24, corners.w << 16) >> 24) / 127.0, 0);
+    n.z = 1 - abs(n.x) - abs(n.y);
+    if (n.z < 0) n.xy = (1 - abs(n.yx)) * select(n.xy < 0, -1, 1);
+    return mul(placed, n);
+  }
+  float3 p[3];
+  for (uint i = 0; i < 3; ++i) {
+    const uint which = caster.indices + index * 3 + i;
+    const uint vertex = deformed_indices.Load(which / 2 * 4) >> (which % 2 * 16) & 0xFFFF;
+    p[i] = asfloat(deformed_vertices.Load3(caster.vertices + vertex * 12));
+  }
+  return cross(p[1] - p[0], p[2] - p[0]);
+}
+
+// Whether something stands between a surface and the sun. The game lays sheets of grass, dirt and wood a little above
+// the ground: what is met from behind, close above the surface and along it, is one of those, whose shadow would make
+// it float.
+static const float kSheet = 2;
+bool Shaded(float3 origin, float3 direction, float3 normal) {
+  RayDesc ray = {origin, 0, direction, 10000};
+  for (uint i = 0; i < 3; ++i) {
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(scene, RAY_FLAG_NONE, kSolid, ray);
+    FIND(query)
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+    const float along = query.CommittedRayT();
+    if (query.CommittedTriangleFrontFace() || along * dot(direction, normal) > kSheet) return true;
+    const Caster caster = casters[query.CommittedInstanceID() + query.CommittedGeometryIndex()];
+    const uint index = query.CommittedPrimitiveIndex();
+    const float3 across = Across(caster, Triangle(caster, index), index, (float3x3)query.CommittedObjectToWorld3x4());
+    if (abs(dot(across, normal)) < 0.8 * length(across)) return true;
+    ray.TMin = along + 0.001;
+  }
+  return Blocked(origin + direction * ray.TMin, direction);
+}
+
 struct Surface {
   float along;  // the ray; 0: nothing
   float3 normal, albedo, glow;
@@ -153,20 +193,7 @@ Surface Nearest(float3 origin, float3 direction, float level) {
   const Caster caster = casters[query.CommittedInstanceID() + query.CommittedGeometryIndex()];
   const uint index = query.CommittedPrimitiveIndex();
   const uint4 corners = Triangle(caster, index);
-  if (caster.indices == ~0u) {
-    float3 n = float3((int2(corners.w << 24, corners.w << 16) >> 24) / 127.0, 0);
-    n.z = 1 - abs(n.x) - abs(n.y);
-    if (n.z < 0) n.xy = (1 - abs(n.yx)) * select(n.xy < 0, -1, 1);
-    found.normal = mul((float3x3)query.CommittedObjectToWorld3x4(), n);
-  } else {
-    float3 p[3];
-    for (uint i = 0; i < 3; ++i) {
-      const uint which = caster.indices + index * 3 + i;
-      const uint vertex = deformed_indices.Load(which / 2 * 4) >> (which % 2 * 16) & 0xFFFF;
-      p[i] = asfloat(deformed_vertices.Load3(caster.vertices + vertex * 12));
-    }
-    found.normal = cross(p[1] - p[0], p[2] - p[0]);
-  }
+  found.normal = Across(caster, corners, index, (float3x3)query.CommittedObjectToWorld3x4());
   found.normal = normalize(found.normal + float3(0, 0, 1e-12));
   if (dot(found.normal, direction) > 0) found.normal = -found.normal;
   // The game shows its textures twice as bright as they are.
@@ -251,6 +278,9 @@ float LampWeight(uint index, float3 origin, float3 normal, bool air, out float4 
   const float facing = air ? 0.25 : saturate(dot(to.xyz, normal) + sqrt(sine));
   return ball.w > 0 && sine < 0.9 ? brightness[index].x * sine * facing : 0;
 }
+// How many of the rays go to lamps with that weight. Their textures are about a quarter as bright as white. Not more
+// than half, or there is too little left for the rest.
+float Aimed(float sum) { return sum > 0 ? min(0.5, sum / (sum + 4 * Luminance(sky_light))) : 0; }
 float3 Toward(float3 origin, float3 normal, float3 random, out float share) {
   const bool air = !any(normal != 0);
   // No arrays of the lamps: with those the GPU works on far fewer pixels at a time.
@@ -269,8 +299,7 @@ float3 Toward(float3 origin, float3 normal, float3 random, out float share) {
       left = (left - weight) / (sum - weight);
     }
   }
-  // Their textures are about a quarter as bright as white. Not more, or there is too little left for the rest.
-  const float aimed = sum > 0 ? min(0.5, sum / (sum + 4 * Luminance(sky_light))) : 0;
+  const float aimed = Aimed(sum);
   float3 direction;
   if (random.z < aimed) {
     const float3 axis = chosen.xyz, side = normalize(cross(axis, abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
@@ -338,29 +367,26 @@ static bool lesson = false;  // the path goes on to teach what comes to lesson_a
 static CacheInput lesson_at;
 static float3 lesson_sum, lesson_through;
 
+static uint path = number;  // for its random numbers
 static float first_along = 0;  // how far the first ray of Arriving() went
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
   float3 sum = 0, through = 1;
   for (uint bounce = 0; bounce < 12; ++bounce) {
-    const float3 random = Random(uint3(pixel, number * 32 + bounce * 2));
+    const float3 random = Random(uint3(pixel, path * 32 + bounce * 2));
     if (bounce > 1) {  // on by chance, and brighter for it: the average is that of all bounces
       float on = min(0.95, max(through.r, max(through.g, through.b)));
-      if (Random(uint3(pixel.yx, number * 32 + bounce)).x >= on) break;
+      if (Random(uint3(pixel.yx, path * 32 + bounce)).x >= on) break;
       if (bounce == 2) {  // whole groups of pixels together: the GPU waits for the last one of each
-        if (Random(uint3(pixel / 16, number)).x >= 0.125) break;
+        if (Random(uint3(pixel / 16, path)).x >= 0.125) break;
         on *= 0.125;
       }
       through /= on;
     }
-    float3 direction;
-    if (bounce == 0) {
-      float share;
-      direction = Toward(origin, normal, random, share);
-      if (share <= 0) break;
-      through *= share;
-    } else {
-      direction = Around(normal, random.xy, 1);
-    }
+    // Toward the lamps too at each surface on the way: met by chance, those are what leaves specks in a cave.
+    float share;
+    const float3 direction = Toward(origin, normal, random, share);
+    if (share <= 0) break;
+    through *= share;
     const Surface hit = Nearest(origin, direction, 3);
     if (bounce == 0) first_along = hit.along > 0 ? hit.along : 60000;
     sum += through * (Sprites(origin, direction, hit.along) + hit.glow);
@@ -372,13 +398,13 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     if (Known(origin, normal, known)) return sum + through * (known.rgb + sun_light * saturate(dot(normal, to_sun)) * known.a);
     origin += (normal - direction) * (0.01 + 0.0005 * length(origin));
     const float facing = dot(normal, to_sun);
-    if (facing > 0 && !Blocked(origin, Around(to_sun, Random(uint3(pixel, number * 32 + bounce * 2 + 1)).xy, sun_radius))) {
+    if (facing > 0 && !Blocked(origin, Around(to_sun, Random(uint3(pixel, path * 32 + bounce * 2 + 1)).xy, sun_radius))) {
       sum += through * sun_light * facing;
     }
     if (mode == 11 && cached && bounce == 0) {
       const CacheInput here = Asked(origin, normal);
       if (!Inside(here)) continue;
-      if (Random(uint3(pixel, number * 32 + 30)).z < 1 / 64.0) {
+      if (Random(uint3(pixel, path * 32 + 30)).z < 1 / 64.0) {
         lesson = all(through > 0.02);
         lesson_at = here;
         lesson_sum = sum;
@@ -414,7 +440,8 @@ void Trace(uint2 pixel, float w, bool check, bool second) {
   const float noise = frac(52.9829189 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
   // Two rays, one to each half of the disc; one will do for what faces away. The first ones of neighbours go to
   // different halves, and the second is traced only where neighbours see different things: at the edges of shadows.
-  const int rays = dot(textures[normals_slot].Load(int3(pixel, 0)).xyz, to_sun) > 0 ? 2 : 1;
+  const float3 normal = textures[normals_slot].Load(int3(pixel, 0)).xyz;
+  const int rays = dot(normal, to_sun) > 0 ? 2 : 1;
   int i = rays > 1 ? (pixel.x ^ pixel.y) & 1 : 0;
   float seen = 0;
   if (second) {
@@ -427,17 +454,28 @@ void Trace(uint2 pixel, float w, bool check, bool second) {
     }
     if (rays > 1 && !alike) {
       i = 1 - i;
-      seen = (seen + !Blocked(origin, Around(to_sun, float2((i + noise) / 2, frac((i + noise) * 0.381966)), sun_radius))) / 2;
+      seen = (seen + !Shaded(origin, Around(to_sun, float2((i + noise) / 2, frac((i + noise) * 0.381966)), sun_radius), normal)) / 2;
     }
     pictures[kSunRaw][pixel] = seen;
   } else {
-    pictures[kSun][pixel] = !Blocked(origin, Around(to_sun, float2((i + noise) / float(rays), frac((i + noise) * 0.381966)), sun_radius));
+    pictures[kSun][pixel] = !Shaded(origin, Around(to_sun, float2((i + noise) / float(rays), frac((i + noise) * 0.381966)), sun_radius), normal);
   }
 }
 
 void TraceLight(uint2 pixel, float w) {
   const float3 normal = normalize(textures[normals_slot].Load(int3(pixel, 0)).xyz + float3(0, 0, 1e-6));
-  float3 light = Arriving(Off(Position(pixel, w), w), normal, pixel);
+  const float3 origin = Off(Position(pixel, w), w);
+  path = number;
+  float3 light = Arriving(origin, normal, pixel);
+  if (!cached) {
+    light *= min(1, 4 / max(Luminance(light), 1e-4));
+    for (uint k = 1; k < paths; ++k) {
+      path = number + k * 7919;
+      const float3 one = Arriving(origin, normal, pixel);
+      light += one * min(1, 4 / max(Luminance(one), 1e-4));
+    }
+    light /= paths;
+  }
   if (cached) {
     if (lesson) Teach(lesson_at, (light - lesson_sum) / lesson_through);
     const float3 eye = Position(pixel, w);
@@ -459,7 +497,7 @@ void Answer(uint at) {
 }
 
 // What leaves a surface toward the ray that met it: with the light found for it where it is in the picture.
-float3 Shaded(Surface hit, float3 at) {
+float3 Leaving(Surface hit, float3 at) {
   // shortcut: out of the picture all shade gets the same part of the sky; trace a bounce if mirrors look flat.
   float3 light = sky_light * 0.6;
   float seen = -1;
@@ -495,7 +533,7 @@ void Mirror(uint2 pixel, float w) {
     const Surface hit = Nearest(origin, direction, 0);
     sum += Sprites(origin, direction, hit.along);
     if (hit.along > 0) {
-      sum += Shaded(hit, origin + direction * hit.along);
+      sum += Leaving(hit, origin + direction * hit.along);
     } else {
       sum += SkySeen(direction);
     }
@@ -615,16 +653,17 @@ void Halve(uint2 at) {
     return;
   }
   const float4 surface = textures[normals_slot].Load(int3(pixel, 0)), before = mul(float4(Position(pixel, w), 1), old_from_view);
-  // shortcut: the camera's motion alone, as in Remember(); moving things have a material of their own instead.
+  const bool moving = fmod(surface.a, 2) > 0.75;
   float3 motion = 0;
   if (!fresh && before.z < 0) {
     motion.xy = before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5 - (pixel + 0.5 - jitter) / size;
-    motion.z = before.z + w;
+    motion.z = before.z + w;  // shortcut: the camera's alone, also for what moves by itself
+    if (moving) motion.xy = textures[motion_slot].Load(int3(pixel, 0)).xy;
   }
   pictures[kHalfDepth][at] = -w;
   pictures[kHalfMotion][at] = float4(motion, 0);
   pictures[kHalfNormals][at] = float4(Octahedron(normalize(mul(surface.xyz + float3(0, 0, 1e-6), (float3x3)world_from_view))), 1,
-                                      fmod(surface.a, 2) > 0.75 ? 1 / 3.0 : 0);
+                                      moving ? 1 / 3.0 : 0);
   pictures[kHalfRaw][at] = Picture(kRaw, pixel);
 }
 
@@ -659,27 +698,27 @@ void Remember(int2 pixel, float w) {
   const bool traced = mode == 14 ? enlarged.a > 0 : Traced(pixel);
   float3 light = mode == 14 ? enlarged.rgb : Picture(from, pixel).rgb;
   const float4 before = mul(float4(Position(pixel, w), 1), old_from_view);
+  const bool moving = fmod(textures[normals_slot].Load(int3(pixel, 0)).a, 2) > 0.75;
   float4 sum = 0;
   float weights = 0;
   if (!fresh && before.z < 0) {
-    const float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
+    float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
+    if (moving) place = pixel - jitter + textures[motion_slot].Load(int3(pixel, 0)).xy * size + old_jitter;
     const int2 corner = int2(floor(place));
     const float2 part = place - corner;
     for (int i = 0; i < 4; ++i) {
       const int2 step = int2(i & 1, i >> 1), at = corner + step;
       if (any(at < 0) || any(at >= int2(size))) continue;
-      if (abs(Picture(kOldDistance, at).x + before.z) > 0.015 * w) continue;
+      if (abs(Picture(kOldDistance, at).x + before.z) > (moving ? 0.04 : 0.015) * w) continue;
       const float2 share = lerp(1 - part, part, step);
       const float weight = share.x * share.y;
       sum += Picture(old, at) * weight;
       weights += weight;
     }
   }
-  const bool moving = fmod(textures[normals_slot].Load(int3(pixel, 0)).a, 2) > 0.75;
   if (!traced) {
     if (weights > 0.01) {
       pictures[to][pixel] = sum / weights;
-      if (mode == 14) pictures[kLight][pixel] = sum / weights;
       return;
     }
     // Nothing yet: what its neighbours found.
@@ -696,17 +735,27 @@ void Remember(int2 pixel, float w) {
   if (weights > 0.01 && sum.a > 4 * weights) {
     light *= min(1, (4 * Luminance(sum.rgb / weights) + 0.02) / max(Luminance(light), 0.0001));
   }
-  const float frames = weights > 0.01 ? min(sum.a / weights + 1, moving ? kMovingMemory : mode == 14 ? 8 : kLongestMemory) : 1;
+  float longest = moving ? kMovingMemory : mode == 14 ? 12 : kLongestMemory;
+  // Where the light is that of a figure's glowing parts, it moves with them: long remembered it would leave a trail.
+  if (mode == 3 && !moving) {
+    const float3 normal = textures[normals_slot].Load(int3(pixel, 0)).xyz, here = Position(pixel, w);
+    float lit = 0;
+    float4 unused;
+    for (uint i = 0; i < glowing_count; ++i) lit += glowing[i].w < 0 ? LampWeight(i, here, normal, false, unused) : 0;
+    longest = lerp(longest, 3, saturate(lit / (lit + 0.5 * Luminance(sum.rgb / max(weights, 0.01)) + 1e-4) * 2));
+  }
+  const float frames = weights > 0.01 ? min(sum.a / weights + 1, longest) : 1;
   pictures[to][pixel] = float4(lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames), frames);
-  if (mode == 14) pictures[kLight][pixel] = float4(lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames), frames);
 }
 
-// Over the same surface, wider with each pass.
+static const float kDim = 4;
+// Over the same surface, wider with each pass. After AMD's network (old is 1) only where the light is dim beside the
+// sky, as in a cave: few rays find a way out of there, and the network leaves blotches. Elsewhere it would lose detail.
 void Smooth(int2 pixel, float w) {
   const float3 normal = textures[normals_slot].Load(int3(pixel, 0)).xyz, here = Position(pixel, w);
   const float4 center = Picture(from, pixel);
-  float3 sum = center.rgb;
-  float weights = 1;
+  float3 sum = 0;
+  float weights = 0;
   for (int y = -1; y <= 1; ++y) {
     for (int x = -1; x <= 1; ++x) {
       const int2 at = pixel + int2(x, y) * int(apart);
@@ -720,7 +769,9 @@ void Smooth(int2 pixel, float w) {
       weights += weight;
     }
   }
-  pictures[to][pixel] = float4(sum / weights, center.a);
+  // How dim: with those around, or a bright speck would stay one.
+  const float much = old ? saturate(kDim - kDim * Luminance(center.rgb + sum) / (1 + weights) / Luminance(sky_light)) : 1;
+  pictures[to][pixel] = float4((center.rgb + much * sum) / (1 + much * weights), center.a);
 }
 
 // mode 0: trace the sun, 12: once more at the edges of shadows, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
@@ -759,7 +810,6 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : 
     if (mode < 3) pictures[kSun][id.xy] = mode != 1;
     else if (mode == 12) pictures[kSunRaw][id.xy] = 1;
     else pictures[mode == 11 ? kRaw : to][id.xy] = 0;
-    if (mode == 14) pictures[kLight][id.xy] = 0;
   } else if (mode == 11) {
     TraceLight(id.xy, w);
   } else if (mode < 2) {

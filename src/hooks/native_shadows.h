@@ -81,7 +81,7 @@ class NativeShadows {
                  const float sun_in_world[3], bool whole);
   struct Light {
     float to_sun[3], sun[3], sky[3];  // view space; linear, the sky's the average over all directions
-    UINT sky_slot, normals_slot;
+    UINT sky_slot, normals_slot, motion_slot;
     float jitter[2];  // how far the picture is shifted right and down, in pixels
   };
   // Called with the name of each part of Trace() after it, to measure its time.

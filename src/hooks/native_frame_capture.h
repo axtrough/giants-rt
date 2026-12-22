@@ -127,6 +127,11 @@ class FrameCapture {
   // Whether the game should draw what is out of sight too, this time. perspective: it is about to draw through
   // a camera that has one.
   bool WantsWhole(bool perspective);
+  // The renderer would like one soon.
+  void AskWhole() {
+    std::lock_guard lock(mutex_);
+    whole_asked_ = true;
+  }
 
   // Called at frame boundaries to swap the captured frame to the renderer.
   void EndFrame();
@@ -150,6 +155,7 @@ class FrameCapture {
   bool frame_ready_ = false;
   uint64_t frame_counter_ = 0;
   uint64_t last_whole_ = 0;  // the number of the last frame drawn whole
+  bool whole_asked_ = false;
 
   CapturedDraw pending_;  // the geometry whose D3D draw comes next (game thread)
   bool has_pending_ = false;
