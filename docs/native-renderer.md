@@ -324,7 +324,7 @@ and in the game. From 17 to 18 ms of GPU time at 2560x1440 to about 6:
 
 `texture_packs/upscaled/` beside the program holds the textures four times as large in each direction, `textures/<name>.dds`
 for the game and `pictures/` to look at; `texture_packs/hd/` is the newer one, with the normal and specular maps too, made by
-networks for game textures. `native_renderer_upscaled` (F1, or the F4 menu) switches between the game's own (0), the HD pack (1,
+PBRify, chosen by eye and by numbers among four networks (HDcube 4, GameAI 2.0, PBRify V3 and V4). `native_renderer_upscaled` (F1, or the F4 menu) switches between the game's own (0), the HD pack (1,
 the default) and the first pack (2) while it runs. The name is a hash of 64 samples of 16 bytes of the texture (`Content()` in native_renderer.cpp, the same in
 `tools/material_maps/extract.cpp`). `tools/texture_pack` makes the pack from a copy of the game.
 
@@ -369,6 +369,30 @@ Not seen: a real HDR screen. shortcut: programs that take the frame through the 
 ## Normal maps
 
 The light takes the game's normal maps. Boulders with cracks have two layers, each with its own light; the normal that counts is
-the second's. Whatever is solid and has none (Tree Rex and most characters, grass, big rocks, the cave wall) gets a relief from the brightness of
-its paint, worked out per pixel (`PaintedNormal`), so it follows the texture packs too. No measurable cost. Leaves and other
-things with holes are left out.
+the second's. Whatever is solid and has none (most parts of characters, grass, big rocks, the cave wall) takes the one the HD
+pack has for its paint (`ReliefOf`), else a relief from the brightness of the paint, worked out per pixel (`PaintedNormal`).
+No measurable cost.
+
+- **Bush leaves** write no depth in the game but have normal maps. They count as solid here; else they show the light of what
+  is behind them.
+- **Layers of grass** use their own normal. With that of the solid surface under them the stones bulge through.
+
+## Light on characters
+
+The game bakes the level's light and lights its figures with three lamps and an ambient light, which their shaders double. One
+of the lamps comes from above. The traced light is tuned for the level, so it is too dark on figures, and one factor for all does
+not fit: how much more a figure gets depends on where its surface faces. `Lifted` works out for each normal what the lamps
+would give over what the open sky and the sun give there, and multiplies the traced light by it. Shadows, bounces and glow
+stay traced.
+
+The colours of the vertices are light on the level but paint on figures. Leaving them out made Tree Rex twice as bright.
+Tracing switched off in a replay gives the game's own light: the quickest way to tell a wrong shader from wrong light.
+
+shortcut: some props (barrels) have the lamps too but are lit as the level is; loose stones turned white with it.
+
+## Replays on another card
+
+With another index in `EnumAdapterByGpuPreference` a replay runs on the graphics unit of a Ryzen 7000 processor, ray tracing
+included. It is slow, and the log's
+messages about GPU hangs only mean that a frame took longer than 500 ms. Good for checking pictures while the graphics card
+is busy, not for measuring speed.

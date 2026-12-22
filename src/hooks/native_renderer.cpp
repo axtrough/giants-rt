@@ -148,6 +148,10 @@ cbuffer Draw : register(b0) {
   float brightest;  // with HDR the brightest colour this paints or reads; 0: no HDR, the 8 bits see to it
   row_major float4x4 old_from_view;  // to the view space of the frame before, with the mesh's own movement
   float painted_relief;  // for the normals, where the game has no normal map: how deep black paint lies under white, in texture coordinates
+  uint relief_slot;  // for the normals, where the game has no normal map: the one the pack has, 0 for none
+  uint figure;  // 1: lit by the game's lamps and not by its baked light, see Lifted
+  float unused;
+  float4 lamp_colors[3], to_lamps[3], lamp_ambient;
 };
 // Direct3D 9 rules: zero times anything is zero. It is, since nothing here is without end or no number: the translator
 // bounds what divisions, roots and logarithms give, put_floats the constants. Asking each time costs five times as much.
@@ -302,7 +306,8 @@ float4 Mirror(float multiplied, float2 uv) {
     // colour.
     mirror = 1;
     const float3 across = float3(uv - 0.5, 0) * 2;  // the picture shows the half of the ball that faces the camera
-    const float wet = 0.1 + 0.9 * pow(1 - sqrt(saturate(1 - dot(across, across))), 5);
+    const float back = pow(1 - sqrt(saturate(1 - dot(across, across))), 5);
+    const float wet = shiny == 1 ? 0.03 + 0.97 * back : 0.1 + 0.9 * back;  // an eye, or a gem
     // Light adds up before it is shown: on a bright surface a reflection is seen less.
     const float3 under = pow(saturate(Fetch(0, paint_uv).rgb * 2 * shade), 2.2);
     const float3 coat = Shown(under + around.rgb * min(wet, 0.5)) - Shown(under);
@@ -355,6 +360,11 @@ float3 PaintedNormal(V v, float3 n) {
   float wide, high;
   heap[textures[0].x].GetDimensions(wide, high);
   // Over two pixels or two texels of the original, whichever is more: single texels are only grain.
+  if (relief_slot) {
+    const float4 map = heap[relief_slot].Sample(samplers[textures[0].y], uv) * 2 - 1;  // alpha: x, right; green: y, up the picture
+    const float2 slope = float2(-map.a, map.g) / sqrt(max(1 - dot(map.ag, map.ag), 0.04)) * sqrt(abs(whole) / on_paint);
+    return normalize(abs(whole) * n - sign(whole) * (r1 * dot(slope, dx) + r2 * dot(slope, dy)));
+  }
   const float finest = max(min(length(dx), length(dy)) * max(wide, high), 1e-6), apart = max(1, 2 / (finest * 512 / max(wide, high)));
   const float level = max(log2(finest * apart), 0), deep = painted_relief * sqrt(abs(whole) / on_paint);
   const float x = Painted(v, dx * apart, level) - Painted(v, -dx * apart, level), y = Painted(v, dy * apart, level) - Painted(v, -dy * apart, level);
@@ -363,6 +373,13 @@ float3 PaintedNormal(V v, float3 n) {
 // How far behind this the solid surface is.
 float Behind(V v) {
   return (far_depth - v.position.z) * -v.eye.z / max(far_depth - heap[scene_depth].Load(int3(v.position.xy, 0)).x, 1e-7) + v.eye.z;
+}
+// The level's light is what the game bakes, its figures have three lamps, one of them right above, which their shaders
+// double. How much more of the light that gets to a figure it takes for it to look as in the game under the open sky.
+float3 Lifted(float3 normal) {
+  float3 lit = lamp_ambient.rgb;
+  for (int i = 0; i < 3; ++i) lit += lamp_colors[i].rgb * saturate(dot(normal, to_lamps[i].xyz));
+  return pow(2 * lit, 2.2) / max(sky_light.rgb + sun_light.rgb * saturate(dot(normal, to_sun.xyz)), 1e-3);
 }
 // The traced light in the air at v, rgb from all around, a: how much of the sun is seen. As in AirLayer in
 // shaders/native_light.hlsl.
@@ -400,13 +417,16 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     // is. A sheet of mist hangs far in front.
     const float close = scene_depth ? saturate(2 - Behind(v)) : 1;
     const float3 own = any(v.normal != 0) ? n : toward;
-    const float3 surface = lerp(own, heap[normals_slot].Load(int3(v.position.xy, 0)).xyz, close);
+    // Layers of grass hide the relief of the stones under them.
+    const float3 surface = lerp(own, heap[normals_slot].Load(int3(v.position.xy, 0)).xyz, layer_share < 1 ? 0 : close);
     const float4 air = scene_depth ? Air(v) : 0;
     seen = lerp(air.a, heap[sun_slot].Load(int3(v.position.xy, 0)).x, close);
+    const float3 lifted = figure ? Lifted(surface) : 1, sun = sun_light.rgb * lifted;
     light = lerp(air.rgb, heap[light_slot].Load(int3(v.position.xy, 0)).rgb, close);
-    shade = Shown(light + sun_light.rgb * saturate(dot(surface, to_sun.xyz)) * seen);
-    lamp = 0;
     reached = saturate(Weight(Shown(light + sun_light.rgb * 0.5 * seen)) / Weight(Shown(sky_light.rgb + sun_light.rgb * 0.25)));
+    light *= lifted;
+    shade = Shown(light + sun * saturate(dot(surface, to_sun.xyz)) * seen);
+    lamp = 0;
     gloss = seen / max(Weight(shade), 0.1);  // shade is multiplied in after it
     relief = seen;
     // shortcut: what all around shines back by comes from where the game has its fill lamps; trace rough
@@ -439,9 +459,10 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     much = max(much, least_glow);
     if (kind == 6) return saturate(much);
     // What glows does not get dark in the shade: its own colour, not washed out to white. The 0.2 of coins is only for
-    // their shimmer.
+    // their shimmer. What is white, as an eyeball, only half: it would lose its shape.
     const float3 lit = Fetch(0, v.values[0].xy).rgb * 2;
-    o[0].rgb = max(o[0].rgb, lit / max(max(lit.r, max(lit.g, lit.b)) / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much));
+    const float most = max(lit.r, max(lit.g, lit.b)), pale = min(lit.r, min(lit.g, lit.b)) / max(most, 1e-3);
+    o[0].rgb = max(o[0].rgb, lit / max(most / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much) * (1 - 0.5 * pale * pale));
   }
 #ifdef WRITES_DEPTH
   depth = more.x;
@@ -641,12 +662,17 @@ struct Constants {
   float brightest = 0;
   float old_from_view[16] = {};
   float painted_relief = 0;
+  uint32_t relief_slot = 0, figure = 0;
+  float unused = 0;
+  float lamp_colors[3][4] = {}, to_lamps[3][4] = {}, lamp_ambient[4] = {};
 };
 
 // How bright the traced light is beside the game's paint, in linear units.
 // shortcut: found by comparing the first level's pictures with the game's own; every level should be, once
 // others have been seen.
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
+// Those fit the level, whose light the game bakes; for its characters see Lifted.
+// shortcut: some props (barrels) have the lamps too, but loose stones would turn white.
 // Light can be brighter than the display; both by eye.
 constexpr float kGlowStrength = 8, kSpriteStrength = 12;
 // How deep black paint lies under white, in texture coordinates. By eye: more makes the boulders' stone look crumpled.
@@ -1124,6 +1150,7 @@ class Renderer {
               const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
               ComPtr<ID3D12Resource>& resource, const std::vector<std::vector<uint8_t>>* levels = nullptr);
   const Maps& MapsOf(uint64_t content);
+  UINT ReliefOf(uint64_t content);  // the slot of the normal map the pack has for this paint; 0: none, or not yet
   float RepeatSizeOf(const CapturedDraw& draw);
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
                 UINT swizzle = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
@@ -1193,6 +1220,7 @@ class Renderer {
   std::map<std::array<uint32_t, 4>, Texture> textures_;
   std::deque<Levels> levels_;
   std::unordered_set<uint64_t> upscaled_;  // the textures the pack has; empty while it is off
+  std::unordered_set<uint64_t> reliefs_;  // those that have a normal map in the pack
   int pack_ = 0;  // which they are of, see kPacks
   std::map<uint64_t, Maps> maps_;  // by the content hash of the diffuse texture
   std::map<std::array<uint32_t, 5>, float> repeat_sizes_;  // by where the vertices are, and which
@@ -1720,19 +1748,38 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool*
 }
 
 // Shows the game's own textures or those of the pack, when the setting changed.
+UINT Renderer::ReliefOf(uint64_t content) {
+  if (!reliefs_.contains(content)) return 0;
+  const std::array<uint32_t, 4> key = {uint32_t(content), uint32_t(content >> 32), UINT32_MAX, 0};  // no texture of the game's
+  Texture& texture = textures_[key];
+  if (texture.content == content) return texture.resource ? texture.slot : 0;
+  if (!texture.slot && next_slot_ >= kMaxTextures) return 0;
+  if (!texture.slot) texture.slot = next_slot_++;
+  texture.content = content;
+  char name[24];
+  std::snprintf(name, sizeof(name), "%016llx.dds", static_cast<unsigned long long>(content));
+  Levels& waits = levels_.emplace_back(Levels{key, content});
+  waits.swizzle = 0x688;  // as it is
+  waits.file = kPacks[pack_].parent_path() / "normals" / name;
+  return texture.resource ? texture.slot : 0;
+}
+
 void Renderer::SwitchTextures() {
   const int pack = std::clamp(REXCVAR_GET(native_renderer_upscaled), 0, 2);
   if (pack == pack_) return;
   pack_ = pack;
-  upscaled_.clear();
-  std::error_code none;
-  for (std::filesystem::directory_iterator it(kPacks[pack_], none), end; pack_ && !none && it != end;
-       it.increment(none)) {
-    if (it->path().extension() == L".dds") upscaled_.insert(std::wcstoull(it->path().stem().c_str(), nullptr, 16));
-  }
+  auto list = [&](const std::filesystem::path& folder, auto& found) {
+    found.clear();
+    std::error_code none;
+    for (std::filesystem::directory_iterator it(folder, none), end; pack_ && !none && it != end; it.increment(none)) {
+      if (it->path().extension() == L".dds") found.insert(std::wcstoull(it->path().stem().c_str(), nullptr, 16));
+    }
+  };
+  list(kPacks[pack_], upscaled_);
+  list(kPacks[pack_].parent_path() / "normals", reliefs_);
   levels_.clear();
   for (auto& [key, texture] : textures_) texture.content = 0;  // loaded anew where it is drawn next
-  REXLOG_INFO("NativeRenderer: {} upscaled textures", upscaled_.size());
+  REXLOG_INFO("NativeRenderer: {} upscaled textures, {} normal maps", upscaled_.size(), reliefs_.size());
 }
 
 void Renderer::MakeLevels() {
@@ -1763,7 +1810,8 @@ void Renderer::MakeLevels() {
     const auto texture = textures_.find(one.key);
     ComPtr<ID3D12Resource> whole;
     const size_t pitch = size_t(picture.width / 4) * (picture.format == DXGI_FORMAT_BC1_UNORM ? 8 : 16);
-    if (picture.format != DXGI_FORMAT_UNKNOWN && texture != textures_.end() && texture->second.content == one.content && texture->second.resource &&
+    if (picture.format != DXGI_FORMAT_UNKNOWN && texture != textures_.end() && texture->second.content == one.content &&
+        (texture->second.resource || one.key[2] == UINT32_MAX) &&
         Upload(picture.format, picture.width, picture.height, picture.height / 4,
                [&](uint32_t y, uint8_t* out) { std::memcpy(out, &picture.base[y * pitch], pitch); }, whole,
                &picture.levels)) {
@@ -1905,7 +1953,8 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
                                         const Shader& pixel, Output output) {
   const bool color = output == Output::kColor || output == Output::kColorSeen, alone = output == Output::kDepth;
   const bool seen = output == Output::kColorSeen || output == Output::kNormalsSeen;
-  const uint32_t depth = seen ? 0x22 : draw.depth_control & (output == Output::kMotion ? 0x72 : 0x76),
+  // What has normals to write has depth too, even where the game leaves it out.
+  const uint32_t depth = seen ? 0x22 : (draw.depth_control & (output == Output::kMotion ? 0x72 : 0x76)) | (output == Output::kNormals ? 4 : 0),
                  blend = color ? draw.blend_control & 0x1FFF1FFF : 0x00010001,
                  mask = color ? draw.color_mask & 15 : alone ? 32 : output == Output::kMotion ? 16 : 31;
   auto [it, added] = pipelines_.try_emplace({depth, blend, mask, vertex.number, alone ? SIZE_MAX : pixel.number});
@@ -2860,7 +2909,10 @@ void Renderer::Render(CapturedFrame& frame) {
     const bool opaque = blend == 0x00010001;
     // The surfaces light falls on. Not effects, which have no normals (mist can write depth), nor what is
     // drawn for its depth alone.
-    const bool solid = lights.found && !over && (draw.depth_control & 6) == 6 && has_normals && (draw.color_mask & 7);
+    // Bushes of leaves write no depth in the game, but have normal maps: else they show the light of what is behind.
+    const bool leaves = !(draw.depth_control & 4) && (draw.depth_control & 2) && (blend & 0x1FFF) == 0x0706 &&
+                        ((pixel.textures >> 4) & 0x11) && draw.depth_offset <= kSkyDepth && draw.layer_share == 1;
+    const bool solid = lights.found && !over && ((draw.depth_control & 6) == 6 || leaves) && has_normals && (draw.color_mask & 7);
     if (lights.found && !glow && !over) {
       set_light(constants);
       // Not on what adds or multiplies light, nor on what glows (neither lights nor baked light), nor on the
@@ -2910,6 +2962,17 @@ void Renderer::Render(CapturedFrame& frame) {
     if (contents[3] && constants.traced) constants.shiny = solid && !opaque ? 3 : MapsOf(contents[3]).shiny;
     const Maps* const inside = contents[0] && contents[1] && solid && constants.traced ? &MapsOf(contents[0]) : nullptr;
     if (inside && inside->glows) constants.cracks = kCracks;
+    if (constants.traced && pixel.lit && skinned) {
+      constants.figure = 1;
+      constants.baked_offset = -1;  // the colours of its vertices are paint, Tree Rex's darken him by half
+      for (int k = 0; k < 3; ++k) {
+        for (int i = 0; i < 3; ++i) {
+          constants.lamp_colors[i][k] = constant(draw, i * 4 + k);
+          constants.to_lamps[i][k] = -constant(draw, (pixel.lights + i) * 4 + k);
+          constants.lamp_ambient[k] += constant(draw, (3 + i) * 4 + k);
+        }
+      }
+    }
     const auto glowing = glow_of.find(mesh_of(draw));
     const float strength = glowing != glow_of.end() ? glowing->second : 0;
     const Maps* const painted = contents[0] && !glow && !over && opaque ? &MapsOf(contents[0]) : nullptr;
@@ -2964,7 +3027,10 @@ void Renderer::Render(CapturedFrame& frame) {
       // light would be that of its inside.
       if (!opaque) normals.alpha_cut = contents[3] ? 0.02f : 0.5f;
       // Stone and wood without a normal map would be as smooth as their meshes. Not leaves and blades of grass.
-      if (constants.traced && opaque && contents[0] && constants.alpha_cut < 0 && draw.layer_share == 1) normals.painted_relief = kPaintedRelief;
+      if (constants.traced && opaque && contents[0] && constants.alpha_cut < 0 && draw.layer_share == 1) {
+        normals.painted_relief = kPaintedRelief;
+        if (!((pixel.textures >> 4) & 0x11)) normals.relief_slot = ReliefOf(contents[0]);
+      }
       mesh.depth_constants = put(&normals, sizeof(normals));
     }
     const UINT available = UINT(draw.index_data.size());

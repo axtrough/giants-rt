@@ -128,6 +128,22 @@ Updated at the end of every session. Only record what a build actually did.
   menu shows over the new picture and has rows for the new renderer, Ray Regeneration and FSR on "Ray tracing";
   changing them there was not tried. Hot Dog is about as bright as in the game.
 
+- **HDR output, runs 175 to 179:** 175 and 176 ended at start-up with a lost device (an invalid call, fixed after). 178 with
+  HDR in the settings and Windows without it: 135 pictures a second in the level. 179 with Windows' HDR switched on for the
+  test, on a screen that has none (8 bits, 270 nits): 134. A real HDR screen has not been seen.
+- **Runs 180 (22 min), 181 (13 min) and 182 (4 min): quit by script, no GPU hang.** Relief from the paint for what has no
+  normal map. Twelve characters put on the portal in the level and compared with the emulated picture, brighter light on
+  characters already in: close by eye; Tree Rex washed out, bush leaves see-through, a copper coin grey-pink instead of
+  copper (still open). The picture of Bash is not a valid comparison and has to be taken again.
+- **Built after run 182, seen in replayed frames only, not in the running game:** characters get as much light as the game's
+  lamps give them in each direction and keep the colours of their vertices. Median brightness against the game: Tree Rex 0.90
+  from the front and 0.97 from behind (1.9 and 2.6 before), Stump Smash 0.95, Eye Brawl 0.98. Bush leaves are solid. Grass no
+  longer bulges over the stones under it.
+- **Normal maps of the 66 character models**, 371 textures counted in their files: 138 have the game's, 230 one from the HD
+  pack; of the other three one is a specular map and two have the game's on other parts. The pack is still being made.
+- Open: barrels are darker than the game's, for they stand in a traced shadow it lacks; parallax casts no shadows yet; Radiance Caching has only
+  run in replayed frames; a deep cave and mist in the shade have not been looked at.
+
 ## 2026-10-20: session log
 
 - **Own repository** (the owner's call: every game done by us, each playable on its own and later
