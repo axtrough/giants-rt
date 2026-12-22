@@ -74,18 +74,18 @@ uint4 Triangle(Caster caster, uint index) {
   const uint at = caster.triangles + index * 16;
   return caster.indices == ~0u ? kept_triangles.Load4(at) : deformed_triangles.Load4(at);
 }
-float4 Texel(Caster caster, uint4 corners, float2 barycentrics) {
+float4 Texel(Caster caster, uint4 corners, float2 barycentrics, float level) {
   const float2 a = f16tof32(uint2(corners.x, corners.x >> 16)), b = f16tof32(uint2(corners.y, corners.y >> 16)),
                c = f16tof32(uint2(corners.z, corners.z >> 16));
   return textures[NonUniformResourceIndex(caster.slot)].SampleLevel(
       samplers[NonUniformResourceIndex(caster.sampler_index)],
-      a * (1 - barycentrics.x - barycentrics.y) + b * barycentrics.x + c * barycentrics.y, 0);
+      a * (1 - barycentrics.x - barycentrics.y) + b * barycentrics.x + c * barycentrics.y, level);
 }
 bool Solid(uint caster_index, uint triangle_index, float2 barycentrics) {
   const Caster caster = casters[caster_index];
   const uint4 corners = Triangle(caster, triangle_index);
   const float3 alpha = (corners.w >> uint3(16, 21, 26) & 31) / 31.0;
-  return Texel(caster, corners, barycentrics).a *
+  return Texel(caster, corners, barycentrics, 0).a *
              dot(alpha, float3(1 - barycentrics.x - barycentrics.y, barycentrics)) >= caster.alpha_cut;
 }
 #define FIND(query)                                                                                          \
@@ -110,7 +110,8 @@ struct Surface {
   float along;  // the ray; 0: nothing
   float3 normal, albedo, glow;
 };
-Surface Nearest(float3 origin, float3 direction) {
+// level: of its texture, for how coarse a look at it will do.
+Surface Nearest(float3 origin, float3 direction, float level) {
   Surface found = (Surface)0;
   RayDesc ray = {origin, 0, direction, 10000};
   RayQuery<RAY_FLAG_NONE> query;
@@ -138,7 +139,7 @@ Surface Nearest(float3 origin, float3 direction) {
   found.normal = normalize(found.normal + float3(0, 0, 1e-12));
   if (dot(found.normal, direction) > 0) found.normal = -found.normal;
   // The game shows its textures twice as bright as they are.
-  const float3 seen = caster.slot ? Texel(caster, corners, query.CommittedTriangleBarycentrics()).rgb * 2 : 0.6;
+  const float3 seen = caster.slot ? Texel(caster, corners, query.CommittedTriangleBarycentrics(), level).rgb * 2 : 0.6;
   const float3 color = pow(max(seen, 0), 2.2);
   found.albedo = min(color, 0.9);
   found.glow = color * caster.glow;
@@ -155,7 +156,7 @@ float3 Sprites(float3 origin, float3 direction, float along) {
     const Caster caster = casters[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
     const uint4 corners = Triangle(caster, query.CandidatePrimitiveIndex());
     const float2 at = query.CandidateTriangleBarycentrics();
-    const float4 texel = Texel(caster, corners, at);
+    const float4 texel = Texel(caster, corners, at, 0);
     const float3 alpha = (corners.w >> uint3(16, 21, 26) & 31) / 31.0;
     sum += pow(max(texel.rgb * texel.a * dot(alpha, float3(1 - at.x - at.y, at)), 0), 2.2) * caster.glow;
   }
@@ -295,7 +296,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     } else {
       direction = Around(normal, random.xy, 1);
     }
-    const Surface hit = Nearest(origin, direction);
+    const Surface hit = Nearest(origin, direction, 3);
     sum += through * (Sprites(origin, direction, hit.along) + hit.glow);
     if (hit.along <= 0) return sum + through * Sky(direction);
     through *= hit.albedo;
@@ -313,7 +314,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
 }
 
 float2 Check(float3 eye) {  // do rays meet the surfaces drawn?
-  const Surface hit = Nearest(0, normalize(eye));
+  const Surface hit = Nearest(0, normalize(eye), 0);
   return hit.along > 0 ? float2(abs(hit.along - length(eye)) < 0.02 + 0.005 * length(eye), 1) : 0;
 }
 
@@ -378,7 +379,7 @@ void Mirror(uint2 pixel, float w) {
     const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(i & 1, i >> 1), 0));
     const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
     const float3 direction = Around(straight, Random(uint3(pixel, i)).xy, 0.03);
-    const Surface hit = Nearest(origin, direction);
+    const Surface hit = Nearest(origin, direction, 0);
     sum += Sprites(origin, direction, hit.along);
     if (hit.along > 0) {
       sum += Shaded(hit, origin + direction * hit.along);

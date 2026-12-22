@@ -92,6 +92,11 @@ Updated at the end of every session. Only record what a build actually did.
 - **Run 165 (122 s, exit 0, no GPU hang, settings unchanged): 46 to 60 pictures a second** in Level_213, 60 in the
   menus, against 21 to 36 in run 164. The emulated picture is not drawn any more while ours is shown, and comes back
   complete, portrait included, when it is turned on. No noise or trails in two pictures while walking.
+- **Run 166 (137 s, exit 0, no GPU hang, settings unchanged): edges are smoothed and textures have smaller versions.**
+  44 to 51 pictures a second in Level_213 while standing or walking a little, 38 in an interval with comparison shots.
+  Hot Dog was put on the portal in the level: his fire lights the grass around him orange, and in the replayed frame that light is
+  gone when what glows gives none. The light of Tree Rex's eyes was not seen on anything, the camera was behind him.
+  - The outline of Tree Rex's horns still has a faint dotted rim up close. The crystal is whiter than the game's.
 
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals

@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -41,6 +42,7 @@
 #include <rex/system/kernel_state.h>
 #include <rex/ui/d3d12/d3d12_other_picture.h>
 
+#include "mip_levels.h"
 #include "native_frame_capture.h"
 #include "native_shadows.h"
 #include "shader_translator.h"
@@ -49,6 +51,8 @@ REXCVAR_DEFINE_BOOL(native_renderer, false, "Graphics",
                     "Draw the game's captured meshes natively (D3D12), with ray traced light");
 REXCVAR_DEFINE_BOOL(native_renderer_replace, true, "Graphics",
                     "Show the native renderer's picture in the game's window; off: in a window of its own")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(native_renderer_smooth, true, "Graphics", "Smooth the edges in the native renderer's picture")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(native_renderer_shot, "", "Graphics",
                       "Save the native window's next frame to this .bmp file (once per name), and its "
@@ -379,12 +383,47 @@ float4 main(V v) : SV_Target {
 // The finished picture into the window, through the display's gamma ramp.
 constexpr char kShowShader[] = R"(
 Texture2D heap[4096] : register(t0, space1);
+SamplerState samplers[9] : register(s0);
 float4 Corner(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }
 float4 Show(float4 at : SV_Position) : SV_Target {
   float3 color = heap[textures[0].x].Load(int3(at.xy, 0)).rgb;
   if (view) return float4(color, 1);
   for (int i = 0; i < 3; ++i) color[i] = heap[textures[1].x].Load(int3(round(color[i] * 255), 0, 0))[i];
   return float4(color, 1);
+}
+
+// Smooths the stairs of slanted edges, as FXAA by Timothy Lottes does: along the edge it looks for the ends of the
+// step the pixel is on, and takes as much of the other side as the straight line between them would cover.
+float Bright(float2 at) {
+  return dot(heap[textures[0].x].SampleLevel(samplers[8], at * projection, 0).rgb, float3(0.299, 0.587, 0.114));
+}
+float4 Smooth(float4 at : SV_Position) : SV_Target {
+  const float4 color = heap[textures[0].x].Load(int3(at.xy, 0));
+  const float2 p = at.xy, x = float2(1, 0), y = float2(0, 1);
+  const float m = dot(color.rgb, float3(0.299, 0.587, 0.114));
+  const float n = Bright(p - y), s = Bright(p + y), w = Bright(p - x), e = Bright(p + x);
+  const float high = max(m, max(max(n, s), max(w, e))), contrast = high - min(m, min(min(n, s), min(w, e)));
+  if (contrast < max(0.03, high * 0.1)) return color;
+  const float nw = Bright(p - x - y), ne = Bright(p + x - y), sw = Bright(p - x + y), se = Bright(p + x + y);
+  const bool level = abs(nw + sw - 2 * w) + 2 * abs(n + s - 2 * m) + abs(ne + se - 2 * e) >=
+                     abs(nw + ne - 2 * n) + 2 * abs(w + e - 2 * m) + abs(sw + se - 2 * s);
+  const float before = level ? n : w, after = level ? s : e;
+  const float2 across = (level ? y : x) * (abs(before - m) >= abs(after - m) ? -1 : 1), along = level ? x : y;
+  const float other = abs(before - m) >= abs(after - m) ? before : after;
+  const float middle = (m + other) / 2, enough = abs(other - m) / 4;
+  static const float kSteps[10] = {1, 2, 3, 4.5, 6.5, 8.5, 10.5, 12.5, 16.5, 24.5};
+  float ends[2], off[2];
+  for (int side = 0; side < 2; ++side) {
+    for (int i = 0; i < 10; ++i) {  // halfway between two pixels: both sides at once
+      ends[side] = kSteps[i];
+      off[side] = Bright(p + across * 0.5 + along * kSteps[i] * (side ? 1 : -1)) - middle;
+      if (abs(off[side]) >= enough) break;
+    }
+  }
+  const int nearer = ends[1] < ends[0];
+  if ((off[nearer] < 0) == (m < middle)) return color;  // the step goes the other way there
+  const float part = 0.5 - ends[nearer] / (ends[0] + ends[1]);
+  return float4(heap[textures[0].x].SampleLevel(samplers[8], (p + across * part) * projection, 0).rgb, color.a);
 }
 )";
 
@@ -460,6 +499,15 @@ struct Texture {
   UINT slot = 0;
   uint64_t content = 0;
   bool solid = false;  // its alpha channel is a shape with a hard edge
+};
+// A texture that gets its smaller versions, made on another thread while the first one is shown.
+struct Levels {
+  std::array<uint32_t, 4> key;  // in textures_
+  uint64_t content;
+  DXGI_FORMAT format;
+  uint32_t width, height, swizzle;
+  std::vector<uint8_t> base;
+  std::future<std::vector<std::vector<uint8_t>>> made;  // none yet: it waits its turn
 };
 
 uint32_t Load32(const uint8_t* big_endian) {
@@ -793,7 +841,10 @@ class Renderer {
   ComPtr<ID3D12Resource> Buffer(UINT64 size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state);
   void Barrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
   // The descriptor of a texture, 0 if there is none, and the hash its maps are found by.
-  UINT TextureSlot(const uint32_t fetch[6], uint64_t* content_out = nullptr, bool* solid_out = nullptr);
+  UINT TextureSlot(const uint32_t fetch[6], uint64_t* content_out = nullptr, bool* solid_out = nullptr,
+                   bool levels = false);
+  // Starts making the levels of some that wait, and takes those that are done into use.
+  void MakeLevels();
   // A shader of the game with the values of its booleans.
   struct Shader {
     ComPtr<ID3DBlob> code;  // none if it can't be translated
@@ -831,7 +882,7 @@ class Renderer {
   D3D12_CPU_DESCRIPTOR_HANDLE SkyDepthView();
   bool Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
               const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
-              ComPtr<ID3D12Resource>& resource);
+              ComPtr<ID3D12Resource>& resource, const std::vector<std::vector<uint8_t>>* levels = nullptr);
   const Maps& MapsOf(uint64_t content);
   float RepeatSizeOf(const CapturedDraw& draw);
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
@@ -860,7 +911,7 @@ class Renderer {
   std::map<uint64_t, Shader> shaders_;  // by the same, with the booleans' values hashed in
   std::map<uint64_t, std::future<Compiled>> compiled_;  // on their way into shaders_, by the same key
   ComPtr<ID3D12Resource> places_[kPlaces], copies_[kPlaces], scene_depth_;  // see Copy
-  ComPtr<ID3D12PipelineState> show_, hand_over_;  // into the window's buffers, into handed_
+  ComPtr<ID3D12PipelineState> smooth_, show_, hand_over_;  // into the window's buffers, into handed_
   // Shown in the game's window in turns: the game's GPU work reads one while the next is drawn.
   // shortcut: nothing waits for that work; more of them if the picture tears.
   static constexpr UINT kHanded = 4;
@@ -870,6 +921,7 @@ class Renderer {
   ComPtr<ID3D12Resource> ramp_texture_;
   std::vector<uint32_t> ramp_;  // what ramp_texture_ holds
   std::map<std::array<uint32_t, 4>, Texture> textures_;
+  std::deque<Levels> levels_;
   std::map<uint64_t, Maps> maps_;  // by the content hash of the diffuse texture
   std::map<std::array<uint32_t, 5>, float> repeat_sizes_;  // by where the vertices are, and which
   UINT next_slot_ = kFirstFreeSlot;
@@ -924,7 +976,7 @@ void Renderer::MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
   desc.Format = format;
   desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
   desc.Shader4ComponentMapping = swizzle;
-  desc.Texture2D.MipLevels = 1;
+  desc.Texture2D.MipLevels = UINT_MAX;  // all there are
   D3D12_CPU_DESCRIPTOR_HANDLE handle = srv_heap_->GetCPUDescriptorHandleForHeapStart();
   handle.ptr += SIZE_T(slot) *
                 device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -1085,9 +1137,10 @@ bool Renderer::Initialize() {
                                      IID_PPV_ARGS(&root_signature_)));
   {
     const std::string source = std::string(kCommon) + kShowShader;
-    ComPtr<ID3DBlob> corner, show;
+    ComPtr<ID3DBlob> corner, show, smooth;
     CHECK(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "Corner", "vs_5_1", 0, 0, &corner, &errors));
     CHECK(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "Show", "ps_5_1", 0, 0, &show, &errors));
+    CHECK(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "Smooth", "ps_5_1", 0, 0, &smooth, &errors));
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
     desc.pRootSignature = root_signature_.Get();
     desc.VS = {corner->GetBufferPointer(), corner->GetBufferSize()};
@@ -1102,6 +1155,9 @@ bool Renderer::Initialize() {
     CHECK(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&show_)));
     desc.RTVFormats[0] = kHandedFormat;
     CHECK(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&hand_over_)));
+    desc.RTVFormats[0] = kColorFormat;
+    desc.PS = {smooth->GetBufferPointer(), smooth->GetBufferSize()};
+    CHECK(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&smooth_)));
   }
   CHECK(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator_)));
   CHECK(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_.Get(), nullptr,
@@ -1118,33 +1174,44 @@ bool Renderer::Initialize() {
 
 bool Renderer::Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
                       const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
-                      ComPtr<ID3D12Resource>& resource) {
+                      ComPtr<ID3D12Resource>& resource, const std::vector<std::vector<uint8_t>>* levels) {
   D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
   D3D12_RESOURCE_DESC desc = {};
   desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
   desc.Width = width;
   desc.Height = height;
-  // shortcut: only the base level, distant surfaces shimmer; read the game's mips when quality counts.
-  desc.DepthOrArraySize = desc.MipLevels = 1;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = UINT16(levels ? levels->size() + 1 : 1);
   desc.Format = format;
   desc.SampleDesc.Count = 1;
   CHECK(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
                                          D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                          IID_PPV_ARGS(&resource)));
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
-  UINT64 total;
-  device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[16];
+  const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = footprints[0];
+  UINT level_rows[16];
+  UINT64 total, row_bytes[16];
+  device_->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, footprints, level_rows, row_bytes, &total);
   ComPtr<ID3D12Resource> upload =
       Buffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
   uint8_t* mapped;
   if (!upload) return false;
   CHECK(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
   for (uint32_t y = 0; y < rows; ++y) copy_row(y, mapped + size_t(y) * footprint.Footprint.RowPitch);
+  for (UINT level = 1; level < desc.MipLevels; ++level) {
+    for (UINT y = 0; y < level_rows[level]; ++y) {
+      std::memcpy(mapped + footprints[level].Offset + size_t(y) * footprints[level].Footprint.RowPitch,
+                  &(*levels)[level - 1][y * row_bytes[level]], row_bytes[level]);
+    }
+  }
   upload->Unmap(0, nullptr);
   D3D12_TEXTURE_COPY_LOCATION to = {resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
   D3D12_TEXTURE_COPY_LOCATION from = {upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-  from.PlacedFootprint = footprint;
-  list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+  for (UINT level = 0; level < desc.MipLevels; ++level) {
+    to.SubresourceIndex = level;
+    from.PlacedFootprint = footprints[level];
+    list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+  }
   Barrier(resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   uploads_.push_back(std::move(upload));
@@ -1196,7 +1263,7 @@ const Maps& Renderer::MapsOf(uint64_t content) {
   return maps;
 }
 
-UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool* solid_out) {
+UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool* solid_out, bool levels) {
   if (!fetch[0]) return 0;
   const TextureInfo info(fetch);
   if (info.format == DXGI_FORMAT_UNKNOWN) {
@@ -1252,7 +1319,49 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool*
   if (solid_out) *solid_out = texture.solid;
   MakeView(texture.resource.Get(), info.format, texture.slot,
            swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES);
+  if (levels && info.block == 4) {
+    Levels& waits = levels_.emplace_back(Levels{{fetch[0], fetch[1], fetch[2], swizzle}, content, info.format,
+                                                info.columns * 4, info.rows * 4, swizzle});
+    const size_t pitch = size_t(info.columns) * info.bytes;
+    waits.base.resize(pitch * info.rows);
+    for (uint32_t y = 0; y < info.rows; ++y) info.CopyRow(y, &waits.base[y * pitch]);
+  }
   return texture.slot;
+}
+
+void Renderer::MakeLevels() {
+  constexpr int kAtOnce = 4;
+  int running = 0;
+  for (auto it = levels_.begin(); it != levels_.end();) {
+    Levels& one = *it;
+    const mip_levels::Kind kind = one.format == DXGI_FORMAT_BC1_UNORM   ? mip_levels::Kind::kBc1
+                                  : one.format == DXGI_FORMAT_BC2_UNORM ? mip_levels::Kind::kBc2
+                                                                        : mip_levels::Kind::kBc3;
+    if (!one.made.valid()) {
+      if (running == kAtOnce) break;  // those after it wait too
+      one.made = std::async(std::launch::async, [kind, width = one.width, height = one.height, base = one.base] {
+        return mip_levels::Make(kind, width, height, base);
+      });
+    }
+    if (one.made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      ++running;
+      ++it;
+      continue;
+    }
+    const std::vector<std::vector<uint8_t>> levels = one.made.get();
+    // The game may have put another texture there by now.
+    const auto texture = textures_.find(one.key);
+    ComPtr<ID3D12Resource> whole;
+    const size_t pitch = size_t(one.width / 4) * mip_levels::BlockBytes(kind);
+    if (texture != textures_.end() && texture->second.content == one.content && texture->second.resource &&
+        Upload(one.format, one.width, one.height, one.height / 4,
+               [&](uint32_t y, uint8_t* out) { std::memcpy(out, &one.base[y * pitch], pitch); }, whole, &levels)) {
+      texture->second.resource = std::move(whole);  // the GPU is done with the frame before
+      MakeView(texture->second.resource.Get(), one.format, texture->second.slot,
+               one.swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES);
+    }
+    it = levels_.erase(it);
+  }
 }
 
 void Renderer::SaveShot(const std::string& path, ID3D12Resource* readback, UINT row_pitch) {
@@ -1791,6 +1900,7 @@ void Renderer::Render(CapturedFrame& frame) {
   allocator_->Reset();
   list_->Reset(allocator_.Get(), nullptr);
   uploads_.clear();
+  MakeLevels();
 
   UINT64 needed = 0;
   for (const CapturedDraw& draw : frame.draws) {
@@ -1801,7 +1911,7 @@ void Renderer::Render(CapturedFrame& frame) {
   for (const CapturedDraw& pass : frame.passes) {
     needed += pass.vertex_data.size() + sizeof(Constants) + 2 * 4096 + 5 * 256 + pass.vertex_count * 6;
   }
-  needed += 2 * (sizeof(Constants) + 256);  // to show the picture
+  needed += 3 * (sizeof(Constants) + 256);  // to smooth and to show the picture
   if (needed > geometry_size_) {
     geometry_size_ = needed * 3 / 2;
     geometry_ = Buffer(geometry_size_, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -2088,7 +2198,7 @@ void Renderer::Render(CapturedFrame& frame) {
         reads |= 1 << place;
         slot = kPlaceSlots + place;
       } else {
-        slot = TextureSlot(fetch, i < 2 ? &contents[i] : nullptr);
+        slot = TextureSlot(fetch, i < 2 ? &contents[i] : nullptr, nullptr, !draw.index_data.empty());
         no_texture += slot == 0;
       }
     }
@@ -2433,12 +2543,38 @@ void Renderer::Render(CapturedFrame& frame) {
     Barrier(depth_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_DEPTH_WRITE);
   }
 
+  // Draws over all of a picture as big as the window.
+  auto fill = [&](D3D12_CPU_DESCRIPTOR_HANDLE into, ID3D12PipelineState* pipeline, Constants& constants) {
+    const D3D12_VIEWPORT viewport = {0, 0, float(kWidth), float(kHeight), 0, 1};
+    const D3D12_RECT scissor = {0, 0, LONG(kWidth), LONG(kHeight)};
+    constants.projection[0] = 1.0f / kWidth;
+    constants.projection[1] = 1.0f / kHeight;
+    list_->OMSetRenderTargets(1, &into, FALSE, nullptr);
+    list_->RSSetViewports(1, &viewport);
+    list_->RSSetScissorRects(1, &scissor);
+    list_->SetPipelineState(pipeline);
+    list_->SetGraphicsRootConstantBufferView(0, put(&constants, sizeof(constants)));
+    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list_->DrawInstanced(3, 1, 0, 0);
+  };
+  bool smoothed = false;
   bool scene_copied = false, finished = false, depth_drawn = true;  // depth_drawn: since it was copied
   UINT place = kScene;
   bool over = false, over_begun = false, over_glows = false;
   for (const Ready& mesh : ready) {
     // The game takes one copy of the scene for the meshes, and a new one for each step after it.
     const bool pass = mesh.number >= frame.draws.size();
+    // The scene is done with the first pass that takes it for the bloom.
+    if (pass && !smoothed && (mesh.reads & 1) && (mesh.place == kHalf || (mesh.reads >> kGlow & 1))) {
+      smoothed = true;
+      if (!view && REXCVAR_GET(native_renderer_smooth)) {
+        Copy(kScene, false);
+        Constants constants = {};
+        constants.textures[0][0] = kPlaceSlots + kScene;
+        fill(TargetView(kBuffers + kScene), smooth_.Get(), constants);
+        draw_into(place, over);
+      }
+    }
     for (UINT from = 0; from < kPlaces; ++from) {
       if ((mesh.reads >> from & 1) && (pass || from != kScene || !scene_copied)) {
         Copy(from, depth_drawn);
@@ -2508,19 +2644,8 @@ void Renderer::Render(CapturedFrame& frame) {
     constants.view = uint32_t(view);
     constants.textures[0][0] = kPlaceSlots + shown;
     constants.textures[1][0] = kRampSlot;
-    auto show = [&](D3D12_CPU_DESCRIPTOR_HANDLE into, ID3D12PipelineState* pipeline) {
-      const D3D12_VIEWPORT viewport = {0, 0, float(kWidth), float(kHeight), 0, 1};
-      const D3D12_RECT scissor = {0, 0, LONG(kWidth), LONG(kHeight)};
-      list_->OMSetRenderTargets(1, &into, FALSE, nullptr);
-      list_->RSSetViewports(1, &viewport);
-      list_->RSSetScissorRects(1, &scissor);
-      list_->SetPipelineState(pipeline);
-      list_->SetGraphicsRootConstantBufferView(0, put(&constants, sizeof(constants)));
-      list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      list_->DrawInstanced(3, 1, 0, 0);
-    };
-    if (!replace || (!shot.empty() && shot != last_shot_)) show(window, show_.Get());
-    if (handed) show(TargetView(kHandedTargets + next_handed_), hand_over_.Get());
+    if (!replace || (!shot.empty() && shot != last_shot_)) fill(window, show_.Get(), constants);
+    if (handed) fill(TargetView(kHandedTargets + next_handed_), hand_over_.Get(), constants);
   }
 
   ComPtr<ID3D12Resource> readback;

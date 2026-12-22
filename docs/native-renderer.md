@@ -221,6 +221,12 @@ applies with type 1.
     shaded (the leaves' depth would cut their soft edges, `solid_depth_`).
   - Known differences: sunlit cliffs and rocks are paler than the game's, which paints them darker. The game
     has no shadow of the level on figures, so a turtle behind rocks is darker here.
+- **Smooth edges.** `Smooth` in native_renderer.cpp works as FXAA does, on the scene right before the first pass
+  takes it for the bloom, so the interface stays sharp. 0.2 ms at 2560x1440. `native_renderer_smooth=false` turns it off.
+- **Smaller versions of textures** (src/hooks/mip_levels.h, checked by tools/frame_replay/mip_levels_test.cpp) are made
+  from the block-compressed textures of meshes, at most four at a time on other threads; the full size is shown until
+  they are done. Rays for scattered light read level 3, those for mirrors and shadows the full size. The height,
+  roughness and metal maps have none.
 - **What mirrors.** The game lights metals, gems, coins and eyes by a small picture of a shiny ball in sampler
   3, looked up by the view normal. The pixel shader constant before the scale of its coordinates says how:
   z = 1 multiplied in, y = 1 added; the one before that has its strength in w. Multiplied ones with contrast
@@ -234,6 +240,8 @@ applies with type 1.
   is the light the mesh gives. Sprites that are added to the scene (39 words, blend 1060106 in the captures) are
   put into the ray scene under a mask of their own: rays add them up on their way and are never stopped.
   `kGlowStrength` and `kSpriteStrength` are chosen by eye.
+  - Hot Dog's whole body has 0.3, Tree Rex's eyes 0.4. Not in the mask, so without light: the green cracks of the
+    boulders in Level_213 and the moss on Tree Rex's arms.
   - At the first surface up to half the rays are aimed at the 16 brightest of them, as balls (`Toward`); weights
     keep the mean the same as without. Later bounces meet them by chance.
 - **In the game's window.** The finished picture goes to the SDK (`rex/ui/d3d12/d3d12_other_picture.h`), whose
