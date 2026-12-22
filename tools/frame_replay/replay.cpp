@@ -253,6 +253,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("rays=")) FLAG_native_renderer_rays = std::stoi(value);
     if (text.starts_with("softness=")) FLAG_native_renderer_shadow_softness = std::stod(value);
     if (text.starts_with("glow=")) FLAG_native_renderer_glow = std::stod(value);
+    if (text.starts_with("sharpness=")) FLAG_native_renderer_sharpness = std::stod(value);
     if (text.starts_with("hdr=")) rex::ui::d3d12::hdr_on = value == "1";  // also writes <picture.bmp>.half: four floats of 16 bits a pixel
     if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
     if (text.starts_with("camera=")) moved = std::sscanf(value.c_str(), "%f,%f,%f,%f,%f", camera, camera + 1, camera + 2, camera + 3, camera + 4) == 5;

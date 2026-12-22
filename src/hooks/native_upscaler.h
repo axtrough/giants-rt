@@ -22,6 +22,7 @@ class NativeUpscaler {
     // The color and the motion readable by compute shaders, the depth too, the output for unordered access.
     ID3D12Resource *color, *depth, *motion, *output;
     float near_plane, far_plane, field_of_view;  // the last from top to bottom, in radians
+    float sharpness = 0;  // 0 to 1
     float milliseconds;                         // since the frame before
     bool reset;                                 // it has nothing in common with that one
   };

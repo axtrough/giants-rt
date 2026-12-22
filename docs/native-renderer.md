@@ -347,7 +347,8 @@ list is deleted and begins anew.
 ## Settings
 
 F4 > "Ray tracing": `native_renderer_rays` (paths of light for each traced pixel, 1 to 8),
-`native_renderer_shadow_softness` (the sun's size, 0 to 4), `native_renderer_glow` (light from glowing things, 0 to 2). Rows
+`native_renderer_shadow_softness` (the sun's size, 0 to 4), `native_renderer_glow` (light from glowing things, 0 to 2). On
+"Graphics": `native_renderer_sharpness` (FSR's own sharpening of the scene, 0 to 1, in place of the SDK's, which takes in the texts). Rows
 that do nothing under the new renderer are left out (`LeaveOutUnused` in settings_pages.cpp). F7 (`bind_save_scene`) saves the
 picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, for tools/frame_replay. The next whole frame follows as
 `.whole.frame`, with what is out of the picture. Achievements, on F7 in the other games, are on F11 here.

@@ -124,6 +124,8 @@ bool NativeUpscaler::Dispatch(ID3D12GraphicsCommandList* list, const Frame& fram
   desc.motionVectorScale = {float(width_), float(height_)};
   desc.renderSize = {width_, height_};
   desc.upscaleSize = {out_width_, out_height_};
+  desc.enableSharpening = frame.sharpness > 0;
+  desc.sharpness = frame.sharpness;
   desc.frameTimeDelta = frame.milliseconds;
   desc.preExposure = 1;
   desc.reset = frame.reset;

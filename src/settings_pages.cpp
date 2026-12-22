@@ -155,6 +155,13 @@ SettingsPage GraphicsPage() {
        {{"bilinear", "Soft", "Weich"},
         {"cas", "Sharpened (CAS)", "Gesch\xC3\xA4rft (CAS)"},
         {"fsr", "Automatic (FSR 1 when enlarging)", "Automatisch (FSR 1 beim Vergr\xC3\xB6\xC3\x9F" "ern)"}}});
+  page.settings.push_back(
+      {"native_renderer_sharpness", "Sharpness", "Sch\xC3\xA4rfe",
+       "How much FSR 4 sharpens the scene. Texts and the health bar stay as they are.\n"
+       "Needs FSR 4 on the Ray tracing page.",
+       "Wie stark FSR 4 die Szene sch\xC3\xA4rft. Texte und die Lebensleiste bleiben, wie sie sind.\n"
+       "Braucht FSR 4 auf der Seite Raytracing.",
+       {{"0", "Off", "Aus"}, {"0.3", "Weak", "Schwach"}, {"0.6", "Medium", "Mittel"}, {"1", "Strong", "Stark"}}});
   // Two of the SDK's presenter settings the menu didn't offer (presenter.cpp): CAS's strength and
   // dithering the 10-bit picture down to the window's 8 bits.
   Setting cas_strength{"present_cas_additional_sharpness", "Sharpening strength", "Sch\xC3\xA4rfe-St\xC3\xA4rke",
@@ -796,10 +803,12 @@ void LeaveOutUnused(std::vector<SettingsPage>& pages) {
   const bool native = rex::cvar::GetFlagByName("native_renderer") == "true";
   static const std::set<std::string> emulated = {
       "resolution_scale", "scene_size", "anisotropic_override", skylanders::HdTexturesSetting().cvar,
-      "swap_post_effect", "render_target_path_d3d12", "gpu_backend", "rt_accel"};
+      "swap_post_effect", "render_target_path_d3d12", "gpu_backend", "rt_accel",
+      // These sharpen the finished picture with its texts; native_renderer_sharpness only the scene.
+      "present_effect", "present_cas_additional_sharpness"};
   for (SettingsPage& page : pages) {
     std::erase_if(page.settings, [&](const Setting& setting) {
-      if (!native) return setting.cvar == "native_renderer_upscaled";
+      if (!native) return setting.cvar == "native_renderer_upscaled" || setting.cvar == "native_renderer_sharpness";
       return emulated.contains(setting.cvar) || setting.enabled_by == "rt_accel" || setting.en == "Preset";
     });
   }

@@ -66,6 +66,9 @@ REXCVAR_DEFINE_INT32(native_renderer_fsr, 0, "Graphics",
                      "AMD FSR in the native renderer: 0 off, 1 only smoother edges, else the scene is drawn smaller and "
                      "made bigger: 2 quality (1.5 times), 3 balanced (1.7), 4 performance (2)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(native_renderer_sharpness, 0, "Graphics",
+                      "How much FSR sharpens the native renderer's scene, 0 to 1; the interface stays as it is")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(native_renderer_regeneration, false, "Graphics",
                     "AMD FSR Ray Regeneration smooths the traced light in the native renderer (RX 9000 series)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -794,6 +797,13 @@ Picture ReadDds(const std::filesystem::path& path) {
   return picture;
 }
 
+// A texture and the buffer its pixels are in: filled, only the copy is left to do.
+struct Loaded {
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+  ComPtr<ID3D12Resource> resource, upload;
+  std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> levels;
+};
+
 struct Levels {
   std::array<uint32_t, 4> key;  // in textures_
   uint64_t content;
@@ -801,7 +811,7 @@ struct Levels {
   uint32_t width, height, swizzle;
   std::vector<uint8_t> base;
   std::filesystem::path file;  // in the pack of upscaled textures; empty: not there
-  std::future<Picture> made;  // none yet: it waits its turn
+  std::future<Loaded> made;  // none yet: it waits its turn
 };
 
 uint32_t Load32(const uint8_t* big_endian) {
@@ -1207,8 +1217,12 @@ class Renderer {
   // As native_renderer_fsr says.
   void SwitchSize();
   bool Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
-              const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
-              ComPtr<ID3D12Resource>& resource, const std::vector<std::vector<uint8_t>>* levels = nullptr);
+              const std::function<void(uint32_t row, uint8_t* out)>& copy_row, ComPtr<ID3D12Resource>& resource);
+  // The two halves of it. The first may run on any thread: it takes up to 250 ms for the biggest textures.
+  bool Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
+            const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
+            const std::vector<std::vector<uint8_t>>* levels, Loaded& loaded);
+  void Copy(const Loaded& loaded);
   const Maps& MapsOf(uint64_t content);
   UINT ReliefOf(uint64_t content);  // the slot of the normal map the pack has for this paint; 0: none, or not yet
   float RepeatSizeOf(const CapturedDraw& draw);
@@ -1635,9 +1649,9 @@ void Renderer::SwitchSize() {
   old_known_ = false;
 }
 
-bool Renderer::Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
-                      const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
-                      ComPtr<ID3D12Resource>& resource, const std::vector<std::vector<uint8_t>>* levels) {
+bool Renderer::Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
+                    const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
+                    const std::vector<std::vector<uint8_t>>* levels, Loaded& loaded) {
   D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
   D3D12_RESOURCE_DESC desc = {};
   desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -1649,13 +1663,15 @@ bool Renderer::Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint3
   desc.SampleDesc.Count = 1;
   CHECK(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
                                          D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                         IID_PPV_ARGS(&resource)));
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[16];
+                                         IID_PPV_ARGS(&loaded.resource)));
+  loaded.format = format;
+  loaded.levels.resize(desc.MipLevels);
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT* const footprints = loaded.levels.data();
   const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = footprints[0];
   UINT level_rows[16];
   UINT64 total, row_bytes[16];
   device_->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, footprints, level_rows, row_bytes, &total);
-  ComPtr<ID3D12Resource> upload =
+  ComPtr<ID3D12Resource>& upload = loaded.upload =
       Buffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
   uint8_t* mapped;
   if (!upload) return false;
@@ -1668,16 +1684,28 @@ bool Renderer::Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint3
     }
   }
   upload->Unmap(0, nullptr);
-  D3D12_TEXTURE_COPY_LOCATION to = {resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-  D3D12_TEXTURE_COPY_LOCATION from = {upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-  for (UINT level = 0; level < desc.MipLevels; ++level) {
+  return true;
+}
+
+void Renderer::Copy(const Loaded& loaded) {
+  D3D12_TEXTURE_COPY_LOCATION to = {loaded.resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+  D3D12_TEXTURE_COPY_LOCATION from = {loaded.upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+  for (UINT level = 0; level < loaded.levels.size(); ++level) {
     to.SubresourceIndex = level;
-    from.PlacedFootprint = footprints[level];
+    from.PlacedFootprint = loaded.levels[level];
     list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
   }
-  Barrier(resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+  Barrier(loaded.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-  uploads_[turn_].push_back(std::move(upload));
+  uploads_[turn_].push_back(loaded.upload);
+}
+
+bool Renderer::Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
+                      const std::function<void(uint32_t row, uint8_t* out)>& copy_row, ComPtr<ID3D12Resource>& resource) {
+  Loaded loaded;
+  if (!Load(format, width, height, rows, copy_row, nullptr, loaded)) return false;
+  Copy(loaded);
+  resource = std::move(loaded.resource);
   return true;
 }
 
@@ -1855,7 +1883,7 @@ void Renderer::SwitchTextures() {
 void Renderer::MakeLevels() {
   constexpr int kAtOnce = 4;
   int running = 0;
-  // The rest waits for the next picture: a new place brings many textures of up to 22 MB, and all at once are a hitch.
+  // The rest waits for the next picture: a new place brings many textures of up to 45 MB, and all at once are a hitch.
   const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
   for (auto it = levels_.begin(); it != levels_.end();) {
     Levels& one = *it;
@@ -1864,11 +1892,23 @@ void Renderer::MakeLevels() {
                                                                         : mip_levels::Kind::kBc3;
     if (!one.made.valid()) {
       if (running == kAtOnce) break;  // those after it wait too
-      one.made = std::async(std::launch::async, [kind, format = one.format, width = one.width, height = one.height,
+      one.made = std::async(std::launch::async, [this, kind, format = one.format, width = one.width, height = one.height,
                                                  base = std::move(one.base), file = one.file]() mutable {
-        if (!file.empty()) return ReadDds(file);
-        auto levels = mip_levels::Make(kind, width, height, base);
-        return Picture{format, width, height, std::move(base), std::move(levels)};
+        Picture picture;
+        if (!file.empty()) {
+          picture = ReadDds(file);
+        } else {
+          auto levels = mip_levels::Make(kind, width, height, base);
+          picture = {format, width, height, std::move(base), std::move(levels)};
+        }
+        Loaded loaded;
+        const size_t pitch = size_t(picture.width / 4) * (picture.format == DXGI_FORMAT_BC1_UNORM ? 8 : 16);
+        if (picture.format == DXGI_FORMAT_UNKNOWN ||
+            !Load(picture.format, picture.width, picture.height, picture.height / 4,
+                  [&](uint32_t y, uint8_t* out) { std::memcpy(out, &picture.base[y * pitch], pitch); }, &picture.levels, loaded)) {
+          return Loaded{};
+        }
+        return loaded;
       });
     }
     if (one.made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
@@ -1876,20 +1916,16 @@ void Renderer::MakeLevels() {
       ++it;
       continue;
     }
-    const Picture picture = one.made.get();
-    if (picture.format == DXGI_FORMAT_UNKNOWN) REXLOG_WARN("NativeRenderer: can't use {}", one.file.string());
+    const Loaded loaded = one.made.get();
+    if (loaded.format == DXGI_FORMAT_UNKNOWN) REXLOG_WARN("NativeRenderer: can't use {}", one.file.string());
     // The game may have put another texture there by now.
     const auto texture = textures_.find(one.key);
-    ComPtr<ID3D12Resource> whole;
-    const size_t pitch = size_t(picture.width / 4) * (picture.format == DXGI_FORMAT_BC1_UNORM ? 8 : 16);
-    if (picture.format != DXGI_FORMAT_UNKNOWN && texture != textures_.end() && texture->second.content == one.content &&
-        (texture->second.resource || one.key[2] == UINT32_MAX) &&
-        Upload(picture.format, picture.width, picture.height, picture.height / 4,
-               [&](uint32_t y, uint8_t* out) { std::memcpy(out, &picture.base[y * pitch], pitch); }, whole,
-               &picture.levels)) {
+    if (loaded.format != DXGI_FORMAT_UNKNOWN && texture != textures_.end() && texture->second.content == one.content &&
+        (texture->second.resource || one.key[2] == UINT32_MAX)) {
+      Copy(loaded);
       Finish();
-      texture->second.resource = std::move(whole);
-      MakeView(texture->second.resource.Get(), picture.format, texture->second.slot,
+      texture->second.resource = loaded.resource;
+      MakeView(texture->second.resource.Get(), loaded.format, texture->second.slot,
                one.swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES);
     }
     it = levels_.erase(it);
@@ -3445,6 +3481,7 @@ void Renderer::Render(CapturedFrame& frame) {
       const float end = to_depth[14] / (kSkyDepth + to_depth[10]);
       what.far_plane = end > what.near_plane ? end : what.near_plane * 10000;
       what.field_of_view = 2 * std::atan(1 / scene->first->projection[5]);
+      what.sharpness = std::clamp(float(REXCVAR_GET(native_renderer_sharpness)), 0.0f, 1.0f);
       what.milliseconds = std::clamp(std::chrono::duration<float, std::milli>(now - last_scene_).count(), 1.0f, 100.0f);
       // Another place, or a cut to another camera.
       what.reset = !camera_known || camera_old_from_view[10] < 0.7f;
