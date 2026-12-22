@@ -8,11 +8,12 @@
 //
 // Build, in this folder:
 //   clang++ -std=c++20 -O2 -D_CRT_SECURE_NO_WARNINGS -I. replay.cpp ../../src/hooks/shader_translator.cpp
-//     ../../src/hooks/native_shadows.cpp
+//     ../../src/hooks/native_shadows.cpp ../../src/hooks/native_upscaler.cpp
 //     -o replay.exe -ld3d12 -ldxgi -ld3dcompiler -luser32
 
 #define NOMINMAX
 #include <windows.h>
+#undef GetMessage
 
 // The window stays hidden.
 #define ShowWindow(window, how) ShowWindow(window, SW_HIDE)
@@ -23,7 +24,7 @@ FrameCapture& FrameCapture::Get() {
   static FrameCapture capture;
   return capture;
 }
-bool FrameCapture::TakeFrame(CapturedFrame&) { return false; }
+bool FrameCapture::TakeFrame(CapturedFrame&, int) { return false; }
 }  // namespace native_capture
 
 namespace {
@@ -134,6 +135,7 @@ bool ReadDraws(const std::string& path, std::vector<CapturedDraw>& draws) {
 
 int main(int count, char** arguments) {
   if (count < 3) return std::puts("replay <frame> <picture.bmp> [setting=value ...]"), 1;
+  bool debugged = false;
   int frames = 1, only = -1, skip = -1, hide_first = -1, hide_last = -1;
   FLAG_native_renderer_shot = arguments[2];
   for (int i = 3; i < count; ++i) {
@@ -141,6 +143,9 @@ int main(int count, char** arguments) {
     if (text.starts_with("maps=")) FLAG_native_renderer_maps = value;
     if (text.starts_with("shaders=")) FLAG_native_renderer_shaders = value;
     if (text.starts_with("view=")) FLAG_native_renderer_view = std::stoi(value);
+    if (text.starts_with("upscaled=")) FLAG_native_renderer_upscaled = value == "1";  // texture_packs in the current folder
+    if (text.starts_with("debug=")) debugged = value == "1";
+    if (text.starts_with("fsr=")) FLAG_native_renderer_fsr = std::stoi(value);  // its libraries beside replay.exe
     if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
     if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
     if (text.starts_with("only=")) only = std::stoi(value);
@@ -164,8 +169,22 @@ int main(int count, char** arguments) {
     }
   }
 
+  // debug=1: what D3D12 has to say, if Windows has its "Graphics Tools".
+  Microsoft::WRL::ComPtr<ID3D12Debug> debug;
+  if (debugged && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
   Renderer renderer;
   if (!renderer.Initialize()) return 1;
+  Microsoft::WRL::ComPtr<ID3D12InfoQueue> said;
+  if (debug && SUCCEEDED(renderer.device()->QueryInterface(IID_PPV_ARGS(&said)))) said->SetMessageCountLimit(200);
+  auto report = [&] {
+    for (UINT64 i = 0; said && i < said->GetNumStoredMessages(); ++i) {
+      SIZE_T bytes = 0;
+      said->GetMessage(i, nullptr, &bytes);
+      std::vector<char> text(bytes);
+      auto* const message = reinterpret_cast<D3D12_MESSAGE*>(text.data());
+      if (SUCCEEDED(said->GetMessage(i, message, &bytes)) && message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) std::printf("D3D12: %s\n", message->pDescription);
+    }
+  };
   if (hide_first >= 0) {
     FLAG_native_renderer_shot = "";
     for (int i = 0; i < 3; ++i) renderer.Render(frame);  // things have to stand still that long
@@ -174,10 +193,12 @@ int main(int count, char** arguments) {
                       frame.draws.begin() + std::min<size_t>(hide_last + 1, frame.draws.size()));
   }
   FLAG_native_renderer_shot = "";
+  CapturedFrame again[3];  // the renderer adds to it, and looks at it until the next one is there
   for (int i = 1; i < frames; ++i) {
-    CapturedFrame again = frame;  // the renderer adds to it
-    renderer.Render(again);
+    again[i % 3] = frame;
+    renderer.Render(again[i % 3]);
   }
   FLAG_native_renderer_shot = arguments[2];
   renderer.Render(frame);
+  report();
 }

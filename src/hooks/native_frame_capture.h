@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <condition_variable>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace native_capture {
@@ -131,7 +132,12 @@ class FrameCapture {
   void EndFrame();
 
   // The renderer reads this. Lock, copy, unlock.
-  bool TakeFrame(CapturedFrame& out);
+  double waited_ms_ = 0, made_ms_ = 0;  // of the game: for the renderer, and for all the rest, since the last look
+  std::pair<double, double> GameTimes() {
+    std::lock_guard lock(mutex_);
+    return {std::exchange(waited_ms_, 0), std::exchange(made_ms_, 0)};
+  }
+  bool TakeFrame(CapturedFrame& out, int milliseconds = 5);
 
  private:
   // The device's state into the draw. Returns the physical address of the vertex shader.

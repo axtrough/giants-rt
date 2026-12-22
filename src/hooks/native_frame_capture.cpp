@@ -326,9 +326,15 @@ bool FrameCapture::WantsWhole(bool perspective) {
 void FrameCapture::EndFrame() {
   if (!Enabled()) return;
   last_vertex_shader_ = 0;
-  std::lock_guard lock(mutex_);
+  std::unique_lock lock(mutex_);
+  // The game waits until the renderer has taken the frame before: each one is shown, evenly spaced. Not for long, in
+  // case it is busy loading.
+  const auto came = std::chrono::steady_clock::now();
+  made_ms_ += std::chrono::duration<double, std::milli>(came - last_end_).count();
+  if (REXCVAR_GET(native_renderer)) frame_ended_.wait_for(lock, std::chrono::milliseconds(50), [&] { return !frame_ready_; });
   building_.frame_number = ++frame_counter_;
   const auto ended = std::chrono::steady_clock::now();
+  waited_ms_ += std::chrono::duration<double, std::milli>(ended - came).count();
   if (building_.whole) {
     REXLOG_INFO("NativeCapture: a whole frame took the game {:.1f} ms, the one before it {:.1f} ms",
                 std::chrono::duration<double, std::milli>(ended - last_end_).count(), last_ms_);
@@ -379,15 +385,16 @@ void FrameCapture::EndFrame() {
   // A whole one the renderer has not taken yet stays.
   if (!(frame_ready_ && completed_.whole && !building_.whole)) std::swap(completed_, building_);
   frame_ready_ = true;
-  frame_ended_.notify_one();
+  frame_ended_.notify_all();
   building_.Clear();
 }
 
-bool FrameCapture::TakeFrame(CapturedFrame& out) {
+bool FrameCapture::TakeFrame(CapturedFrame& out, int milliseconds) {
   std::unique_lock lock(mutex_);
-  if (!frame_ended_.wait_for(lock, std::chrono::milliseconds(5), [&] { return frame_ready_; })) return false;
+  if (!frame_ended_.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return frame_ready_; })) return false;
   std::swap(out, completed_);
   frame_ready_ = false;
+  frame_ended_.notify_all();
   return true;
 }
 

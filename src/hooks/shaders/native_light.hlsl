@@ -3,8 +3,7 @@
 // glows and, off other surfaces, from the sun and the sky. In linear units: 1 lights a white surface to white. What
 // comes to it is noisy; it is averaged over the frames before and then over its surroundings.
 //
-// Built into native_light_cs.h, in this folder, with the Windows SDK's compiler:
-//   dxc -T cs_6_5 -E main -O3 -Fh native_light_cs.h -Vn kNativeLightShader native_light.hlsl
+// Built into native_light_cs.h, in this folder, by build_native_light.py, once for each MODE.
 
 cbuffer Frame : register(b0) {
   row_major float4x4 world_from_view;
@@ -26,9 +25,11 @@ cbuffer Frame : register(b0) {
   // second how long it is. x of the other: how bright it is.
   float4 glowing[16], brightness[16];
   uint glowing_count;
+  float2 jitter;      // how far the picture is shifted right and down, in pixels
+  float2 old_jitter;  // the same of the frame before
 };
 cbuffer Pass : register(b1) {
-  uint mode;   // see main
+  uint unused_mode;
   uint apart;  // the pixels between samples
   uint from, to, old;  // pictures, counted from first_slot
 };
@@ -51,6 +52,7 @@ Texture2D textures[4096] : register(t0, space1);
 RWTexture2D<float4> pictures[13] : register(u0, space2);
 SamplerState samplers[9] : register(s0);
 
+static const uint mode = MODE;  // see main
 static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12;  // as in NativeShadows
 static const float kLongestMemory = 16, kMovingMemory = 6;  // samples, one every four frames
 
@@ -59,7 +61,7 @@ float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
   return d >= 1 ? 0 : depth_terms.y / (d + depth_terms.x);
 }
 float3 Position(int2 pixel, float w) {
-  return float3(((pixel + 0.5) / size * 2 - 1) * float2(1, -1) / projection * w, -w);
+  return float3(((pixel + 0.5 - jitter) / size * 2 - 1) * float2(1, -1) / projection * w, -w);
 }
 float4 Picture(uint picture, int2 pixel) { return textures[NonUniformResourceIndex(first_slot + picture)].Load(int3(pixel, 0)); }
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -80,6 +82,10 @@ uint4 Triangle(Caster caster, uint index) {
 float4 TexelOf(uint slot, Caster caster, uint4 corners, float2 barycentrics, float level) {
   const float2 a = f16tof32(uint2(corners.x, corners.x >> 16)), b = f16tof32(uint2(corners.y, corners.y >> 16)),
                c = f16tof32(uint2(corners.z, corners.z >> 16));
+  // Upscaled textures have two more levels.
+  uint wide, high;
+  textures[NonUniformResourceIndex(slot)].GetDimensions(wide, high);
+  if (max(wide, high) > 1024) level += 2;
   return textures[NonUniformResourceIndex(slot)].SampleLevel(
       samplers[NonUniformResourceIndex(caster.sampler_index)],
       a * (1 - barycentrics.x - barycentrics.y) + b * barycentrics.x + c * barycentrics.y, level);
@@ -279,7 +285,7 @@ bool Known(float3 at, float3 normal, out float4 light) {
   light = 0;
   const float4 before = mul(float4(at, 1), old_from_view);
   if (fresh || before.z >= 0 || dot(normal, at) >= 0) return false;  // the picture shows only what faces it
-  const int2 pixel = int2(floor((before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size));
+  const int2 pixel = int2(floor((before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter));
   if (any(pixel < 0) || any(pixel >= int2(size)) ||
       abs(Picture(kOldDistance, pixel).x + before.z) > 0.02 - 0.01 * before.z) {
     return false;
@@ -334,7 +340,7 @@ float2 Check(float3 eye) {  // do rays meet the surfaces drawn?
 
 float3 Off(float3 eye, float w) { return eye - normalize(eye) * (0.02 + 0.002 * w); }  // the surface, toward the camera
 
-void Trace(uint2 pixel, float w, bool check) {
+void Trace(uint2 pixel, float w, bool check, bool second) {
   const float3 eye = Position(pixel, w);
   if (check) {
     pictures[kSun][pixel] = float4(Check(eye), 0, 0);
@@ -343,13 +349,27 @@ void Trace(uint2 pixel, float w, bool check) {
   const float3 origin = Off(eye, w);
   // Interleaved gradient noise: neighbours look at different points of the disc, the same ones each frame.
   const float noise = frac(52.9829189 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
-  // One will do for what faces away.
-  const int kRays = dot(textures[normals_slot].Load(int3(pixel, 0)).xyz, to_sun) > 0 ? 2 : 1;
+  // Two rays, one to each half of the disc; one will do for what faces away. The first ones of neighbours go to
+  // different halves, and the second is traced only where neighbours see different things: at the edges of shadows.
+  const int rays = dot(textures[normals_slot].Load(int3(pixel, 0)).xyz, to_sun) > 0 ? 2 : 1;
+  int i = rays > 1 ? (pixel.x ^ pixel.y) & 1 : 0;
   float seen = 0;
-  for (int i = 0; i < kRays; ++i) {
-    seen += !Blocked(origin, Around(to_sun, float2((i + noise) / float(kRays), frac((i + noise) * 0.381966)), sun_radius));
+  if (second) {
+    const float first = Picture(kSun, pixel).x;
+    seen = first;
+    bool alike = true;
+    for (int k = 0; k < 9; ++k) {
+      const int2 at = clamp(int2(pixel) + int2(k % 3, k / 3) - 1, 0, int2(size) - 1);
+      alike = alike && Picture(kSun, at).x == first;
+    }
+    if (rays > 1 && !alike) {
+      i = 1 - i;
+      seen = (seen + !Blocked(origin, Around(to_sun, float2((i + noise) / 2, frac((i + noise) * 0.381966)), sun_radius))) / 2;
+    }
+    pictures[kSunRaw][pixel] = seen;
+  } else {
+    pictures[kSun][pixel] = !Blocked(origin, Around(to_sun, float2((i + noise) / float(rays), frac((i + noise) * 0.381966)), sun_radius));
   }
-  pictures[kSunRaw][pixel] = seen / kRays;
 }
 
 void TraceLight(uint2 pixel, float w) {
@@ -366,7 +386,7 @@ float3 Shaded(Surface hit, float3 at) {
   float seen = -1;
   const float w = -at.z;
   if (w > 0) {
-    const int2 pixel = int2(floor((at.xy / w * projection * float2(1, -1) * 0.5 + 0.5) * size));
+    const int2 pixel = int2(floor((at.xy / w * projection * float2(1, -1) * 0.5 + 0.5) * size + jitter));
     if (all(pixel >= 0) && all(pixel < int2(size)) && abs(Distance(pixel) - w) < 0.02 + 0.01 * w &&
         dot(textures[normals_slot].Load(int3(pixel, 0)).xyz, hit.normal) > 0.5) {
       light = Picture(kLight, pixel).rgb;
@@ -405,12 +425,15 @@ void Mirror(uint2 pixel, float w) {
 }
 
 // The balls around what glows, those of deformed meshes from their vertices.
-void FindLamp(uint index) {
+groupshared float3 lows[64], highs[64];
+void FindLamp(uint index, uint part) {  // a group for each lamp
+  if (index >= glowing_count) return;
   float4 ball = glowing[index];
+  float3 low = 1e30, high = -1e30;
+  uint i;
   if (ball.w < 0) {
     const uint at = asuint(ball.x), count = min(asuint(ball.y), 4096);
-    float3 low = 1e30, high = -1e30;
-    for (uint i = 0; i < count; ++i) {
+    for (i = part; i < count; i += 64) {
       uint which = i;
       if (ball.w < -1) {
         const uint listed = asuint(ball.z) + i;
@@ -419,6 +442,16 @@ void FindLamp(uint index) {
       const float3 vertex = asfloat(deformed_vertices.Load3(at + which * 12));
       low = min(low, vertex);
       high = max(high, vertex);
+    }
+  }
+  lows[part] = low;
+  highs[part] = high;
+  GroupMemoryBarrierWithGroupSync();
+  if (part) return;
+  if (ball.w < 0) {
+    for (i = 1; i < 64; ++i) {
+      low = min(low, lows[i]);
+      high = max(high, highs[i]);
     }
     ball = float4((low + high) / 2, length(high - low) / 2);
   }
@@ -438,6 +471,24 @@ float4 AirLayer(float2 at, float layer) {
 }
 void Air(uint2 pixel) {
   const float3 cell = float3(pixel % uint2(kAirCells.xy), pixel.y / uint(kAirCells.y) * 8 + pixel.x / uint(kAirCells.x));
+  // What was found there before.
+  const float middle = AirDistance(cell.z + 0.5);
+  const float2 center = (cell.xy + 0.5) / kAirCells.xy;
+  const float4 before = mul(float4(float3((center * 2 - 1) * float2(1, -1) / projection * middle, -middle), 1), old_from_view);
+  float4 old_light = 0;
+  bool known = false;
+  if (!fresh && before.z < -kAirNear) {
+    const float2 place = before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5;
+    const float layer = clamp(log(-before.z / kAirNear) / log(kAirReach) * kAirCells.z - 0.5, 0, kAirCells.z - 1);
+    if (all(place > 0) && all(place < 1)) {
+      old_light = lerp(AirLayer(place, floor(layer)), AirLayer(place, min(floor(layer) + 1, kAirCells.z - 1)), frac(layer));
+      known = true;
+      if (uint(cell.x + cell.y + cell.z + number) & 1) {  // each second one this time
+        pictures[kNewAir][pixel] = old_light;
+        return;
+      }
+    }
+  }
   const float3 random = Random(uint3(pixel + 7919, number));
   const float2 at = (cell.xy + random.xy) / kAirCells.xy;
   // Not behind what is seen there: a place inside the ground would darken the air above it.
@@ -446,18 +497,7 @@ void Air(uint2 pixel) {
   const float3 here = float3((at * 2 - 1) * float2(1, -1) / projection * w, -w);
   float4 light = float4(Arriving(here, 0, pixel + 7919), !Blocked(here, Around(to_sun, random.yz, sun_radius)));
   light.rgb *= min(1, 4 / max(Luminance(light.rgb), 1e-4));
-  // What was found there before.
-  const float middle = AirDistance(cell.z + 0.5);
-  const float2 center = (cell.xy + 0.5) / kAirCells.xy;
-  const float4 before = mul(float4(float3((center * 2 - 1) * float2(1, -1) / projection * middle, -middle), 1), old_from_view);
-  if (!fresh && before.z < -kAirNear) {
-    const float2 place = before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5;
-    const float layer = clamp(log(-before.z / kAirNear) / log(kAirReach) * kAirCells.z - 0.5, 0, kAirCells.z - 1);
-    if (all(place > 0) && all(place < 1)) {
-      const float4 old_light = lerp(AirLayer(place, floor(layer)), AirLayer(place, min(floor(layer) + 1, kAirCells.z - 1)), frac(layer));
-      light = lerp(old_light, light, 1.0 / 32);
-    }
-  }
+  if (known) light = lerp(old_light, light, 1.0 / 32);
   pictures[kNewAir][pixel] = light;
 }
 
@@ -486,7 +526,7 @@ void Remember(int2 pixel, float w) {
   float4 sum = 0;
   float weights = 0;
   if (!fresh && before.z < 0) {
-    const float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size - 0.5;
+    const float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
     const int2 corner = int2(floor(place));
     const float2 part = place - corner;
     for (int i = 0; i < 4; ++i) {
@@ -545,19 +585,19 @@ void Smooth(int2 pixel, float w) {
   pictures[to][pixel] = float4(sum / weights, center.a);
 }
 
-// mode 0: trace the sun, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
+// mode 0: trace the sun, 12: once more at the edges of shadows, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
 // 6: the average of the sky, 7: what mirrors show, 8: where what glows is, 9: the light in the air, 10: keeps it,
 // 11: trace the light but the sun's, for a quarter of the pixels
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : SV_GroupIndex) {
+  if (mode == 8) {
+    FindLamp(group.x, part);
+    return;
+  }
   if (mode == 11) id.xy = id.xy * 2 + TracedOne();
   if (any(id.xy >= size)) return;
   if (mode == 6) {
     if (!any(id)) pictures[kSkyAverage][id.xy] = SkyAverage();
-    return;
-  }
-  if (mode == 8) {
-    if (id.y == 0 && id.x < glowing_count) FindLamp(id.x);
     return;
   }
   if (mode == 9 || mode == 10) {
@@ -570,12 +610,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (mode == 5) {
     pictures[kOldDistance][id.xy] = w;
   } else if (w <= 0) {
-    if (mode < 3) pictures[mode ? kSun : kSunRaw][id.xy] = mode != 1;
-    if (mode > 2) pictures[mode == 11 ? kRaw : to][id.xy] = 0;
+    if (mode < 3) pictures[kSun][id.xy] = mode != 1;
+    else if (mode == 12) pictures[kSunRaw][id.xy] = 1;
+    else pictures[mode == 11 ? kRaw : to][id.xy] = 0;
   } else if (mode == 11) {
     TraceLight(id.xy, w);
   } else if (mode < 2) {
-    Trace(id.xy, w, mode == 1);
+    Trace(id.xy, w, mode == 1, false);
+  } else if (mode == 12) {
+    Trace(id.xy, w, false, true);
   } else if (mode == 2) {
     SmoothSun(id.xy, w);
   } else if (mode == 7) {

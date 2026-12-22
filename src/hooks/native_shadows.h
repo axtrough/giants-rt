@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -55,6 +56,8 @@ class NativeShadows {
 
   // A frame: Begin, Add... for each mesh, Trace. The GPU must be done with the frame before.
   void Begin();
+  // For pictures of another size. The GPU must be done with the ones before.
+  bool Resize(ID3D12Resource* depth, UINT width, UINT height);
   // A mesh that keeps its shape. level: it stands in the level itself, in world space, with light
   // baked into it; it stays in the scene when the camera turns away from it.
   void AddRigid(const native_capture::CapturedDraw& draw, const float view_from_model[16], bool level,
@@ -73,7 +76,10 @@ class NativeShadows {
   struct Light {
     float to_sun[3], sun[3], sky[3];  // view space; linear, the sky's the average over all directions
     UINT sky_slot, normals_slot;
+    float jitter[2];  // how far the picture is shifted right and down, in pixels
   };
+  // Called with the name of each part of Trace() after it, to measure its time.
+  std::function<void(const char*)> stamp = [](const char*) {};
   // Builds the scene and traces it. The depth, the normals and the sky must be readable by compute
   // shaders; leaves kSun, kLight and kMirror for pixel shaders. check: see "mode" in shaders/native_light.hlsl.
   void Trace(ID3D12GraphicsCommandList4* list, const float projection[16], const float view_from_world[16],
@@ -95,7 +101,8 @@ class NativeShadows {
     Look look;
     uint32_t address = 0, bytes = 0;  // of the vertices in the game's memory
     uint64_t content = 0;
-    uint64_t last_frame = 0;
+    uint64_t last_frame = 0, level_frame = 0;  // drawn at all, and as a part of the level
+    bool merged = false;  // see merged_
     bool built = false, level = false;
     float low[3] = {}, high[3] = {};  // the corners of its box
   };
@@ -124,8 +131,13 @@ class NativeShadows {
   // Makes the buffer at least this big; what was in it is lost.
   bool Fit(Buffer& buffer, UINT64 size, D3D12_HEAP_TYPE heap,
            D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_GENERIC_READ);
-  D3D12_GPU_VIRTUAL_ADDRESS Put(Buffer& buffer, const void* data, size_t bytes);
+  D3D12_GPU_VIRTUAL_ADDRESS Put(Buffer (&buffers)[2], const void* data, size_t bytes);
   void AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask);
+  void AddCaster(const Mesh& mesh, const float view_from_model[16]);
+  void AddInstance(ID3D12Resource* structure, const float view_from_model[16], UINT mask);
+  // The level's meshes, seen or not.
+  void AddLevel(const float view_from_world[16]);
+  void Split();
   // A ball around something that glows, for rays to aim at: x, y, z, radius, as in the shader.
   void AddLamp(const std::array<float, 4>& ball, const float glow[3]);
   // A piece of triangles_ and back. False: there is none that big.
@@ -139,18 +151,34 @@ class NativeShadows {
   ComPtr<ID3D12DescriptorHeap> heap_;
   UINT first_slot_ = 0, width_ = 0, height_ = 0;
   ComPtr<ID3D12RootSignature> root_signature_;
-  ComPtr<ID3D12PipelineState> pipeline_;
+  ComPtr<ID3D12PipelineState> pipelines_[13];  // by "mode" in shaders/native_light.hlsl
   ComPtr<ID3D12Resource> pictures_[kPictures];
   D3D12_RESOURCE_STATES states_[kPictures] = {};
-  float old_view_from_world_[16] = {};
+  float old_view_from_world_[16] = {}, old_jitter_[2] = {};
   uint32_t traced_frames_ = 0;
   uint64_t last_traced_ = 0;
   ComPtr<ID3D12Resource> triangles_;        // of the meshes that keep their shape, 16 bytes each
   std::map<uint32_t, uint32_t> unused_;     // pieces of it: where, how long
 
+  // The GPU still draws a frame while the next one is put together: what the CPU writes is there twice, and what it
+  // lets go of stays until both are done.
+  UINT turn_ = 0;
+  std::vector<ComPtr<ID3D12Resource>> retired_[2];
+  void Retire(Mesh& mesh);
+
   uint64_t frame_ = 0;
   std::map<uint64_t, std::unique_ptr<Mesh>> meshes_;
   std::vector<Thing> things_;
+  // The level's meshes in one structure: the boxes of hundreds of them overlap, and a ray has to look into each. Made
+  // when no new ones have come for a while; until then the new ones stand beside it.
+  struct {
+    std::vector<uint64_t> keys;
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry;
+    ComPtr<ID3D12Resource> structure;
+    uint64_t scratch_size = 0;
+    bool built = false;
+  } merged_;
+  uint64_t last_new_ = 0;  // frame with a new one
   float level_sun_[3] = {};
   size_t level_drawn_ = 0, unseen_ = 0, moving_ = 0;
 
@@ -177,8 +205,9 @@ class NativeShadows {
   std::vector<Caster> sprite_casters_;
   std::vector<float> sprite_corners_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> sprite_geometry_;  // the same
-  Buffer sprite_vertices_, sprite_structure_, skinned_vertices_, skinned_index_buffer_, skinned_structure_, scene_, scratch_, instance_buffer_,
-      caster_buffer_, triangle_buffer_, constant_buffer_;
+  Buffer sprite_structure_, skinned_vertices_, skinned_structure_, scene_, scratch_;
+  Buffer sprite_vertices_[2], skinned_index_buffer_[2], instance_buffer_[2], caster_buffer_[2], triangle_buffer_[2],
+      constant_buffer_[2];
 };
 
 #endif

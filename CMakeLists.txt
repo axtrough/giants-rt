@@ -78,6 +78,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/native_frame_capture.cpp
     src/hooks/native_renderer.cpp
     src/hooks/native_shadows.cpp
+    src/hooks/native_upscaler.cpp
     src/hooks/shader_translator.cpp
     src/hooks/rt_camera_hook.cpp
     src/hooks/language_region_hook.cpp

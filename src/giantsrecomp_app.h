@@ -162,10 +162,10 @@ class GiantsrecompApp : public rex::ReXApp {
     // wrote itself) ran with it off and logged tens of thousands of warnings in play (Giants' hub:
     // 43000 in 2.5 min, 2026-12-11). A value in the settings file still wins.
     SetDefault("gpu_allow_invalid_fetch_constants", "true");
-    // 60 FPS unless the settings file says otherwise (the owner's wish, 2026-10-21): the game's rate
+    // 120 FPS unless the settings file says otherwise (the owner's wish, 2026-12-22): the game's rate
     // follows frame_rate_limit, and it keeps its speed at more frames (measured, docs/STATUS.md).
     // "30 as on the console" in the menu is the limit 30, so it stays when chosen.
-    SetDefault("frame_rate_limit", "60");
+    SetDefault("frame_rate_limit", "120");
     // The final picture sharpened (the menu's "Quality" preset) unless the settings file
     // or the command line sets present_effect (the owner asked for the best picture by default,
     // 2026-10-21). resolution_scale, the preset's other half, belongs to the GPU plugin, which
@@ -362,6 +362,10 @@ class GiantsrecompApp : public rex::ReXApp {
     // The controls page shows the menu buttons on the game's own controller picture.
     skylanders::SetControllerPicture(giantsrecomp::ControllerPictureLayout());
     skylanders::RegisterPortalOverlay(drawer);
+    rex::ui::RegisterBind("bind_upscaled_textures", "F1", "Switch between the game's and the upscaled textures", [] {
+      const bool on = rex::cvar::GetFlagByName("native_renderer_upscaled") == "true";
+      rex::cvar::SetFlagByName("native_renderer_upscaled", on ? "false" : "true");
+    });
   }
 
   void OnConfigurePaths(rex::PathConfig& paths) override {

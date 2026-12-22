@@ -16,7 +16,7 @@ Updated at the end of every session. Only record what a build actually did.
 | Portal | ✅ emulated portal: Scarlet Ninjini placed at the prompt, her portal sequence, then play |
 | Portal menu | ✅ opens by itself at "Please put a Skylander", closes when a figure is on; the portal check opens on "too many Skylanders"; nothing in the pause menu. Every Skylander, sidekick and magic item shows the game's collection portrait, the element filters the game's symbols; magic items have the game's names; the details view shows each Skylander's upgrades as the game's upgrade screen does (names, descriptions, prices, pictures) |
 | Languages | English, German, French, Spanish (Spain and Latin America), Italian: menus and subtitles checked; German, Italian and Spain's Spanish through a region hook |
-| Frame rate | 30 FPS by default as on the console; `frame_rate_limit` (F4 > Bildrate) gives 60.0 and 143.9 FPS on the title screen, 96-97 FPS in the first level with 144 (scale 2); walking speed and the intro's pace unchanged |
+| Frame rate | 120 FPS limit by default (2026-12-22), before that 60 and 30; `frame_rate_limit` (F4 > Bildrate) gives 60.0 and 143.9 FPS on the title screen, 96-97 FPS in the first level with 144 (scale 2); walking speed and the intro's pace unchanged |
 | Audio | works; the game mixes real 5.1: voices on the center, bass effects on the LFE, the rear channels in use (measured 2026-10-20 with a temporary per-channel peak log of the guest's 6-channel render frames). With Windows' output device set to 5.1 the SDK passes the six channels through, otherwise it folds them to stereo |
 
 ## 2026-12-22: native renderer, first pictures
@@ -111,6 +111,12 @@ Updated at the end of every session. Only record what a build actually did.
   ms in the last two reports.
 - `just build-release` expects Visual Studio 2022; this PC has version 18, so the builds were made
   from its x64 environment with LLVM first on PATH.
+- **Runs 169 to 172 (exit 0, no GPU hang): 147 to 161 pictures a second at native 2560x1440 in Level_213**, standing and
+  walking, on an RX 9070 XT; 53 to 60 before. Slowest pictures about 10 ms, single ones 22 ms. The game's clock ran at speed
+  1.000 throughout (76 to 239 frames a second). The limit is 120 unless the settings file has another; the menu goes to 240.
+  Only this level was measured.
+- **The picture stayed the same:** saved frames drawn with the code before and after differ by more than 25 of 255 in 0 to 163
+  of 3.7 million pixels, at the edges of shadows; the old code differs from itself by 40 from one frame to the next.
 
 ## 2026-10-20: session log
 

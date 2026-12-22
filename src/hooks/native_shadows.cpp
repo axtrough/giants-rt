@@ -223,6 +223,7 @@ NativeShadows::ComPtr<ID3D12Resource> NativeShadows::Create(UINT64 size, D3D12_H
 
 bool NativeShadows::Fit(Buffer& buffer, UINT64 size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state) {
   if (size <= buffer.size) return true;
+  if (buffer.resource) retired_[turn_].push_back(std::move(buffer.resource));
   buffer = {};
   size = (size * 3 / 2 + 65535) & ~UINT64(65535);
   buffer.resource = Create(size, heap, state,
@@ -234,7 +235,14 @@ bool NativeShadows::Fit(Buffer& buffer, UINT64 size, D3D12_HEAP_TYPE heap, D3D12
   return true;
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS NativeShadows::Put(Buffer& buffer, const void* data, size_t bytes) {
+void NativeShadows::Retire(Mesh& mesh) {
+  Return(mesh);
+  retired_[turn_].push_back(std::move(mesh.data));
+  retired_[turn_].push_back(std::move(mesh.structure));
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS NativeShadows::Put(Buffer (&buffers)[2], const void* data, size_t bytes) {
+  Buffer& buffer = buffers[turn_];
   if (!Fit(buffer, std::max<UINT64>(bytes, 256), D3D12_HEAP_TYPE_UPLOAD)) return 0;
   if (bytes) std::memcpy(buffer.mapped, data, bytes);
   return buffer.resource->GetGPUVirtualAddress();
@@ -251,8 +259,6 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
   CHECK(device->QueryInterface(IID_PPV_ARGS(&device_)));
   heap_ = heap;
   first_slot_ = first_slot;
-  width_ = width;
-  height_ = height;
 
   D3D12_DESCRIPTOR_RANGE ranges[3] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4096, 0, 1},
                                       {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kPictures, 0, 2},
@@ -276,17 +282,26 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
                                     IID_PPV_ARGS(&root_signature_)));
   D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {};
   pipeline.pRootSignature = root_signature_.Get();
-  pipeline.CS = {kNativeLightShader, sizeof(kNativeLightShader)};
-  CHECK(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipeline_)));
+  for (const D3D12_SHADER_BYTECODE& shader : kNativeLightShaders) {
+    pipeline.CS = shader;
+    CHECK(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipelines_[&shader - kNativeLightShaders])));
+  }
 
   triangles_ = Create(kTriangleBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
   if (!triangles_) return false;
   unused_[0] = kTriangleBytes;
+  return Resize(depth, width, height);
+}
 
+bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
+  width_ = width;
+  height_ = height;
+  last_traced_ = 0;  // nothing to remember
+  ID3D12Device* const device = device_.Get();
   const SIZE_T step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   auto slot = [&](UINT index) {
-    D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
-    handle.ptr += (first_slot + index) * step;
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = heap_->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += (first_slot_ + index) * step;
     return handle;
   };
   D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
@@ -347,10 +362,12 @@ void NativeShadows::Return(const Mesh& mesh) {
 
 void NativeShadows::Begin() {
   ++frame_;
+  turn_ ^= 1;
+  retired_[turn_].clear();
   // Level meshes stay, see AddUnseen.
   std::erase_if(meshes_, [&](const auto& entry) {
     const bool old = !entry.second->level && entry.second->last_frame + 60 < frame_;
-    if (old) Return(*entry.second);
+    if (old) Retire(*entry.second);
     return old;
   });
   instances_.clear();
@@ -374,6 +391,12 @@ void NativeShadows::AddLamp(const std::array<float, 4>& ball, const float glow[3
 }
 
 void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask) {
+  AddInstance(mesh.structure.Get(), view_from_model, mask);
+  AddCaster(mesh, view_from_model);
+}
+
+// Its casters are the next ones to be added.
+void NativeShadows::AddInstance(ID3D12Resource* structure, const float view_from_model[16], UINT mask) {
   D3D12_RAYTRACING_INSTANCE_DESC instance = {};
   for (int row = 0; row < 3; ++row) {  // the game multiplies row vectors, Direct3D columns
     for (int column = 0; column < 4; ++column) {
@@ -381,6 +404,12 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
     }
   }
   instance.InstanceID = UINT(casters_.size());
+  instance.InstanceMask = mask;
+  instance.AccelerationStructure = structure->GetGPUVirtualAddress();
+  instances_.push_back(instance);
+}
+
+void NativeShadows::AddCaster(const Mesh& mesh, const float view_from_model[16]) {
   casters_.push_back({mesh.triangles, mesh.look.slot, mesh.look.sampler, mesh.look.cut});
   std::copy_n(mesh.look.glow, 3, casters_.back().glow);
   casters_.back().glow_slot = mesh.look.glow_slot;
@@ -399,9 +428,57 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
     const float glow[3] = {mesh.look.glow[0] * share, mesh.look.glow[1] * share, mesh.look.glow[2] * share};
     AddLamp(ball, glow);
   }
-  instance.InstanceMask = mask;
-  instance.AccelerationStructure = mesh.structure->GetGPUVirtualAddress();
-  instances_.push_back(instance);
+}
+
+void NativeShadows::Split() {
+  for (uint64_t key : merged_.keys) {
+    if (const auto it = meshes_.find(key); it != meshes_.end()) it->second->merged = false;
+  }
+  if (merged_.structure) retired_[turn_].push_back(std::move(merged_.structure));
+  merged_ = {};
+}
+
+void NativeShadows::AddLevel(const float view_from_world[16]) {
+  constexpr uint64_t kQuiet = 60;  // frames without a new one
+  size_t loose = 0;
+  for (const auto& [key, mesh] : meshes_) {
+    if (!mesh->level) continue;
+    if (mesh->last_frame == frame_ && mesh->level_frame != frame_) {  // it moves now
+      mesh->level = false;
+      if (mesh->merged) Split();
+      continue;
+    }
+    unseen_ += mesh->last_frame != frame_;
+    loose += !mesh->merged && mesh->built;
+  }
+  if (loose && last_new_ + kQuiet < frame_) {
+    Split();
+    for (const auto& [key, mesh] : meshes_) {
+      if (!mesh->level || !mesh->built) continue;
+      mesh->merged = true;
+      merged_.keys.push_back(key);
+      merged_.geometry.push_back(mesh->geometry);
+    }
+    const auto inputs = Inputs(merged_.geometry.data(), merged_.geometry.size(),
+                               D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info;
+    device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    merged_.scratch_size = info.ScratchDataSizeInBytes;
+    merged_.structure = Create(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+                               D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    if (!merged_.structure) Split();
+    last_new_ = frame_;
+    REXLOG_INFO("NativeShadows: {} level meshes in one structure of {} KB", merged_.keys.size(),
+                info.ResultDataMaxSizeInBytes >> 10);
+  }
+  if (merged_.structure) {
+    AddInstance(merged_.structure.Get(), view_from_world, kLevelMask);
+    for (uint64_t key : merged_.keys) AddCaster(*meshes_.at(key), view_from_world);
+  }
+  for (const auto& [key, mesh] : meshes_) {
+    if (mesh->level && !mesh->merged) AddInstance(*mesh, view_from_world, kLevelMask);
+  }
 }
 
 void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_model[16], bool level,
@@ -463,13 +540,15 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
     mesh->content = content;
   }
   if (!mesh->structure) return;
-  if (level && mesh->last_frame == frame_ && mesh->level) return;  // drawn in several passes
+  if (level && mesh->level_frame == frame_) return;  // drawn in several passes
+  if (level) mesh->level_frame = frame_;
+  if (level && !mesh->level) last_new_ = frame_;
   mesh->look = look;
   mesh->last_frame = frame_;
   mesh->level |= level;
   ++(level ? level_drawn_ : moving_);
-  AddInstance(*mesh, view_from_model, level ? kLevelMask : kMovingMask);
-  if (!level) {
+  if (!level) {  // the others: AddLevel
+    AddInstance(*mesh, view_from_model, kMovingMask);
     placed_.push_back({key, {}});
     std::memcpy(placed_.back().second.data(), view_from_model, 64);
   }
@@ -642,16 +721,13 @@ void NativeShadows::AddUnseen(const float view_from_world[16], const float world
            Content(memory + mesh.address, mesh.bytes) != mesh.content;
   };
   std::erase_if(meshes_, [&](const auto& entry) {
-    const Mesh& mesh = *entry.second;
+    Mesh& mesh = *entry.second;
     const bool left = mesh.level && mesh.last_frame != frame_ && gone(mesh);
-    if (left) Return(mesh);
+    if (left && mesh.merged) Split();
+    if (left) Retire(mesh);
     return left;
   });
-  for (const auto& [key, mesh] : meshes_) {
-    if (!mesh->level || mesh->last_frame == frame_) continue;
-    ++unseen_;
-    AddInstance(*mesh, view_from_world, kLevelMask);
-  }
+  AddLevel(view_from_world);
 
   // The game draws a barrel beside the picture in some frames and not in others: without this its long
   // shadow blinks.
@@ -735,6 +811,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   for (const auto& [key, mesh] : meshes_) {
     if (!mesh->built && mesh->structure) scratch += (mesh->scratch_size + 255) & ~UINT64(255);
   }
+  if (merged_.structure && !merged_.built) scratch += (merged_.scratch_size + 255) & ~UINT64(255);
 
   // All skinned meshes in one structure, new each frame.
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS skinned = {};
@@ -805,6 +882,11 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
           mesh->structure->GetGPUVirtualAddress(), scratch_at);
     mesh->built = true;
   }
+  if (merged_.structure && !merged_.built) {
+    Build(list, Inputs(merged_.geometry.data(), merged_.geometry.size(), D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
+          merged_.structure->GetGPUVirtualAddress(), scratch_at);
+    merged_.built = true;
+  }
   if (skinned.NumDescs) {
     Build(list, skinned, skinned_structure_.resource->GetGPUVirtualAddress(), scratch_at);
   }
@@ -814,6 +896,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   Build(list, scene, scene_.resource->GetGPUVirtualAddress(), scratch_at);
   written();
 
+  stamp("rays: scene");
   // The view space of the frame before, from this one's.
   const bool fresh = last_traced_ + 1 != frame_;
   last_traced_ = frame_;
@@ -825,6 +908,9 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     UINT size[2], number, fresh, depth_slot, normals_slot, sky_slot, first_slot;
     float lamps[kMostLamps][4], brightness[kMostLamps][4];
     UINT lamp_count;
+    float jitter[2];
+    UINT unused_too;
+    float old_jitter[2], end[2];
   } constants = {{}, {}, {projection[0], projection[5]}, {projection[10], projection[14]},
                  {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius,
                  {light.sun[0], light.sun[1], light.sun[2]}, !sprite_geometry_.empty(),
@@ -845,6 +931,9 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   std::memcpy(constants.world_from_view, world_from_view, 64);
   std::memcpy(constants.old_from_view, Product(world_from_view, old_view_from_world_).data(), 64);
   std::memcpy(old_view_from_world_, view_from_world, 64);
+  std::copy_n(light.jitter, 2, constants.jitter);
+  std::copy_n(old_jitter_, 2, constants.old_jitter);
+  std::copy_n(light.jitter, 2, old_jitter_);
   const D3D12_GPU_VIRTUAL_ADDRESS frame = Put(constant_buffer_, &constants, sizeof(constants));
   if (!frame) return;
   auto slot = [&](UINT index) {
@@ -857,13 +946,12 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     states_[picture] = state;
   };
   list->SetComputeRootSignature(root_signature_.Get());
-  list->SetPipelineState(pipeline_.Get());
   list->SetComputeRootConstantBufferView(0, frame);
   const bool any = !skinned_geometry_.empty();
   for (const auto& [parameter, address] : std::initializer_list<std::pair<UINT, D3D12_GPU_VIRTUAL_ADDRESS>>{
            {2, scene_.resource->GetGPUVirtualAddress()}, {3, casters}, {4, triangles_->GetGPUVirtualAddress()},
            {5, skinned_triangles}, {6, any ? skinned_vertices_.resource->GetGPUVirtualAddress() : casters},
-           {7, any ? skinned_index_buffer_.resource->GetGPUVirtualAddress() : casters}}) {
+           {7, any ? skinned_index_buffer_[turn_].resource->GetGPUVirtualAddress() : casters}}) {
     list->SetComputeRootShaderResourceView(parameter, address);
   }
   list->SetComputeRootDescriptorTable(8, slot(0));
@@ -878,9 +966,14 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     const bool one = step.mode == 6, lamps = step.mode == 8, air = step.mode == 9 || step.mode == 10;
     for (UINT picture : reads) turn(picture, kRead);
     for (UINT picture : writes) turn(picture, kWrite);
+    list->SetPipelineState(pipelines_[step.mode].Get());
     list->SetComputeRoot32BitConstants(1, 5, &step, 0);
-    list->Dispatch(one ? 1 : lamps ? kMostLamps / 8 : air ? 64 : step.mode == 11 ? (width_ + 15) / 16 : (width_ + 7) / 8,
+    list->Dispatch(one ? 1 : lamps ? kMostLamps : air ? 64 : step.mode == 11 ? (width_ + 15) / 16 : (width_ + 7) / 8,
                    one || lamps ? 1 : air ? 36 * 4 / 8 : step.mode == 11 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
+    static constexpr const char* kNames[] = {"rays: sun", "rays: check", "rays: smooth sun", "rays: remember", "rays: smooth",
+                                             "rays: distances", "rays: sky", "rays: mirrors", "rays: lamps", "rays: air",
+                                             "rays: keep air", "rays: light", "rays: sun's edges"};
+    stamp(kNames[step.mode]);
   };
   if (check) {
     run({1}, {}, {kSun});
@@ -890,8 +983,9 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     // kSun, kLight and kOldDistance are the last frame's until they are written.
     run({9}, {kSkyAverage, kLamps, kAir, kSun, kLight, kOldDistance}, {kNewAir});
     run({10}, {kNewAir}, {kAir});
-    run({0}, {}, {kSunRaw});
     run({11}, {}, {kRaw});
+    run({0}, {}, {kSun});
+    run({12}, {kSun}, {kSunRaw});
     run({2}, {kSunRaw}, {kSun});
     run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
     UINT from = now, to = kLight;

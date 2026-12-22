@@ -300,3 +300,34 @@ applies with type 1.
 - Shaders are compiled on all cores at once and kept in `native_shaders` (`native_renderer_shaders`),
   named by a hash of their source. A cold first frame offline takes 1.6 s instead of 9.1 s, 0.6 s with
   the shaders on disk.
+
+## What makes it fast
+
+Measured with `tools/frame_replay` on saved frames (GPU time stamps per part, logged every 5 s as "ms of a picture on average")
+and in the game. From 17 to 18 ms of GPU time at 2560x1440 to about 6:
+
+- **The card must never run dry.** The CPU puts a frame together while the GPU draws the one before, and hands it over before
+  that one is done. ExecuteCommandLists takes about 2 ms; when it only came after the last frame, the card was idle that long
+  and halved its clock (3050 to 1500 MHz), which made every part 1.6 times slower: 80 pictures a second instead of 150.
+  What the CPU writes exists twice (`turn_`); the queue waits on its own fence, so that nothing only the GPU uses has to.
+- **The level in one ray tracing structure** (`merged_` in native_shadows): its hundreds of meshes overlap, and a ray had to look
+  into each. Built once no new mesh has come for 60 frames. Halves the time of the rays.
+- **One shader for each step of the light** (`build_native_light.py`): one with all of them took the registers of the largest.
+- **The second sun ray only at the edges of shadows**, where neighbours see different things.
+- **No guards on multiplications** in the translated shaders: the translator bounds what divisions, roots, logarithms and
+  powers give, and the constants are cleaned, so zero times anything is zero by itself.
+- **Depth first**, then normals and colours only for what is seen. **Bloom swaps pictures** instead of copying them.
+  **Parallax** takes no steps finer than half a pixel.
+- The game waits until the renderer has taken its last frame (`FrameCapture::EndFrame`): each one is shown, evenly spaced.
+
+## Texture packs
+
+`texture_packs/upscaled/` beside the program holds the textures four times as large in each direction, `textures/<name>.dds`
+for the game and `pictures/` to look at. `native_renderer_upscaled` (F1, or the F4 menu) switches between them and the game's
+own while it runs. The name is a hash of 64 samples of 16 bytes of the texture (`Content()` in native_renderer.cpp, the same in
+`tools/material_maps/extract.cpp`). `tools/texture_pack` makes the pack from a copy of the game.
+
+## FSR
+
+`native_renderer_fsr`: 0 off (the default), 1 smooths the edges at the full size, 2 to 4 draw fewer pixels. It needs AMD's
+`amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` beside the program. **Not seen working yet.**

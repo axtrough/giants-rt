@@ -24,9 +24,9 @@ using namespace giants;
 static uint64_t Key(const uint8_t* data, size_t size) {
   uint64_t hash = 14695981039346656037ull;
   for (size_t i = 0; i < 64; ++i) {
-    uint64_t word;
-    std::memcpy(&word, data + (size / 64 * i & ~size_t(7)), 8);
-    hash = (hash ^ word) * 1099511628211ull;
+    uint64_t words[2];
+    std::memcpy(words, data + (size / 64 * i & ~size_t(15)), 16);
+    for (const uint64_t word : words) hash = (hash ^ word) * 1099511628211ull;
   }
   return hash;
 }

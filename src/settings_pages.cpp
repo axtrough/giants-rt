@@ -256,6 +256,16 @@ SettingsPage GraphicsPage() {
        "An: HUD und Men\xC3\xBCs in ihren eigenen Proportionen an den Fensterr\xC3\xA4ndern statt "
        "gestreckt.\n"
        "Aus: auf die Fensterbreite gestreckt."});
+  page.settings.push_back(
+      {"native_renderer_upscaled", "Upscaled textures", "Hochskalierte Texturen",
+       "For the new renderer (native_renderer), once the pack in texture_packs/upscaled is made.\n"
+       "On: textures four times as wide and high.\n"
+       "Off: the game's own.\n"
+       "F1 switches too.",
+       "F\xC3\xBCr den neuen Renderer (native_renderer), sobald das Paket in texture_packs/upscaled erstellt ist.\n"
+       "An: Texturen in vierfacher Breite und H\xC3\xB6he.\n"
+       "Aus: die des Spiels.\n"
+       "F1 schaltet auch um."});
   // For the few who need them: how the game is drawn, and on what.
   page.settings.push_back(
       {"render_target_path_d3d12", "Render path", "Renderpfad",
@@ -412,8 +422,8 @@ SettingsPage FrameRatePage() {
   // and 143.9 FPS on the title screen with 60 and 144). Walking speed and the intro's pace stay
   // the same at 144 FPS; only loading screens finish sooner. docs/STATUS.md, 2026-10-20. Above 120
   // the physics ran faster until PhysicsStepMinimumHook (Core of Light #226, 2026-12-14; the list
-  // stopped at 144 from 2026-12-11). It now ends at 165, the most this PC reaches in the hub (walks
-  // measured there); 200 and 240 wait for a player's test on a faster PC.
+  // stopped at 144 from 2026-12-11). It ended at 165, the most this PC reaches in the hub (walks
+  // measured there); 240 since the native renderer (2026-12-22: the clock at speed 1.000 with 155 frames a second).
   page.settings.push_back(
       {"frame_rate_limit", "Frame rate limit", "Bildraten-Limit",
        "The game was made for 30 FPS and keeps its normal speed at higher rates too.\n"
@@ -426,7 +436,8 @@ SettingsPage FrameRatePage() {
         {"60", "60", "60"},
         {"120", "120", "120"},
         {"144", "144", "144"},
-        {"165", "165", "165"}}});
+        {"165", "165", "165"},
+        {"240", "240", "240"}}});
   page.settings.push_back({"vsync", "VSync", "VSync",
                            "Waits for the screen before showing a frame.\n"
                            "On: the picture never tears in two when the camera moves.\n"

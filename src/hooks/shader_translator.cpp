@@ -313,20 +313,21 @@ std::string Translator::ScalarOperation(uint32_t opcode) {
       // The powers of highlights: for each texture layer three, one per light.
       const uint32_t swizzle = Bits(alu_[1], 0, 8), index = Bits(alu_[2], 0, 6);
       const auto from = logarithm_of_.find(index * 4 + (((swizzle >> 6) + 3) & 3));
-      if (from == logarithm_of_.end() || logarithms_ % 3) return "exp2(" + a + ")";
+      if (from == logarithm_of_.end() || logarithms_ % 3) return "min(exp2(" + a + "), 1e12)";
       return Format("Highlight(%d, %s, cosine[%d])", from->second / 3, a.c_str(), from->second);
     }
     case 15:
     case 16: {
       if (logarithm_ < 16) Line(Format("cosine[%d] = %s;", logarithm_, a.c_str()));
-      return "max(log2(" + a + "), -3.4e38)";
+      return "max(log2(" + a + "), -1e12)";
     }
-    case 17: return "clamp(1 / " + a + ", -3.4e38, 3.4e38)";
-    case 18: return a + " == 0 ? 0 : 1 / " + a;
-    case 19: return "1 / " + a;
-    case 20: return "min(rsqrt(" + a + "), 3.4e38)";
-    case 21: return a + " == 0 ? 0 : rsqrt(" + a + ")";
-    case 22: return "rsqrt(" + a + ")";
+    // Bounded, so that some of them multiplied with each other still have an end: Mul() relies on it.
+    case 17:
+    case 19: return "clamp(1 / " + a + ", -1e12, 1e12)";
+    case 18: return a + " == 0 ? 0 : clamp(1 / " + a + ", -1e12, 1e12)";
+    case 20:
+    case 22: return "min(rsqrt(" + a + "), 1e12)";
+    case 21: return a + " == 0 ? 0 : min(rsqrt(" + a + "), 1e12)";
     case 23:
     case 24:
       Line("a0 = int(clamp(floor(" + a + (opcode == 23 ? " + 0.5" : "") + "), -256, 255));");
@@ -350,7 +351,7 @@ std::string Translator::ScalarOperation(uint32_t opcode) {
     case 37: return kill(">= 0");
     case 38: return kill("!= 0");
     case 39: return kill("== 1");
-    case 40: return "sqrt(" + a + ")";
+    case 40: return "sqrt(max(" + a + ", 0))";
     case 48: return "sin(" + a + ")";
     case 49: return "cos(" + a + ")";
     default: Fail(Format("scalar operation %u", opcode)); return "0";
