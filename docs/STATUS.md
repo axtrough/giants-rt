@@ -1134,3 +1134,14 @@ above and docs/roadmap.md.
   torn ring under the green rock sits on the ground. One ray a pixel is the default now: 2.5 ms of light in place of 6.3.
 - **Built, not run in the game yet:** all of the above together, and "Calibrate HDR". A real HDR screen has not been seen.
 - `setup.bat` and `play.bat`, a new README; the one from tsapZ's GiantsRecomp is docs/GiantsRecomp.md.
+
+## 2026-12-22: black rooms, calmer light, the title screen
+
+- **Seen live (log 187), the fault:** rooms turned black depending on the camera, with "0 level meshes" in the log. The sky's
+  pieces outnumbered the level's when the camera matrix was picked.
+- **Seen only in replays of saved scenes:** with 10 level pieces left the old code finds 0 of them, the new one all 10. The light
+  in the cave is nearer to the reference in both modes (numbers in native-renderer.md). The title screen's haze is yellow like
+  the game's again, no longer green.
+- **Built, not run in the game yet:** all of the above; F7 saves the scene, with a row on the Controls page; achievements are on
+  F11, whose old key F7 took the press.
+- The saved scenes and replay builds these numbers come from were in a temporary folder and are gone; new ones need F7.

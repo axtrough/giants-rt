@@ -27,6 +27,7 @@ using native_capture::CapturedDraw;
 
 constexpr UINT kMostLamps = 16, kMostLessons = 8192;  // as in the shader
 // Of the box around the camera the cache knows, in the game's units, and how many frames it learns before it is asked.
+constexpr UINT kCells = 1 << 18;  // as in shaders/native_light.hlsl, 64 bytes each
 constexpr float kCacheSize = 400;
 constexpr uint32_t kCacheYouth = 90;
 constexpr UINT kLevelMask = 1, kMovingMask = 2, kSpriteMask = 4;
@@ -274,8 +275,8 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
   D3D12_DESCRIPTOR_RANGE ranges[3] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4096, 0, 1},
                                       {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kPictures, 0, 2},
                                       {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 9, 0, 0}};
-  D3D12_ROOT_PARAMETER parameters[11 + kCacheBuffers] = {};
-  for (UINT i = 0; i < kCacheBuffers; ++i) {
+  D3D12_ROOT_PARAMETER parameters[12 + kCacheBuffers] = {};
+  for (UINT i = 0; i < 1 + kCacheBuffers; ++i) {
     parameters[11 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     parameters[11 + i].Descriptor = {i, 3};
   }
@@ -290,7 +291,7 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
     parameters[8 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[8 + i].DescriptorTable = {1, &ranges[i]};
   }
-  const D3D12_ROOT_SIGNATURE_DESC root_desc = {11 + kCacheBuffers, parameters};
+  const D3D12_ROOT_SIGNATURE_DESC root_desc = {12 + kCacheBuffers, parameters};
   ComPtr<ID3DBlob> blob, errors;
   CHECK(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors));
   CHECK(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
@@ -303,7 +304,8 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
   }
 
   triangles_ = Create(kTriangleBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
-  if (!triangles_) return false;
+  cells_ = Create(UINT64(kCells) * 64, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  if (!triangles_ || !cells_) return false;
   unused_[0] = kTriangleBytes;
   return Resize(depth, width, height);
 }
@@ -1016,6 +1018,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     for (UINT i = 0; cache_ && i < kCacheBuffers; ++i) {
       list->SetComputeRootUnorderedAccessView(11 + i, cache_buffers_[i]->GetGPUVirtualAddress());
     }
+    list->SetComputeRootUnorderedAccessView(11 + kCacheBuffers, cells_->GetGPUVirtualAddress());
   };
   bind();
   // As in the shader.
@@ -1029,12 +1032,12 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     for (UINT picture : writes) turn(picture, kWrite);
     list->SetPipelineState(pipelines_[step.mode].Get());
     list->SetComputeRoot32BitConstants(1, 5, &step, 0);
-    list->Dispatch(one ? 1 : lamps ? kMostLamps : air ? 64 : step.mode == 11 || step.mode == 13 || step.mode == 15 ? (width_ + 15) / 16 : (width_ + 7) / 8,
-                   one || lamps ? 1 : air ? 36 * 4 / 8 : step.mode == 11 || step.mode == 13 || step.mode == 15 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
+    list->Dispatch(step.mode == 16 ? 512 : one ? 1 : lamps ? kMostLamps : air ? 64 : step.mode == 11 || step.mode == 13 || step.mode == 15 ? (width_ + 15) / 16 : (width_ + 7) / 8,
+                   step.mode == 16 ? kCells / 64 / 512 : one || lamps ? 1 : air ? 36 * 4 / 8 : step.mode == 11 || step.mode == 13 || step.mode == 15 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
     static constexpr const char* kNames[] = {"rays: sun", "rays: check", "rays: smooth sun", "rays: remember", "rays: smooth",
                                              "rays: distances", "rays: sky", "rays: mirrors", "rays: lamps", "rays: air",
                                              "rays: keep air", "rays: light", "rays: sun's edges",
-                                             "rays: halve", "rays: enlarge", "rays: answers"};
+                                             "rays: halve", "rays: enlarge", "rays: answers", "rays: cells"};
     stamp(kNames[step.mode]);
   };
   if (check) {
@@ -1046,6 +1049,9 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     run({9}, {kSkyAverage, kLamps, kAir, kSun, kLight, kOldDistance}, {kNewAir});
     run({10}, {kNewAir}, {kAir});
     run({11}, {}, {kRaw});
+    written();
+    run({16}, {}, {});
+    written();
     if (cache_) {
       NativeCache::Frame what = {cache_buffers_[kQuestions].Get(), cache_buffers_[kAnswers].Get(), cache_buffers_[kLessons].Get(),
                                  cache_buffers_[kTargets].Get(), cache_buffers_[kCounts].Get(), false, forget};

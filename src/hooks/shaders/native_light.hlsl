@@ -70,6 +70,7 @@ RWStructuredBuffer<CacheInput> questions : register(u0, space3), lessons : regis
 RWStructuredBuffer<float3> answers : register(u1, space3), targets : register(u3, space3);
 RWStructuredBuffer<uint> counts : register(u4, space3);  // of the questions, of the lessons
 RWStructuredBuffer<Waiting> waiting : register(u5, space3);
+RWByteAddressBuffer cells : register(u6, space3);  // see CellOf
 
 static const uint mode = MODE;  // see main
 static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12, kHalfDepth = 13, kHalfMotion = 14,
@@ -180,6 +181,7 @@ bool Shaded(float3 origin, float3 direction, float3 normal) {
 struct Surface {
   float along;  // the ray; 0: nothing
   float3 normal, albedo, glow;
+  bool moves;  // deformed, as figures are
 };
 // level: of its texture, for how coarse a look at it will do.
 Surface Nearest(float3 origin, float3 direction, float level) {
@@ -202,6 +204,7 @@ Surface Nearest(float3 origin, float3 direction, float level) {
   const float3 color = pow(max(seen, 0), 2.2);
   found.albedo = min(color, 0.9);
   found.glow = color * caster.glow;
+  found.moves = caster.indices != ~0u;
   if (caster.glow_slot) {
     const float much = 1 - TexelOf(caster.glow_slot, caster, corners, query.CommittedTriangleBarycentrics(), 0).a;
     found.glow *= max(much * much, caster.least_glow);
@@ -281,7 +284,12 @@ float LampWeight(uint index, float3 origin, float3 normal, bool air, out float4 
 // How many of the rays go to lamps with that weight. Their textures are about a quarter as bright as white. Not more
 // than half, or there is too little left for the rest.
 float Aimed(float sum) { return sum > 0 ? min(0.5, sum / (sum + 4 * Luminance(sky_light))) : 0; }
-float3 Toward(float3 origin, float3 normal, float3 random, out float share) {
+// Around the way most light comes from, guide as Guide() says; what would go into the surface is mirrored on it. Times pi.
+float Lobe(float along, float narrow) { return narrow / (2 * (1 - exp(-2 * narrow))) * exp(narrow * (along - 1)); }
+float LobeChance(float3 direction, float3 normal, float4 guide) {
+  return Lobe(dot(direction, guide.xyz), guide.w) + Lobe(dot(reflect(direction, normal), guide.xyz), guide.w);
+}
+float3 Toward(float3 origin, float3 normal, float3 random, float4 guide, out float share) {
   const bool air = !any(normal != 0);
   // No arrays of the lamps: with those the GPU works on far fewer pixels at a time.
   float4 lamp, chosen = 0;
@@ -299,13 +307,18 @@ float3 Toward(float3 origin, float3 normal, float3 random, out float share) {
       left = (left - weight) / (sum - weight);
     }
   }
-  const float aimed = Aimed(sum);
+  const float aimed = Aimed(sum), guided = guide.w > 0 && !air ? 0.6 * (1 - aimed) : 0;
   float3 direction;
   if (random.z < aimed) {
     const float3 axis = chosen.xyz, side = normalize(cross(axis, abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
     const float down = random.x * chosen.w / (1 + sqrt(1 - chosen.w));  // 1 - the cosine, evenly
     const float angle = random.y * 6.2831853;
     direction = axis * (1 - down) + (side * cos(angle) + cross(axis, side) * sin(angle)) * sqrt(down * (2 - down));
+  } else if (random.z < aimed + guided) {
+    const float along = 1 + log(max(random.x + (1 - random.x) * exp(-2 * guide.w), 1e-30)) / guide.w, angle = random.y * 6.2831853;
+    const float3 axis = guide.xyz, side = normalize(cross(axis, abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
+    direction = axis * along + (side * cos(angle) + cross(axis, side) * sin(angle)) * sqrt(max(1 - along * along, 0));
+    if (dot(direction, normal) < 0) direction = reflect(direction, normal);
   } else if (air) {
     const float z = random.x * 2 - 1, angle = random.y * 6.2831853;
     direction = float3(sqrt(max(1 - z * z, 0)) * float2(cos(angle), sin(angle)), z);
@@ -313,7 +326,8 @@ float3 Toward(float3 origin, float3 normal, float3 random, out float share) {
     direction = Around(normal, random.xy, 1);
   }
   const float counts = air ? 0.25 : saturate(dot(direction, normal));  // both times pi
-  float chance = (1 - aimed) * counts;
+  float chance = (1 - aimed - guided) * counts;
+  if (guided > 0) chance += guided * LobeChance(direction, normal, guide);
   if (aimed > 0) {
     for (i = 0; i < glowing_count; ++i) {
       const float weight = LampWeight(i, origin, normal, air, lamp);
@@ -367,10 +381,97 @@ static bool lesson = false;  // the path goes on to teach what comes to lesson_a
 static CacheInput lesson_at;
 static float3 lesson_sum, lesson_through;
 
+// What light comes to the surfaces of the level, in the picture or not, kept in cells of the world: about 25 pixels
+// wide, larger with the distance, one for each side a surface can face. All paths that start in one or pass it add to
+// it, so that it knows after some frames what a pixel would take minutes to find; where most light comes from too, for
+// Toward(). A table by hash, 64 bytes each:
+//   0: its key, 0: free. 4: samples in this frame, 8: their light, 20: their directions by luminance, in whole numbers
+//   32: the light, 44: samples in all, 48: the directions by luminance, 60: frames without a sample
+static const uint kCells = 1 << 18, kNoCell = ~0u;  // as in NativeShadows
+static const float kCellMemory = 1.0 / 12, kCellScale = 1024;  // of a frame's samples
+uint CellOf(float3 at, float3 normal, float3 random) {
+  const float size_of = exp2(floor(log2(max(length(at), 2) * 0.02)));
+  const float3 n = normalize(mul(normal, (float3x3)world_from_view)), across = abs(n);
+  // A random place nearby, on the same surface: or the cells would show.
+  float3 off = random - 0.5;
+  off -= n * dot(off, n);
+  const int3 place = int3(floor(mul(float4(at, 1), world_from_view).xyz / size_of + off + n * 0.37));
+  const uint axis = across.x > max(across.y, across.z) ? 0 : across.y > across.z ? 1 : 2;
+  uint3 v = uint3(place) * uint3(73856093u, 19349663u, 83492791u) + uint3(axis * 2 + (n[axis] < 0), asuint(size_of) >> 23, 0);
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  const uint key = v.y | 1, first = v.x % (kCells / 8) * 512;
+  uint i;
+  for (i = 0; i < 8; ++i) {
+    if (cells.Load(first + i * 64) == key) return first + i * 64;
+  }
+  for (i = 0; i < 8; ++i) {
+    uint before;
+    cells.InterlockedCompareExchange(first + i * 64, 0, key, before);
+    if (before == 0 || before == key) return first + i * 64;
+  }
+  return kNoCell;
+}
+// The buffer has no bounds the GPU would keep to: a read at kNoCell, even one whose result is not used, takes it down.
+uint InTable(uint cell) { return cell & (kCells * 64 - 64); }
+float CellSamples(uint cell) { return cell == kNoCell ? 0 : asfloat(cells.Load(InTable(cell) + 44)); }
+float3 CellLight(uint cell) { return asfloat(cells.Load3(InTable(cell) + 32)); }
+// The way most light comes from, and how much of it from there; w 0: not known yet.
+float4 Guide(uint cell) {
+  if (CellSamples(cell) < 32) return 0;
+  const float3 way = mul((float3x3)world_from_view, asfloat(cells.Load3(InTable(cell) + 48)));
+  const float much = length(way), r = min(much / max(Luminance(CellLight(cell)), 1e-6), 0.98);
+  return much > 1e-6 && r > 0.1 ? float4(way / much, r * (3 - r * r) / (1 - r * r)) : 0;
+}
+void AddToCell(uint cell, float3 light, float3 way) {
+  if (cell == kNoCell || !all(light >= 0)) return;
+  cell = InTable(cell);
+  light *= min(1, 4 / max(Luminance(light), 1e-4));
+  const uint3 whole = uint3(light * kCellScale + 0.5);
+  const int3 ways = int3(round(mul(way, (float3x3)world_from_view) * Luminance(light) * kCellScale));
+  uint unused;
+  cells.InterlockedAdd(cell + 4, 1, unused);
+  for (uint i = 0; i < 3; ++i) {
+    if (whole[i]) cells.InterlockedAdd(cell + 8 + 4 * i, whole[i], unused);
+    if (ways[i]) cells.InterlockedAdd(cell + 20 + 4 * i, uint(ways[i]), unused);
+  }
+}
+void KeepCell(uint cell) {  // once a frame
+  if (!cells.Load(cell)) return;
+  const uint found = cells.Load(cell + 4);
+  if (!found) {
+    const uint age = cells.Load(cell + 60) + 1;
+    cells.Store(cell + 60, age);
+    if (age > 1200) {  // room for others
+      cells.Store4(cell + 32, 0);
+      cells.Store4(cell + 48, 0);
+      cells.Store(cell, 0);
+    }
+    return;
+  }
+  const float all_of = min(asfloat(cells.Load(cell + 44)) + found, 1e6), much = max(found / all_of, kCellMemory), each = 1 / (kCellScale * found);
+  const float3 light = lerp(asfloat(cells.Load3(cell + 32)), cells.Load3(cell + 8) * each, much);
+  const float3 way = lerp(asfloat(cells.Load3(cell + 48)), int3(cells.Load3(cell + 20)) * each, much);
+  cells.Store4(cell + 4, 0);
+  cells.Store3(cell + 20, 0);
+  cells.Store4(cell + 32, asuint(float4(light, all_of)));
+  cells.Store4(cell + 48, uint4(asuint(way), 0));
+}
+
 static uint path = number;  // for its random numbers
 static float first_along = 0;  // how far the first ray of Arriving() went
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
   float3 sum = 0, through = 1;
+  // Of the cells it starts in and first meets. What figures and sparks give is left out: they move on, cells remember.
+  float3 loose = 0, first_way = 0, next_sum = 0, next_through = 0, next_way = 0;
+  uint first = kNoCell, next = kNoCell;
+  float4 guide = 0;
+  if (!cached && any(normal != 0)) {
+    first = CellOf(origin, normal, Random(uint3(pixel, path * 32 + 27)));
+    guide = Guide(first);
+  }
   for (uint bounce = 0; bounce < 12; ++bounce) {
     const float3 random = Random(uint3(pixel, path * 32 + bounce * 2));
     if (bounce > 1) {  // on by chance, and brighter for it: the average is that of all bounces
@@ -384,22 +485,58 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     }
     // Toward the lamps too at each surface on the way: met by chance, those are what leaves specks in a cave.
     float share;
-    const float3 direction = Toward(origin, normal, random, share);
+    const float3 direction = Toward(origin, normal, random, guide, share);
+    if (bounce == 0) first_way = direction;
+    if (bounce == 1) next_way = direction;
     if (share <= 0) break;
     through *= share;
     const Surface hit = Nearest(origin, direction, 3);
     if (bounce == 0) first_along = hit.along > 0 ? hit.along : 60000;
-    sum += through * (Sprites(origin, direction, hit.along) + hit.glow);
-    if (hit.along <= 0) return sum + through * Sky(direction);
+    const float3 sparks = Sprites(origin, direction, hit.along);
+    sum += through * (sparks + hit.glow);
+    loose += through * (sparks + (hit.moves ? hit.glow : 0));
+    if (hit.along <= 0) {
+      sum += through * Sky(direction);
+      break;
+    }
     through *= hit.albedo;
     normal = hit.normal;
     origin += direction * hit.along;
     float4 known;
-    if (Known(origin, normal, known)) return sum + through * (known.rgb + sun_light * saturate(dot(normal, to_sun)) * known.a);
-    origin += (normal - direction) * (0.01 + 0.0005 * length(origin));
-    const float facing = dot(normal, to_sun);
-    if (facing > 0 && !Blocked(origin, Around(to_sun, Random(uint3(pixel, path * 32 + bounce * 2 + 1)).xy, sun_radius))) {
-      sum += through * sun_light * facing;
+    const bool pictured = Known(origin, normal, known);
+    const float facing = saturate(dot(normal, to_sun));
+    if (pictured) {
+      sum += through * sun_light * facing * known.a;
+    } else {
+      origin += (normal - direction) * (0.01 + 0.0005 * length(origin));
+      if (facing > 0 && !Blocked(origin, Around(to_sun, Random(uint3(pixel, path * 32 + bounce * 2 + 1)).xy, sun_radius))) {
+        sum += through * sun_light * facing;
+      }
+    }
+    if (cached && pictured) {
+      sum += through * known.rgb;
+      break;
+    }
+    if (!cached) {
+      const float3 chance = Random(uint3(pixel, path * 32 + 28 + min(bounce, 2)));
+      const uint cell = CellOf(origin, normal, chance);
+      const float samples = CellSamples(cell);
+      // Before the picture's own light, which still has some noise and would hand it round and round. Each eighth path
+      // goes on, for the cell to learn.
+      if (samples >= 32 && (pictured || bounce > 0 || frac(chance.x * 1024) >= 0.125)) {
+        sum += through * CellLight(cell);
+        break;
+      }
+      if (pictured) {
+        sum += through * known.rgb;
+        break;
+      }
+      if (bounce == 0) {
+        next = cell;
+        next_sum = sum - loose;
+        next_through = through;
+      }
+      guide = Guide(cell);
     }
     if (mode == 11 && cached && bounce == 0) {
       const CacheInput here = Asked(origin, normal);
@@ -419,6 +556,8 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
       }
     }
   }
+  AddToCell(first, sum - loose, first_way);
+  if (all(next_through > 0.01)) AddToCell(next, (sum - loose - next_sum) / next_through, next_way);
   return sum;
 }
 
@@ -716,6 +855,16 @@ void Remember(int2 pixel, float w) {
       weights += weight;
     }
   }
+  // New in the picture: what the level's cells know of the place. It counts as one sample only: cells lag behind a
+  // figure that walks away.
+  if (weights <= 0.01 && !cached && !moving) {
+    const uint cell = CellOf(Position(pixel, w), normalize(textures[normals_slot].Load(int3(pixel, 0)).xyz + float3(0, 0, 1e-6)),
+                             Random(uint3(pixel, number * 32 + 26)));
+    if (CellSamples(cell) >= 32) {
+      sum = float4(CellLight(cell), 1);
+      weights = 1;
+    }
+  }
   if (!traced) {
     if (weights > 0.01) {
       pictures[to][pixel] = sum / weights;
@@ -776,11 +925,16 @@ void Smooth(int2 pixel, float w) {
 
 // mode 0: trace the sun, 12: once more at the edges of shadows, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
 // 6: the average of the sky, 7: what mirrors show, 8: where what glows is, 9: the light in the air, 10: keeps it,
-// 11: trace the light but the sun's, for a quarter of the pixels, 13: for AMD's denoiser, 14: from it, and remember, 15: from AMD's cache
+// 11: trace the light but the sun's, for a quarter of the pixels, 13: for AMD's denoiser, 14: from it, and remember, 15: from AMD's cache,
+// 16: keeps what the cells of the world were told
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : SV_GroupIndex) {
   if (mode == 8) {
     FindLamp(group.x, part);
+    return;
+  }
+  if (mode == 16) {
+    KeepCell((group.y * 512 + group.x) * 64 * 64 + part * 64);
     return;
   }
   if (mode == 15) {

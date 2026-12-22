@@ -115,7 +115,7 @@ The game plays as it always did. On top of that:
 | Portal menu (put figures on) | Guide, or Back + Start | F6 |
 | Take figures off | Back + Y | F5 |
 | Settings | Back + RB | F4 |
-| Achievements | in the settings, under Game | F7 |
+| Achievements | in the settings, under Game | F11 |
 | Which controller plays which player | L3 + R3 | F9 |
 
 The settings menu shows the keyboard keys for the game itself under Controls. A second player

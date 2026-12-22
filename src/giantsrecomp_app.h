@@ -8,11 +8,13 @@
 #include <windows.h>
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include <rex/system/gpu_plugin.h>
 #include <rex/cvar.h>
@@ -88,7 +90,7 @@ class GiantsrecompApp : public rex::ReXApp {
   // void OnLoadXexImage(std::string& xex_image) override {}
   // void OnPostLoadXexImage() override {}
 
-  // F7: the menus' own achievements list instead of the SDK's overlay; it opens and closes by
+  // F11: the menus' own achievements list instead of the SDK's overlay; it opens and closes by
   // itself (and from F4 > Spiel > Erfolge with a controller), so nothing is kept here.
   std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override {
     skylanders::ToggleAchievementsMenu();
@@ -353,6 +355,7 @@ class GiantsrecompApp : public rex::ReXApp {
     // The settings menu takes F4 (and Back + RB); the SDK's full list of every setting moves to
     // F10 and stays reachable from the menu's last page.
     SetDefault("bind_settings", "F10");
+    SetDefault("bind_achievements", "F11");  // F7 saves a scene, see bind_save_scene
     skylanders::RegisterSettingsMenu(
         drawer, &app_context(), giantsrecomp::BuildSettingsPages([] {
           // Through the SDK overlay's own key bind.
@@ -370,9 +373,25 @@ class GiantsrecompApp : public rex::ReXApp {
       rex::cvar::SetFlagByName("native_renderer_upscaled", now == "0" ? "1" : now == "1" ? "2" : "0");
     });
     rex::ui::RegisterBind("bind_save_scene", "F7", "Save the new renderer's picture and its scene, to look into what is wrong with it", [] {
+      static std::atomic<bool> saving{false};  // a key that is held comes again and again
+      if (saving.exchange(true)) return;
       const auto now = std::chrono::system_clock::now().time_since_epoch();
-      rex::cvar::SetFlagByName("native_renderer_shot",
-                               "scene_" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count()) + ".bmp");
+      const std::string name = "scene_" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count()) + ".bmp";
+      rex::cvar::SetFlagByName("native_renderer_shot", name);
+      std::thread([name] {  // says so once it is there
+        std::error_code error;
+        bool there = false;
+        for (int i = 0; i < 50 && !there; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          there = std::filesystem::exists(name + ".ramp", error);  // the last of its files
+        }
+        const std::string where = std::filesystem::absolute(name, error).string();
+        if (there) REXLOG_INFO("Scene saved as {}", where);
+        else REXLOG_WARN("Scene not saved as {}", where);
+        skylanders::PostPortalToast(there ? "Scene saved." : "Scene not saved. This works with the new renderer only.",
+                                    there ? "Szene gespeichert." : "Szene nicht gespeichert. Das geht nur mit dem neuen Renderer.");
+        saving = false;
+      }).detach();
     });
   }
 

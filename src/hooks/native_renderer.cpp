@@ -468,6 +468,9 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     unsunned = light;
     sunned = sun * saturate(dot(surface, to_sun.xyz)) * seen;
     shade = Shown(unsunned + sunned);
+    // A sheet of haze has the colour of the light it hangs in painted on: under the title screen's blue sky its yellow
+    // turned green. As kind 5.
+    if (scene_depth) shade = lerp(Shown((air.rgb + sun_light.rgb * 0.25 * air.a) / (sky_light.rgb + sun_light.rgb * 0.25)), shade, close);
     lamp = 0;
     gloss = seen / max(Weight(shade), 0.1);  // shade is multiplied in after it
     relief = seen;
@@ -1267,6 +1270,7 @@ class Renderer {
   bool old_known_ = false;  // the last frame had a scene
   bool regeneration_ = false, caching_ = false;  // as native_renderer_regeneration and ..._caching say
   ComPtr<ID3D12Resource> old_skinned_;  // the vertices the GPU deformed for it, in its view space
+  std::string whole_shot_;  // where the next whole frame goes, after a shot
   std::chrono::steady_clock::time_point last_scene_{}, last_glow_{};
   std::map<std::array<uint32_t, 3>, float> steady_glow_;  // of each mesh that glows; rises within three seconds
   ComPtr<ID3D12PipelineState> stretch_, far_;
@@ -2478,6 +2482,10 @@ void Renderer::Render(CapturedFrame& frame) {
   const std::string shot = REXCVAR_GET(native_renderer_shot);
   CapturedFrame captured;  // for the shot: the frame as the game drew it
   if (!shot.empty() && shot != last_shot_) captured = frame;
+  if (frame.whole && !whole_shot_.empty()) {
+    SaveFrame(whole_shot_, frame);
+    whole_shot_.clear();
+  }
   FillGrass(frame);
   if (next_slot_ > kMaxTextures - 1024) {
     Finish();
@@ -2709,7 +2717,9 @@ void Renderer::Render(CapturedFrame& frame) {
       if (!in_scene(draw) || draw.format.first_stream_stride) continue;
       std::array<float, 16> view;
       Multiply(draw.model, draw.view, view.data());
-      if (const size_t count = ++views[view]; count > most) {
+      // The sky's pieces stand around the camera: they only count if there is nothing else, as on the title screen. In a
+      // small room they are more than the level's.
+      if (const size_t count = views[view] += draw.depth_offset > kSkyDepth ? 1 : 1000; count > most) {
         most = count;
         std::copy(view.begin(), view.end(), view_from_world);
       }
@@ -3595,6 +3605,8 @@ void Renderer::Render(CapturedFrame& frame) {
     CapturedFrame passes;
     passes.draws = captured.passes;
     SaveFrame(shot + ".passes", passes);
+    whole_shot_ = shot + ".whole.frame";  // what is out of the picture throws light and shadows into it too
+    native_capture::FrameCapture::Get().AskWhole();
     if (FILE* file = std::fopen((shot + ".ramp").c_str(), "wb")) {
       std::fwrite(frame.ramp.data(), 4, frame.ramp.size(), file);
       std::fclose(file);

@@ -118,7 +118,8 @@ applies with type 1.
   specular colours. Directions in c6-c8 in a shader with logarithms (the specular power): c3-c5 are
   specular colours and the light is baked into the vertex colours, the normal map only adds the
   difference it makes. Directions in c6-c8 without logarithms: c3-c5 are ambient, no specular.
-- The camera's own view matrix is the type 1 matrix most scene draws share (level meshes are in world
+- The camera's own view matrix is the type 1 matrix most scene draws share, the sky's counting only where there is no other: in a
+  small room its 32 pieces outnumbered the level's, and all rays missed the level, a black room (level meshes are in world
   space).
 - `native_renderer_shot` also saves the frame's draws, shaders and textures as a .frame file.
 - Normal maps: every shader that reads one computes N = -(2 alpha - 1) T + (2 green - 1) B + z N, with T along +u and
@@ -186,6 +187,14 @@ applies with type 1.
     eight times the weight: all paths going on cost 5 ms more. No deep cave has been looked at yet.
   - A ray that meets something the picture showed in the frame before takes the light found for it then (`Known`),
     which stands for all further bounces. Only what is out of the picture is followed further.
+  - **World cells** (`CellOf`, `AddToCell`, `KeepCell`, mode 16): a table of 262,144 cells of about 25 pixels, by place and
+    facing, keeps the light that all paths brought and the way most of it came from. A path that meets a cell with 32 samples or
+    more takes its light and ends, before the picture's own; one in eight goes on, for the cell to learn. 60 % of the rays aim
+    where the cell's light comes from (`Guide`), and a pixel new in the picture starts with its cell's light. Light from
+    figures and sparks stays out, it would trail. The start counts as one sample and a cell remembers some 12 frames: with 6
+    and 48 the ground a figure had just left kept its shade. Off with Radiance Caching.
+  - Two lookups in the table for one hit hung the card (887A0005 in the third frame, cause not found), with every address kept
+    inside the buffer too. `Arriving` has one a bounce.
   - Each frame traces one of each 2x2 pixels in turn; the others keep what they remember. The noise is
     averaged over up to 16 samples (6 on moving things), one every four frames, and five passes over the
     surroundings. A new sample counts for at most four times what the pixel remembers: on thin leaves and
@@ -340,7 +349,8 @@ list is deleted and begins anew.
 F4 > "Ray tracing": `native_renderer_rays` (paths of light for each traced pixel, 1 to 8),
 `native_renderer_shadow_softness` (the sun's size, 0 to 4), `native_renderer_glow` (light from glowing things, 0 to 2). Rows
 that do nothing under the new renderer are left out (`LeaveOutUnused` in settings_pages.cpp). F7 (`bind_save_scene`) saves the
-picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, for tools/frame_replay.
+picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, for tools/frame_replay. The next whole frame follows as
+`.whole.frame`, with what is out of the picture. Achievements, on F7 in the other games, are on F11 here.
 
 What glows may get brighter only over 3 s, and a flash counts a third: collecting something lit up the whole surroundings.
 
@@ -382,6 +392,12 @@ Measured in replays of the cave (error of the light against 3000 frames, before 
 Regeneration 5.09 to 3.62, figure walking 6.09 to 3.79, with our own smoothing 5.67 to 5.02. Outdoors slightly worse, 3.39 to
 3.64. The ground just in front of a walking figure still lags: one ray in four frames. More `native_renderer_rays` help:
 error 3.6, 3.0 and 2.4 with 1, 2 and 4, the light takes 2.5, 4.7 and 6.3 ms.
+
+With the world cells, camera sliding through the cave for 60 frames: 3.38 to 2.22 with Ray Regeneration, 5.47 to 2.25 with our own
+smoothing, and the mean light, too dark before, is that of the reference. A figure walking: 3.79 to 2.80 and 5.02 to 3.06; the
+ground just behind it is the one place that got worse with our own smoothing, 3.67 to 4.75. Remembering 32 or 48 samples in
+place of 16 changes nothing. The light takes 1.54 ms and the cells 0.09, before 1.62 (measured with a cell memory of 48
+frames). Flicker of a still picture has not been measured with the final values.
 
 The libraries lie in `thirdparty/fidelityfx/bin` (not in git) and are copied beside the program by the build.
 

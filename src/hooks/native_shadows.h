@@ -157,7 +157,7 @@ class NativeShadows {
   ComPtr<ID3D12DescriptorHeap> heap_;
   UINT first_slot_ = 0, width_ = 0, height_ = 0;
   ComPtr<ID3D12RootSignature> root_signature_;
-  ComPtr<ID3D12PipelineState> pipelines_[16];  // by "mode" in shaders/native_light.hlsl
+  ComPtr<ID3D12PipelineState> pipelines_[17];  // by "mode" in shaders/native_light.hlsl
   ComPtr<ID3D12Resource> pictures_[kPictures];
   D3D12_RESOURCE_STATES states_[kPictures] = {};
   float old_view_from_world_[16] = {}, old_jitter_[2] = {}, old_eye_[3] = {};
@@ -170,6 +170,7 @@ class NativeShadows {
   float cache_middle_[3] = {};  // of the box it knows
   uint32_t cache_age_ = 0;      // frames it has learned in this box
   uint32_t traced_frames_ = 0;
+  ComPtr<ID3D12Resource> cells_;  // the light all over the level, see Cell in the shader
   uint64_t last_traced_ = 0;
   ComPtr<ID3D12Resource> triangles_;        // of the meshes that keep their shape, 16 bytes each
   std::map<uint32_t, uint32_t> unused_;     // pieces of it: where, how long

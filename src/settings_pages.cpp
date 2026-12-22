@@ -582,7 +582,11 @@ SettingsPage GamePage() {
        "Kurz: 1,5 Sekunden, der Figurwechsel ist etwa 1,5 Sekunden schneller.",
        {{"0", "As in the game", "Wie im Spiel"}, {"1.5", "Short", "Kurz"}}});
   page.settings.push_back(skylanders::MovieSkipSetting());
-  page.settings.push_back(skylanders::AchievementsSetting());
+  Setting achievements = skylanders::AchievementsSetting();
+  for (std::string* help : {&achievements.help_en, &achievements.help_de}) {
+    if (const size_t key = help->find("F7"); key != std::string::npos) help->replace(key, 2, "F11");  // this game's key
+  }
+  page.settings.push_back(std::move(achievements));
   page.settings.push_back(skylanders::DiscordPresenceSetting());
   // Spiel beenden / neu starten: a controller alone can't press Alt+F4.
   skylanders::AddQuitSettings(page);
@@ -709,6 +713,20 @@ SettingsPage ControlsPage() {
       "settings_menu_buttons", "Settings menu", "Einstellungsmen\xC3\xBC",
       "Opens this menu (keyboard: F4). With Back+X, Quick swap has no button.", "\xC3\x96" "ffnet dieses Men\xC3\xBC (Tastatur: F4). Mit Back+X hat der Schnelltausch keine Taste.",
       {{"back+rb", "Back+RB", "Back+RB"}, {"back+x", "Back+X", "Back+X"}}));
+  Setting save_scene;
+  save_scene.cvar = "bind_save_scene";
+  save_scene.en = "Save the scene (key)";
+  save_scene.de = "Szene speichern (Taste)";
+  save_scene.help_en = "Saves the picture and everything in it, to look into what looks wrong. The files scene_... lie "
+                       "beside the game. New renderer only.\n"
+                       "\n"
+                       "To change the key: Enter or a click, then the new key.";
+  save_scene.help_de = "Speichert das Bild und alles darin, um zu untersuchen, was falsch aussieht. Die Dateien scene_... "
+                       "liegen neben dem Spiel. Nur mit dem neuen Renderer.\n"
+                       "\n"
+                       "Taste \xC3\xA4" "ndern: Eingabe oder ein Klick, dann die neue Taste.";
+  save_scene.key_bind = true;
+  page.settings.push_back(std::move(save_scene));
   // No "Aus" here (it was until 2026-10-23): with it a controller could no longer open this
   // menu, nor its Erfolge or Spiel beenden.
   page.settings.push_back(
