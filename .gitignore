@@ -11,6 +11,7 @@
 /installer/Output/
 /tools/__pycache__
 /tools/texture_pack/to_dds.exe
+/tools/texture_pack/models/
 /tools/renderdoc/__pycache__
 /docs/superpowers/
 /.superpowers/

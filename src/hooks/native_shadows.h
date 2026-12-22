@@ -62,6 +62,8 @@ class NativeShadows {
   bool Resize(ID3D12Resource* depth, UINT width, UINT height);
   // The light smoothed by AMD's network, not by this. False: there is none. The GPU must be done with the frames before.
   bool Regenerate(bool on);
+  // The same for AMD's neural cache of the light on what is out of the picture.
+  bool Cache(bool on);
   // A mesh that keeps its shape. level: it stands in the level itself, in world space, with light
   // baked into it; it stays in the scene when the camera turns away from it.
   void AddRigid(const native_capture::CapturedDraw& draw, const float view_from_model[16], bool level,
@@ -155,12 +157,18 @@ class NativeShadows {
   ComPtr<ID3D12DescriptorHeap> heap_;
   UINT first_slot_ = 0, width_ = 0, height_ = 0;
   ComPtr<ID3D12RootSignature> root_signature_;
-  ComPtr<ID3D12PipelineState> pipelines_[15];  // by "mode" in shaders/native_light.hlsl
+  ComPtr<ID3D12PipelineState> pipelines_[16];  // by "mode" in shaders/native_light.hlsl
   ComPtr<ID3D12Resource> pictures_[kPictures];
   D3D12_RESOURCE_STATES states_[kPictures] = {};
   float old_view_from_world_[16] = {}, old_jitter_[2] = {}, old_eye_[3] = {};
   NativeDenoiser denoiser_;
   bool regenerate_ = false;
+  NativeCache cache_;
+  bool caching_ = false;
+  enum : UINT { kQuestions, kAnswers, kLessons, kTargets, kCounts, kWaiting, kCacheBuffers };  // as in the shader
+  ComPtr<ID3D12Resource> cache_buffers_[kCacheBuffers];
+  float cache_middle_[3] = {};  // of the box it knows
+  uint32_t cache_age_ = 0;      // frames it has learned in this box
   uint32_t traced_frames_ = 0;
   uint64_t last_traced_ = 0;
   ComPtr<ID3D12Resource> triangles_;        // of the meshes that keep their shape, 16 bytes each

@@ -323,8 +323,9 @@ and in the game. From 17 to 18 ms of GPU time at 2560x1440 to about 6:
 ## Texture packs
 
 `texture_packs/upscaled/` beside the program holds the textures four times as large in each direction, `textures/<name>.dds`
-for the game and `pictures/` to look at. `native_renderer_upscaled` (F1, or the F4 menu) switches between them and the game's
-own while it runs. The name is a hash of 64 samples of 16 bytes of the texture (`Content()` in native_renderer.cpp, the same in
+for the game and `pictures/` to look at; `texture_packs/hd/` is the newer one, with the normal and specular maps too, made by
+networks for game textures. `native_renderer_upscaled` (F1, or the F4 menu) switches between the game's own (0), the HD pack (1,
+the default) and the first pack (2) while it runs. The name is a hash of 64 samples of 16 bytes of the texture (`Content()` in native_renderer.cpp, the same in
 `tools/material_maps/extract.cpp`). `tools/texture_pack` makes the pack from a copy of the game.
 
 ## FSR
@@ -342,3 +343,32 @@ flicker. The network's stability bias is 0: its default of 1 is darker and furth
 against 0.9 ms for our own smoothing. Known limits: only the camera's motion, one paint for everything.
 
 The libraries lie in `thirdparty/fidelityfx/bin` (not in git) and are copied beside the program by the build.
+
+## Radiance Caching
+
+`native_renderer_caching` (off by default, no menu row) lets AMD's preview network (0.9.0) answer for all bounces after the
+first (`NativeCache` in `native_upscaler.cpp`, mode 15 of `native_light.hlsl`). Measured in replays of two frames: error of the
+light against the reference 3.30 and 3.64 without it, 3.18 and 3.32 with it, but more pixels that are far off, the light
+moves two to four times as much from frame to frame, and it takes 1.2 ms (126 to 114 pictures a second). Ray Regeneration
+alone gives 2.68 and 2.86, both together no less. So it is not worth it. Not run in the live game.
+
+For its library: AMD's helper `ffxApiGetResourceDX12` gives buffers a stride of 1, with which it learns one grey; set the real
+one. It wants the counts of questions and lessons in that order, and normals as (acos(z)/pi, atan2(y, x)/2pi + 0.5).
+
+## HDR
+
+`hdr` (menu, restart) shows light above white: fire, foam, sunlit stone, glowing cracks. All pictures are then floats with the
+colours as shown, 1 being white; the SDK's last pass (`d3d12_hdr.cpp`) makes scRGB of them. `hdr_white` is the brightness of
+white in nits, `hdr_peak` that of the brightest light (0: what the screen reports); a test picture shows for 10 seconds
+after either changes. On a screen without HDR light stops at white, and the picture is that without the setting.
+
+Seen: on a screen without HDR the window matches the game's picture. With a throwaway build that took the screen for one of 1000
+nits, read back from the window: white 201 nits, brightest 989, 4.5 % of the picture above white, the test squares right.
+Not seen: a real HDR screen. shortcut: programs that take the frame through the SDK's share get a float picture.
+
+## Normal maps
+
+The light takes the game's normal maps. Boulders with cracks have two layers, each with its own light; the normal that counts is
+the second's. Whatever is solid and has none (Tree Rex and most characters, grass, big rocks, the cave wall) gets a relief from the brightness of
+its paint, worked out per pixel (`PaintedNormal`), so it follows the texture packs too. No measurable cost. Leaves and other
+things with holes are left out.

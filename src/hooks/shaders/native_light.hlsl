@@ -15,7 +15,7 @@ cbuffer Frame : register(b0) {
   float3 sun_light;
   uint sprites;  // 1: there are glowing ones
   float3 sky_light;  // the average over all directions
-  float unused;
+  uint cached;  // 1: AMD's cache learns (NativeCache), 2: and is asked
   uint2 size;
   uint number;  // of the frame
   uint fresh;   // 1: nothing from the frame before
@@ -27,6 +27,9 @@ cbuffer Frame : register(b0) {
   uint glowing_count;
   float2 jitter;      // how far the picture is shifted right and down, in pixels
   float2 old_jitter;  // the same of the frame before
+  float2 unused;
+  float3 cache_corner;  // of the box the cache knows, in world space
+  float cache_size;
 };
 cbuffer Pass : register(b1) {
   uint unused_mode;
@@ -51,6 +54,21 @@ ByteAddressBuffer deformed_vertices : register(t4), deformed_indices : register(
 Texture2D textures[4096] : register(t0, space1);
 RWTexture2D<float4> pictures[19] : register(u0, space2);
 SamplerState samplers[9] : register(s0);
+struct CacheInput {  // as the library wants it
+  float3 position;  // 0 to 1 in the box
+  float2 normal;    // its angles, 0 to 1 each
+  float2 view;
+  float3 albedo;
+  float roughness;
+};
+struct Waiting {  // for an answer
+  uint pixel;
+  float3 through;
+};
+RWStructuredBuffer<CacheInput> questions : register(u0, space3), lessons : register(u2, space3);
+RWStructuredBuffer<float3> answers : register(u1, space3), targets : register(u3, space3);
+RWStructuredBuffer<uint> counts : register(u4, space3);  // of the questions, of the lessons
+RWStructuredBuffer<Waiting> waiting : register(u5, space3);
 
 static const uint mode = MODE;  // see main
 static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12, kHalfDepth = 13, kHalfMotion = 14,
@@ -295,6 +313,31 @@ bool Known(float3 at, float3 normal, out float4 light) {
   return true;
 }
 
+// AMD's neural cache of the light that comes to surfaces from all around (kLight), for those out of the picture. What
+// it is asked and taught has neither paint nor view: the light falls the same on all.
+static const uint kMostLessons = 8192;  // as in NativeShadows
+CacheInput Asked(float3 at, float3 normal) {
+  const float3 n = normalize(mul(normal, (float3x3)world_from_view));
+  CacheInput here;
+  here.position = (mul(float4(at, 1), world_from_view).xyz - cache_corner) / cache_size;
+  here.normal = float2(acos(clamp(n.z, -1, 1)) / 3.14159265, atan2(n.y, n.x) / 6.2831853 + 0.5);
+  here.view = float2(1, 0);
+  here.albedo = 0.5;
+  here.roughness = 1;
+  return here;
+}
+bool Inside(CacheInput here) { return all(here.position > 0) && all(here.position < 1); }
+void Teach(CacheInput here, float3 light) {
+  uint at;
+  InterlockedAdd(counts[1], 1, at);
+  if (at >= kMostLessons) return;
+  lessons[at] = here;
+  targets[at] = light * min(1, 4 / max(Luminance(light), 1e-4));
+}
+static bool lesson = false;  // the path goes on to teach what comes to lesson_at
+static CacheInput lesson_at;
+static float3 lesson_sum, lesson_through;
+
 static float first_along = 0;  // how far the first ray of Arriving() went
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
   float3 sum = 0, through = 1;
@@ -331,6 +374,23 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     const float facing = dot(normal, to_sun);
     if (facing > 0 && !Blocked(origin, Around(to_sun, Random(uint3(pixel, number * 32 + bounce * 2 + 1)).xy, sun_radius))) {
       sum += through * sun_light * facing;
+    }
+    if (mode == 11 && cached && bounce == 0) {
+      const CacheInput here = Asked(origin, normal);
+      if (!Inside(here)) continue;
+      if (Random(uint3(pixel, number * 32 + 30)).z < 1 / 64.0) {
+        lesson = all(through > 0.02);
+        lesson_at = here;
+        lesson_sum = sum;
+        lesson_through = through;
+      } else if (cached > 1) {
+        uint at;
+        InterlockedAdd(counts[0], 1, at);
+        questions[at] = here;
+        waiting[at].pixel = pixel.x | pixel.y << 16;
+        waiting[at].through = through;
+        return sum;
+      }
     }
   }
   return sum;
@@ -378,8 +438,24 @@ void Trace(uint2 pixel, float w, bool check, bool second) {
 void TraceLight(uint2 pixel, float w) {
   const float3 normal = normalize(textures[normals_slot].Load(int3(pixel, 0)).xyz + float3(0, 0, 1e-6));
   float3 light = Arriving(Off(Position(pixel, w), w), normal, pixel);
+  if (cached) {
+    if (lesson) Teach(lesson_at, (light - lesson_sum) / lesson_through);
+    const float3 eye = Position(pixel, w);
+    const CacheInput here = Asked(eye, normal);
+    float4 known;
+    if (Random(uint3(pixel, number * 32 + 29)).z < 1 / 400.0 && Inside(here) && Known(eye, normal, known)) Teach(here, known.rgb);
+  }
   light *= min(1, 4 / max(Luminance(light), 1e-4));  // single bright paths would leave specks
   pictures[kRaw][pixel] = float4(light, first_along);
+}
+
+// The cache's answers into the light of the pixels that asked.
+void Answer(uint at) {
+  if (at >= counts[0]) return;
+  const uint2 pixel = uint2(waiting[at].pixel & 0xFFFF, waiting[at].pixel >> 16);
+  const float4 before = pictures[kRaw][pixel];
+  const float3 light = before.rgb + waiting[at].through * max(answers[at], 0);
+  pictures[kRaw][pixel] = float4(light * min(1, 4 / max(Luminance(light), 1e-4)), before.a);
 }
 
 // What leaves a surface toward the ray that met it: with the light found for it where it is in the picture.
@@ -649,11 +725,15 @@ void Smooth(int2 pixel, float w) {
 
 // mode 0: trace the sun, 12: once more at the edges of shadows, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
 // 6: the average of the sky, 7: what mirrors show, 8: where what glows is, 9: the light in the air, 10: keeps it,
-// 11: trace the light but the sun's, for a quarter of the pixels, 13: for AMD's denoiser, 14: from it, and remember
+// 11: trace the light but the sun's, for a quarter of the pixels, 13: for AMD's denoiser, 14: from it, and remember, 15: from AMD's cache
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : SV_GroupIndex) {
   if (mode == 8) {
     FindLamp(group.x, part);
+    return;
+  }
+  if (mode == 15) {
+    Answer(id.y * ((size.x + 15) / 16 * 8) + id.x);
     return;
   }
   if (mode == 11) id.xy = id.xy * 2 + TracedOne();

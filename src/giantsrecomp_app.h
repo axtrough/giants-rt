@@ -362,9 +362,9 @@ class GiantsrecompApp : public rex::ReXApp {
     // The controls page shows the menu buttons on the game's own controller picture.
     skylanders::SetControllerPicture(giantsrecomp::ControllerPictureLayout());
     skylanders::RegisterPortalOverlay(drawer);
-    rex::ui::RegisterBind("bind_upscaled_textures", "F1", "Switch between the game's and the upscaled textures", [] {
-      const bool on = rex::cvar::GetFlagByName("native_renderer_upscaled") == "true";
-      rex::cvar::SetFlagByName("native_renderer_upscaled", on ? "false" : "true");
+    rex::ui::RegisterBind("bind_upscaled_textures", "F1", "Switch between the game's textures, the HD pack and the first pack", [] {
+      const std::string now = rex::cvar::GetFlagByName("native_renderer_upscaled");
+      rex::cvar::SetFlagByName("native_renderer_upscaled", now == "0" ? "1" : now == "1" ? "2" : "0");
     });
   }
 

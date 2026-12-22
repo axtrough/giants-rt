@@ -257,15 +257,16 @@ SettingsPage GraphicsPage() {
        "gestreckt.\n"
        "Aus: auf die Fensterbreite gestreckt."});
   page.settings.push_back(
-      {"native_renderer_upscaled", "Upscaled textures", "Hochskalierte Texturen",
-       "For the new renderer (native_renderer), once the pack in texture_packs/upscaled is made.\n"
-       "On: textures four times as wide and high.\n"
-       "Off: the game's own.\n"
+      {"native_renderer_upscaled", "Textures", "Texturen",
+       "For the new renderer, from the folder texture_packs. Four times as wide and high as the game's own:\n"
+       "HD pack: all of them, with their relief and shine.\n"
+       "First pack: the older one, softer, to compare.\n"
        "F1 switches too.",
-       "F\xC3\xBCr den neuen Renderer (native_renderer), sobald das Paket in texture_packs/upscaled erstellt ist.\n"
-       "An: Texturen in vierfacher Breite und H\xC3\xB6he.\n"
-       "Aus: die des Spiels.\n"
-       "F1 schaltet auch um."});
+       "F\xC3\xBCr den neuen Renderer, aus dem Ordner texture_packs. Viermal so breit und hoch wie die des Spiels:\n"
+       "HD-Paket: alle, mit Relief und Glanz.\n"
+       "Erstes Paket: das \xC3\xA4ltere, weicher, zum Vergleichen.\n"
+       "F1 schaltet auch um.",
+       {{"0", "The game's", "Die des Spiels"}, {"1", "HD pack", "HD-Paket"}, {"2", "First pack", "Erstes Paket"}}});
   // For the few who need them: how the game is drawn, and on what.
   page.settings.push_back(
       {"render_target_path_d3d12", "Render path", "Renderpfad",
@@ -347,9 +348,36 @@ SettingsPage RayTracingPage() {
                {"4", "Performance", "Leistung"}}};
   fsr.enabled_by = "native_renderer";
   page.settings.push_back(fsr);
-  page.settings.push_back({"rt_accel", "Ray tracing", "Raytracing",
-                           "Ray traced shadows, ambient occlusion, bounce light and reflections. "
+  page.settings.push_back({"hdr", "HDR", "HDR",
+                           "For the new renderer, on an HDR screen with HDR on in Windows: sunlight, fire and glowing "
+                           "things get brighter than white.",
+                           "F\xC3\xBCr den neuen Renderer, an einem HDR-Bildschirm mit HDR in Windows an: Sonnenlicht, Feuer "
+                           "und Leuchtendes werden heller als Wei\xC3\x9F."});
+  Setting white{"hdr_white", "HDR: brightness of white", "HDR: Helligkeit von Wei\xC3\x9F",
+                "How bright the picture is, in nits. The right square below is plain white: set it as bright as a sheet of "
+                "paper in your room. It shows for 10 seconds after a change.",
+                "Wie hell das Bild ist, in Nits. Das rechte Quadrat unten ist reines Wei\xC3\x9F: so hell einstellen wie ein "
+                "Blatt Papier in deinem Zimmer. Es ist nach einer \xC3\x84nderung 10 Sekunden da."};
+  for (const char* nits : {"100", "120", "140", "160", "180", "200", "220", "250", "300", "350", "400"}) white.options.push_back({nits, nits, nits});
+  white.enabled_by = "hdr";
+  page.settings.push_back(white);
+  Setting peak{"hdr_peak", "HDR: brightest light", "HDR: hellstes Licht",
+               "The brightest your screen can show, in nits. Raise it until the mark in the left square below is just gone. "
+               "It shows for 10 seconds after a change.",
+               "Das Hellste, was dein Bildschirm zeigen kann, in Nits. So weit erh\xC3\xB6hen, bis die Raute im linken Quadrat "
+               "unten gerade verschwindet. Es ist nach einer \xC3\x84nderung 10 Sekunden da."};
+  peak.options = {{"0", "As the screen says", "Wie der Bildschirm sagt"}};
+  for (const char* nits : {"250", "300", "350", "400", "450", "500", "600", "700", "800", "900", "1000", "1200", "1400", "1600", "2000", "3000", "4000"}) {
+    peak.options.push_back({nits, nits, nits});
+  }
+  peak.enabled_by = "hdr";
+  page.settings.push_back(peak);
+  page.settings.push_back({"rt_accel", "Old ray tracing", "Altes Raytracing",
+                           "The effect from before the new renderer, over the game's own picture. The new renderer "
+                           "always ray traces and does not use this or the rows below. Ray traced shadows, ambient occlusion, bounce light and reflections. "
                            "Needs a DirectX 12 GPU with ray tracing.",
+                           "Der Effekt aus der Zeit vor dem neuen Renderer, \xC3\xBC" "ber dem Bild des Spiels. Der neue "
+                           "Renderer rechnet immer mit Raytracing und nutzt dies und die Zeilen darunter nicht. "
                            "Geraytracte Schatten, Umgebungsverdeckung, indirektes Licht und "
                            "Spiegelungen. Braucht eine DirectX-12-Grafikkarte mit Raytracing.",
                            {}});

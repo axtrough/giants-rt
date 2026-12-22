@@ -8,9 +8,11 @@
 #include <cstring>
 
 #include <rex/logging.h>
+#include <rex/ui/d3d12/d3d12_hdr.h>
 
 #include "../../thirdparty/fidelityfx/api/include/dx12/ffx_api_dx12.h"
 #include "../../thirdparty/fidelityfx/denoisers/include/ffx_denoiser.h"
+#include "../../thirdparty/fidelityfx/radiancecache/include/ffx_radiancecache.h"
 #include "../../thirdparty/fidelityfx/upscalers/include/ffx_upscale.h"
 
 namespace {
@@ -60,7 +62,7 @@ bool NativeUpscaler::Initialize(ID3D12Device* device, UINT width, UINT height, U
   backend.device = device;
   ffxCreateContextDescUpscale desc = {};
   desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &backend.header};
-  desc.flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+  desc.flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | (rex::ui::d3d12::Hdr() ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE : 0);
   desc.maxRenderSize = {width, height};
   desc.maxUpscaleSize = {out_width, out_height};
   desc.fpMessage = Message;
@@ -132,6 +134,60 @@ bool NativeUpscaler::Dispatch(ID3D12GraphicsCommandList* list, const Frame& fram
   desc.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
   const auto result = Ffx().dispatch(&context_, &desc.header);
   if (result != FFX_API_RETURN_OK) REXLOG_ERROR("NativeUpscaler: dispatch failed, error {}", uint32_t(result));
+  return result == FFX_API_RETURN_OK;
+}
+
+bool NativeCache::Initialize(ID3D12Device* device, UINT most_questions, UINT most_lessons) {
+  Release();
+  if (!Ffx()) {
+    REXLOG_WARN("NativeCache: no Radiance Caching, amd_fidelityfx_loader_dx12.dll is not beside the program");
+    return false;
+  }
+  ffxCreateBackendDX12Desc backend = {};
+  backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+  backend.device = device;
+  ffxCreateContextDescRadianceCache desc = {};
+  desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_RADIANCECACHE, &backend.header};
+  desc.version = FFX_RADIANCECACHE_VERSION;
+  desc.maxInferenceSampleCount = most_questions;
+  desc.maxTrainingSampleCount = most_lessons;
+  if (const auto result = Ffx().create(&context_, &desc.header, nullptr); result != FFX_API_RETURN_OK) {
+    REXLOG_WARN("NativeCache: no Radiance Caching, error {}", uint32_t(result));
+    context_ = nullptr;
+    return false;
+  }
+  REXLOG_INFO("NativeCache: FSR Radiance Caching, up to {} questions and {} lessons a frame", most_questions, most_lessons);
+  return true;
+}
+
+void NativeCache::Release() {
+  if (context_) Ffx().destroy(&context_, nullptr);
+  context_ = nullptr;
+}
+
+bool NativeCache::Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame) {
+  if (!context_) return false;
+  auto buffer = [](ID3D12Resource* resource, uint32_t stride) {
+    FfxApiResource made = ffxApiGetResourceDX12(resource, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+    made.description.stride = stride;  // ffxApiGetResourceDX12 says 1, and the library reads nonsense then
+    return made;
+  };
+  ffxDispatchDescRadianceCache desc = {};
+  desc.header.type = FFX_API_DISPATCH_DESC_TYPE_RADIANCECACHE;
+  desc.commandList = list;
+  desc.predictionInputs = buffer(frame.questions, 44);
+  desc.predictionOutputs = buffer(frame.answers, 12);
+  desc.trainInputs = buffer(frame.lessons, 44);
+  desc.trainTargets = buffer(frame.targets, 12);
+  desc.sampleCounters = buffer(frame.counts, 4);
+  desc.flags = frame.learn ? FFX_RADIANCE_CACHE_DISPATCH_TRAINING | FFX_RADIANCE_CACHE_CLEAR_ALL_COUNTERS : FFX_RADIANCE_CACHE_DISPATCH_INFERENCE;
+  if (frame.forget) desc.flags |= FFX_RADIANCE_CACHE_RESET;
+  // Measured with a function of place and direction: a tenth of the default's error after 150 frames.
+  desc.flags |= FFX_RADIANCE_CACHE_OVERRIDE_LEARNING_RATE | FFX_RADIANCE_CACHE_OVERRIDE_WEIGHT_SMOOTHING;
+  desc.overrides.learningRate = 0.01f;
+  desc.overrides.weightSmoothing = 0.95f;
+  const auto result = Ffx().dispatch(&context_, &desc.header);
+  if (result != FFX_API_RETURN_OK) REXLOG_ERROR("NativeCache: dispatch failed, error {}", uint32_t(result));
   return result == FFX_API_RETURN_OK;
 }
 

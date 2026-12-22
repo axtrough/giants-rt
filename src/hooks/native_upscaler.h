@@ -35,6 +35,29 @@ class NativeUpscaler {
   float jitter_[2] = {};
 };
 
+// AMD's FSR Radiance Caching: a neural network that learns the light in the level while the game runs. Through
+// amd_fidelityfx_radiancecache_dx12.dll, a preview of AMD's.
+class NativeCache {
+ public:
+  ~NativeCache() { Release(); }
+  // False if there is none here. The GPU must be done with the one before.
+  bool Initialize(ID3D12Device* device, UINT most_questions, UINT most_lessons);
+  void Release();
+  explicit operator bool() const { return context_ != nullptr; }
+
+  struct Frame {
+    // Buffers for unordered access, as in shaders/native_light.hlsl.
+    ID3D12Resource *questions, *answers, *lessons, *targets, *counts;
+    bool learn;   // false: answer. After it the counts are 0
+    bool forget;  // all it has learned, first
+  };
+  // Changes the list's descriptor heaps, root signatures and pipeline.
+  bool Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame);
+
+ private:
+  void* context_ = nullptr;
+};
+
 // AMD's FSR Ray Regeneration: smooths traced light with a neural network. Through amd_fidelityfx_denoiser_dx12.dll; only
 // on graphics cards from the RX 9000 series on.
 class NativeDenoiser {

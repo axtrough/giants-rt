@@ -131,6 +131,43 @@ bool ReadDraws(const std::string& path, std::vector<CapturedDraw>& draws) {
   return true;
 }
 
+// The picture for the game's window as it is, from the common state.
+bool SaveHalves(ID3D12Device* device, ID3D12Resource* picture, const std::string& path) {
+  if (!picture) return false;
+  const D3D12_RESOURCE_DESC desc = picture->GetDesc();
+  D3D12_TEXTURE_COPY_LOCATION to = {}, from = {picture};
+  UINT64 bytes;
+  device->GetCopyableFootprints(&desc, 0, 1, 0, &to.PlacedFootprint, nullptr, nullptr, &bytes);
+  const D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_READBACK};
+  D3D12_RESOURCE_DESC buffer_desc = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, bytes, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+  ComPtr<ID3D12Resource> buffer;
+  ComPtr<ID3D12CommandQueue> queue;
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList> list;
+  ComPtr<ID3D12Fence> fence;
+  const D3D12_COMMAND_QUEUE_DESC queue_desc = {};
+  const uint8_t* data;
+  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer))) ||
+      FAILED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))) ||
+      FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
+      FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
+      FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
+    return false;
+  }
+  to.pResource = buffer.Get();
+  to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+  list->Close();
+  ID3D12CommandList* lists[] = {list.Get()};
+  queue->ExecuteCommandLists(1, lists);
+  queue->Signal(fence.Get(), 1);
+  fence->SetEventOnCompletion(1, nullptr);
+  if (FAILED(buffer->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data))))) return false;
+  FILE* file = std::fopen(path.c_str(), "wb");
+  for (UINT y = 0; file && y < desc.Height; ++y) std::fwrite(data + y * size_t(to.PlacedFootprint.Footprint.RowPitch), 8, size_t(desc.Width), file);
+  return file && !std::fclose(file);
+}
+
 }  // namespace
 
 int main(int count, char** arguments) {
@@ -143,10 +180,12 @@ int main(int count, char** arguments) {
     if (text.starts_with("maps=")) FLAG_native_renderer_maps = value;
     if (text.starts_with("shaders=")) FLAG_native_renderer_shaders = value;
     if (text.starts_with("view=")) FLAG_native_renderer_view = std::stoi(value);
-    if (text.starts_with("upscaled=")) FLAG_native_renderer_upscaled = value == "1";  // texture_packs in the current folder
+    if (text.starts_with("upscaled=")) FLAG_native_renderer_upscaled = std::stoi(value);  // texture_packs in the current folder
     if (text.starts_with("debug=")) debugged = value == "1";
     if (text.starts_with("fsr=")) FLAG_native_renderer_fsr = std::stoi(value);  // its libraries beside replay.exe
     if (text.starts_with("regeneration=")) FLAG_native_renderer_regeneration = value == "1";  // the same
+    if (text.starts_with("caching=")) FLAG_native_renderer_caching = value == "1";  // the same
+    if (text.starts_with("hdr=")) rex::ui::d3d12::hdr_on = value == "1";  // also writes <picture.bmp>.half: four floats of 16 bits a pixel
     if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
     if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
     if (text.starts_with("only=")) only = std::stoi(value);
@@ -201,5 +240,6 @@ int main(int count, char** arguments) {
   }
   FLAG_native_renderer_shot = arguments[2];
   renderer.Render(frame);
+  if (rex::ui::d3d12::Hdr() && !SaveHalves(renderer.device(), rex::ui::d3d12::other_picture, arguments[2] + std::string(".half"))) std::puts("no .half");
   report();
 }
