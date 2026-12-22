@@ -443,6 +443,10 @@ SettingsPage RayTracingPage() {
                   {{"0", "Off", "Aus"}, {"1", "Low", "Niedrig"}, {"2", "Medium", "Mittel"}, {"4", "High", "Hoch"}, {"8", "Ultra", "Ultra"}}};
   mirrors.enabled_by = "native_renderer";
   page.settings.push_back(mirrors);
+  page.settings.push_back({"draw_distance", "Draw distance", "Sichtweite",
+                           "How far away things stay before they fade out, as a multiple of the console's distance.",
+                           "Wie weit entfernt Dinge sichtbar bleiben, bevor sie verblassen, als Vielfaches der Konsole.",
+                           {{"1", "1x (console)", "1x (Konsole)"}, {"2", "2x", "2x"}, {"4", "4x (recommended)", "4x (empfohlen)"}, {"8", "8x", "8x"}}});
   Setting softness{"native_renderer_shadow_softness", "Shadow softness", "Schattenweichheit",
                    "For the new renderer: how soft the edges of the sun's shadows get with the distance from what casts them.",
                    "F\xC3\xBCr den neuen Renderer: wie weich die Kanten der Sonnenschatten mit dem Abstand zum Werfer werden.",

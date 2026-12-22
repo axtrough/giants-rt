@@ -516,3 +516,18 @@ With another index in `EnumAdapterByGpuPreference` a replay runs on the graphics
 included. It is slow, and the log's
 messages about GPU hangs only mean that a frame took longer than 500 ms. Good for checking pictures while the graphics card
 is busy, not for measuring speed.
+
+## Two textures for the scene
+
+Things that read the scene so far (soft particles, glass, the glow mask's particles) cannot read the texture they are drawn
+into. In place of a copy the two textures change places (`Swap`): the full one is read, and the other one, which holds a
+picture of some frames ago, is marked `old`. The next draw into the scene first copies the full one back (`Restore`).
+
+Whoever changes this keeps two rules:
+
+- Swap only what was `changed` since the last time. A newer depth alone needs only the depth copied. Swapped twice in a row,
+  the picture of an earlier frame is taken for the newest and restored over the scene; that was the still picture of
+  2026-12-22.
+- Restore an `old` scene before it is smoothed into the finished picture.
+
+A replay of such a scene is black but for the interface, because there is no earlier picture that could stand still.

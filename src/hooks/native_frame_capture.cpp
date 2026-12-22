@@ -52,7 +52,8 @@ std::vector<uint32_t> GammaRamp() {
 }
 
 const uint8_t* GuestBase() {
-  return rex::system::kernel_state()->memory()->virtual_membase();
+  static const uint8_t* const base = rex::system::kernel_state()->memory()->virtual_membase();  // read 100000 times a frame
+  return base;
 }
 
 bool ValidGuest(uint32_t address) {
@@ -124,12 +125,12 @@ void CopyIndexData(uint32_t data_guest, uint32_t count, std::vector<uint16_t>& o
 }
 
 // The microcode at a physical address, big-endian.
-std::vector<uint32_t> CopyShader(uint32_t physical, uint32_t bytes) {
-  if (!bytes || bytes > 0x4000 || physical + bytes > 0x20000000u) return {};
-  std::vector<uint32_t> out(bytes / 4);
+void CopyShader(uint32_t physical, uint32_t bytes, std::vector<uint32_t>& out) {
+  out.clear();
+  if (!bytes || bytes > 0x4000 || physical + bytes > 0x20000000u) return;
+  out.resize(bytes / 4);
   std::memcpy(out.data(), rex::system::kernel_state()->memory()->physical_membase() + physical,
               out.size() * 4);
-  return out;
 }
 
 // As the XDK converts its pointers for the GPU: the range from 0xE0000000 is 4 KB off.
@@ -144,9 +145,35 @@ FrameCapture& FrameCapture::Get() {
   return instance;
 }
 
+CapturedDraw FrameCapture::Spare() {
+  CapturedDraw draw = {};
+  if (spare_.empty()) return draw;
+  CapturedDraw& old = spare_.back();
+  draw.vertex_data.swap(old.vertex_data);
+  draw.index_data.swap(old.index_data);
+  draw.constants.swap(old.constants);
+  draw.fetch_constants.swap(old.fetch_constants);
+  draw.vertex_shader.swap(old.vertex_shader);
+  draw.pixel_shader.swap(old.pixel_shader);
+  spare_.pop_back();
+  draw.vertex_data.clear();
+  draw.index_data.clear();
+  draw.vertex_shader.clear();
+  draw.pixel_shader.clear();
+  return draw;  // the constants are overwritten whole
+}
+
+// Adds the time until it goes to a sum.
+struct Timed {
+  double& sum;
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  ~Timed() { sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); }
+};
+
 void FrameCapture::CaptureGeometryDraw(uint32_t attr_guest, uint32_t ctx_guest) {
   has_pending_ = false;
   if (!Enabled()) return;
+  Timed timed{copying_ms_};
 
   // igGeometryAttr layout: +16 igVertexArray*, +20 igIndexArray*, +24 first index,
   // +28 primitive count.
@@ -170,15 +197,15 @@ void FrameCapture::CaptureGeometryDraw(uint32_t attr_guest, uint32_t ctx_guest) 
   // Data block: {0x10000000 | byte_size, guest_address, 1}
   uint32_t vertex_data_guest = ReadU32(data_block + 4);
 
-  CapturedDraw draw = {};
-  draw.format = fmt;
+  CapturedDraw draw = Spare();
+  draw.format = std::move(fmt);
   draw.vertex_count = vertex_count;
   draw.primitive_count = prim_count;
   draw.first_index = first_index;
   draw.primitive_type = prim_type;
 
   const uint32_t vertex_bytes = ReadU32(data_block) & 0x0FFFFFFFu;
-  if (!ValidGuest(vertex_data_guest) || vertex_bytes < size_t(vertex_count) * fmt.stride) return;
+  if (!ValidGuest(vertex_data_guest) || vertex_bytes < size_t(vertex_count) * draw.format.stride) return;
   const uint8_t* vertices = GuestBase() + vertex_data_guest;
   draw.vertex_data.assign(vertices, vertices + vertex_bytes);
 
@@ -210,7 +237,7 @@ void FrameCapture::RefreshVertexShader() {
   if (vertex_shader_copy_.size() == shader.size()) {
     shader = vertex_shader_copy_;
   } else {
-    shader = CopyShader(last_vertex_shader_, uint32_t(shader.size() * 4));
+    CopyShader(last_vertex_shader_, uint32_t(shader.size() * 4), shader);
   }
   last_vertex_shader_ = 0;
 }
@@ -267,15 +294,14 @@ uint32_t FrameCapture::ReadDevice(uint32_t device, CapturedDraw& draw) {
   // The shader objects, laid out as sub_823EECA8 and sub_823EE958 read them to load the microcode.
   if (const uint32_t pixel = ReadU32(device + 13068)) {
     const uint32_t part = pixel + ReadU32(pixel + 64);
-    draw.pixel_shader =
-        CopyShader(PhysicalAddress(ReadU32(pixel + 24) + ReadU32(part + 40)), ReadU32(part + 44));
+    CopyShader(PhysicalAddress(ReadU32(pixel + 24) + ReadU32(part + 40)), ReadU32(part + 44), draw.pixel_shader);
     AddLiterals(draw.constants, pixel + 40, ReadU32(pixel + 24));
   }
   uint32_t vertex_shader = 0;
   if (const uint32_t vertex = ReadU32(device + 13072)) {
     const uint32_t part = vertex + ReadU32(vertex + 896);
     vertex_shader = PhysicalAddress(ReadU32(vertex + 32) + ReadU32(part + 872));
-    draw.vertex_shader = CopyShader(vertex_shader, ReadU32(part + 876));
+    CopyShader(vertex_shader, ReadU32(part + 876), draw.vertex_shader);
     AddLiterals(draw.constants, vertex + 872, ReadU32(vertex + 32));
   }
   return draw.vertex_shader.empty() ? 0 : vertex_shader;
@@ -284,6 +310,7 @@ uint32_t FrameCapture::ReadDevice(uint32_t device, CapturedDraw& draw) {
 void FrameCapture::CaptureDeviceDraw(uint32_t device, uint32_t first_index, uint32_t index_count) {
   last_vertex_shader_ = 0;
   if (!has_pending_ || !ValidGuest(device)) return;
+  Timed timed{copying_ms_};
   has_pending_ = false;
   pending_.first_index = first_index;
   pending_.index_count = index_count;
@@ -297,7 +324,8 @@ void FrameCapture::CapturePass(uint32_t device, uint32_t type, uint32_t first_ve
   last_vertex_shader_ = 0;
   has_pending_ = false;
   if (!Enabled() || !ValidGuest(device)) return;
-  CapturedDraw draw = {};
+  Timed timed{copying_ms_};
+  CapturedDraw draw = Spare();
   draw.primitive_type = type;
   draw.first_index = first_vertex;
   draw.vertex_count = vertex_count;
@@ -352,6 +380,10 @@ void FrameCapture::EndFrame() {
                 std::chrono::duration<double, std::milli>(ended - last_end_).count(), last_ms_);
   }
   last_ms_ = std::chrono::duration<double, std::milli>(ended - last_end_).count();
+  if (last_ms_ > 35 && REXCVAR_GET(native_renderer)) {
+    REXLOG_INFO("NativeCapture: a frame took the game {:.0f} ms, {:.0f} of it waiting for the renderer", last_ms_,
+                std::chrono::duration<double, std::milli>(ended - came).count());
+  }
   last_end_ = ended;
   building_.ramp = GammaRamp();
   const auto now = std::chrono::steady_clock::now();
@@ -397,7 +429,14 @@ void FrameCapture::EndFrame() {
   // A whole one the renderer has not taken yet stays.
   if (!(frame_ready_ && completed_.whole && !building_.whole)) std::swap(completed_, building_);
   frame_ready_ = true;
+  copied_ms_ += std::exchange(copying_ms_, 0);
   frame_ended_.notify_all();
+  lock.unlock();
+  // The last on top: each draw of the next frame gets the memory of its like.
+  spare_.clear();
+  for (auto* draws : {&building_.passes, &building_.draws}) {
+    spare_.insert(spare_.end(), std::make_move_iterator(draws->rbegin()), std::make_move_iterator(draws->rend()));
+  }
   building_.Clear();
 }
 

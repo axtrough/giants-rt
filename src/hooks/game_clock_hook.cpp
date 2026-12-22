@@ -47,6 +47,9 @@ using Clock = std::chrono::steady_clock;
 double g_game_time = 0.0;
 uint32_t g_frames = 0;
 Clock::time_point g_since{};
+// Of the frame before, and since when the game's time goes at less than a fifth of its speed.
+Clock::time_point g_frame{}, g_slow_since{};
+float g_scale = 1.0f;  // what the game's world is slowed to, as last asked
 
 }  // namespace
 
@@ -57,7 +60,16 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
   }
   const auto now = Clock::now();
   if (g_since == Clock::time_point{}) g_since = now;
-  g_game_time += f0.f64 > f13.f64 ? f0.f64 : f13.f64;
+  const double step = f0.f64 > f13.f64 ? f0.f64 : f13.f64;
+  g_game_time += step;
+  const bool slow = g_frame != Clock::time_point{} && step < 0.2 * std::chrono::duration<double>(now - g_frame).count();
+  if (slow && g_slow_since == Clock::time_point{}) g_slow_since = g_frame;
+  if (!slow && g_slow_since != Clock::time_point{}) {
+    const double lasted = std::chrono::duration<double>(now - g_slow_since).count();
+    if (lasted > 0.1) REXLOG_INFO("Game clock: all but stood still for {:.2f} s", lasted);
+    g_slow_since = {};
+  }
+  g_frame = now;
   ++g_frames;
   const double real = std::chrono::duration<double>(now - g_since).count();
   if (real >= 5.0) {
@@ -70,6 +82,16 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
     g_frames = 0;
     g_since = now;
   }
+}
+
+// At 0x8223C760, where sub_8223C6C0 hands out how much the world is slowed (f0), after everything that slows it was
+// asked; r11: whether it stands still. Logs each change: shields and bombs froze the world (2026-12-22).
+void GameTimeScaleHook(PPCRegister& f0, PPCRegister& r11) {
+  const float scale = r11.u32 & 0xFF ? 0.0f : float(f0.f64);
+  if (scale == g_scale) return;
+  // shortcut: slow motion that eases in and out is logged at each tenth; log all if a curve is in question.
+  if (int(scale * 10) != int(g_scale * 10)) REXLOG_INFO("Game clock: the world goes at {:.2f} of its speed", scale);
+  g_scale = scale;
 }
 
 // At 0x8223C70C, the store that raises a step shorter than the minimum (f13 = half the nominal 1/60

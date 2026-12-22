@@ -215,6 +215,14 @@ name = "PhysicsStepMinimumHook"
 registers = ["f0", "f13"]
 jump_address_on_true = 0x8223C720
 
+# 0x8223C760 is where the same function hands out how much the world is slowed, once everything that slows it was
+# asked (object at 0x8267345C): f0, stored next, and in r11 whether it stands still. GameTimeScaleHook only logs changes.
+# Found 2026-12-22 in the generated code.
+[[midasm_hook]]
+address = 0x8223C760
+name = "GameTimeScaleHook"
+registers = ["f0", "r11"]
+
 # 0x82198530, 0x82198580, 0x82199988 and 0x821999B0 are the calls of the scene camera's set-up
 # (every frame with the camera's FOV; every frame 40 degrees wider; every third frame) to the
 # perspective builder sub_822D0240(r3 = projection matrix, f1 = horizontal FOV, f2 = vertical FOV,
@@ -284,6 +292,15 @@ registers = ["r3"]
 address = 0x8218EE10
 name = "SceneHeightResultHook"
 registers = ["r3"]
+
+# sub_821CC278 returns how opaque an object is at its distance from the camera (r4): 1 up to 0.9 of its own fade
+# distance (+208, in feet), 0 from there on; its two callers (sub_821ABDA8, sub_82210998) multiply the object's opacity
+# by it. 0x821CC31C turns the feet into metres (f0 = 0.3048). DrawDistanceHook (src/hooks/scene_size_hook.cpp)
+# multiplies f0 by draw_distance. Found 2026-12-22 in the generated code.
+[[midasm_hook]]
+address = 0x821CC31C
+name = "DrawDistanceHook"
+registers = ["f0"]
 
 # The EDRAM plan for a scene larger than the 360's (GiantsRecomp #30), as Swap Force's two hooks of
 # the same name. Giants allocates EDRAM per render pass only (Swap Force's frame planner heap isn't

@@ -98,8 +98,29 @@ class NativeShadows {
  private:
   template <typename T>
   using ComPtr = Microsoft::WRL::ComPtr<T>;
+  // A place in one of a pool's big buffers. A buffer of its own for each mesh was a call into the kernel to make and to
+  // free it: hundreds of them at once, in a new part of a level, were a freeze.
+  struct Piece {
+    ID3D12Resource* buffer = nullptr;
+    UINT64 at = 0, bytes = 0;
+    uint8_t* mapped = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS address = 0;
+    explicit operator bool() const { return buffer; }
+  };
+  using Unused = std::map<UINT64, UINT64>;  // where, how long
+  struct Pool {
+    D3D12_HEAP_TYPE heap;
+    D3D12_RESOURCE_STATES state;
+    D3D12_RESOURCE_FLAGS flags;
+    struct Block {
+      ComPtr<ID3D12Resource> resource;
+      uint8_t* mapped = nullptr;
+      Unused unused;
+    };
+    std::vector<Block> blocks;  // shortcut: never freed; the most a level has needed, tens of MB.
+  };
   struct Mesh {
-    ComPtr<ID3D12Resource> data, structure;  // positions, indices, then what belongs in triangles_
+    Piece data, structure;  // positions, indices, then what belongs in triangles_
     uint64_t scratch_size = 0;
     D3D12_RAYTRACING_GEOMETRY_DESC geometry = {};
     uint32_t triangles = 0, triangle_bytes = 0;  // its place in triangles_
@@ -140,15 +161,18 @@ class NativeShadows {
   D3D12_GPU_VIRTUAL_ADDRESS Put(Buffer (&buffers)[2], const void* data, size_t bytes);
   void AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask);
   void AddCaster(const Mesh& mesh, const float view_from_model[16]);
-  void AddInstance(ID3D12Resource* structure, const float view_from_model[16], UINT mask);
+  void AddInstance(D3D12_GPU_VIRTUAL_ADDRESS structure, const float view_from_model[16], UINT mask);
   // The level's meshes, seen or not.
   void AddLevel(const float view_from_world[16]);
   void Split();
   // A ball around something that glows, for rays to aim at: x, y, z, radius, as in the shader.
   void AddLamp(const std::array<float, 4>& ball, const float glow[3]);
-  // A piece of triangles_ and back. False: there is none that big.
-  bool Take(uint32_t bytes, uint32_t& at);
-  void Return(const Mesh& mesh);
+  // A piece and back. False: there is none that big.
+  static bool Take(Unused& unused, UINT64 bytes, UINT64& at);
+  static void Return(Unused& unused, UINT64 at, UINT64 bytes);
+  Piece Take(Pool& pool, UINT64 bytes);
+  // To be used again once the GPU is done with it.
+  void Retire(Pool& pool, Piece& piece);
   void Build(ID3D12GraphicsCommandList4* list,
              const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs,
              D3D12_GPU_VIRTUAL_ADDRESS target, UINT64& scratch_at);
@@ -173,12 +197,16 @@ class NativeShadows {
   ComPtr<ID3D12Resource> cells_;  // the light all over the level, see Cell in the shader
   uint64_t last_traced_ = 0;
   ComPtr<ID3D12Resource> triangles_;        // of the meshes that keep their shape, 16 bytes each
-  std::map<uint32_t, uint32_t> unused_;     // pieces of it: where, how long
+  Unused unused_;                           // pieces of it
+  Pool uploads_ = {D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, {}};
+  Pool structures_ = {D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                      D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, {}};
 
   // The GPU still draws a frame while the next one is put together: what the CPU writes is there twice, and what it
   // lets go of stays until both are done.
   UINT turn_ = 0;
   std::vector<ComPtr<ID3D12Resource>> retired_[2];
+  std::vector<std::pair<Pool*, Piece>> retired_pieces_[2];
   void Retire(Mesh& mesh);
 
   uint64_t frame_ = 0;
@@ -189,7 +217,7 @@ class NativeShadows {
   struct {
     std::vector<uint64_t> keys;
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry;
-    ComPtr<ID3D12Resource> structure;
+    Piece structure;
     uint64_t scratch_size = 0;
     bool built = false;
   } merged_;

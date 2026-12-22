@@ -699,8 +699,12 @@ void Mirror(uint2 pixel, float w) {
     const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(k & 1, k >> 1 & 1), 0));
     const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
     const float3 direction = Around(straight, Random(uint3(pixel, worn ? number * 32 + k : k)).xy, worn ? 0.15 : 0.03);
-    const Surface hit = Nearest(origin, direction, 0);
+    Surface hit = Nearest(origin, direction, 0);
     float3 light = Sprites(origin, direction, hit.along);
+    if (worn && !moving) {  // floors and rails are rough: the glow of a figure's eyes lay on them as a sharp yellow spot
+      hit.glow = min(hit.glow, 0.25);
+      light = min(light, 0.25);
+    }
     if (hit.along > 0) {
       light += Leaving(hit, origin + direction * hit.along);
     } else {

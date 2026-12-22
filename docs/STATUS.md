@@ -1168,3 +1168,20 @@ above and docs/roadmap.md.
   junkyard movie, an NPC sunk in the bridge, the storm level's frame rate, hard seams between stones.
 - XeSS Frame Generation 1.3.1 starts on an RX 9070 XT in a test program of its own. No picture has been shown with it, and the
   test crashed in three of four runs when its swap chain was released.
+
+## 2026-12-22, night: the picture that stood still while the game went on
+
+- **Seen live, the fault (logs 193, 194):** after a push, a pickup or with the shield up an old picture of the scene stayed on
+  the screen for some seconds, with live effects over it. Six of eight scenes saved with F7 came out black in the replay.
+- **Cause:** the scene has two textures that change places when something reads the scene so far. Two glowing particles with a
+  glowing mesh between them changed them twice, so the picture of an earlier frame was taken for the newest and copied over it
+  (native-renderer.md, "Two textures for the scene").
+- **Seen live, fixed (log 195):** the player finds it gone. In the replays all eight scenes are right, the cave's to the last
+  bit, and the ship's has a purple cloud back that was missing.
+- **Seen live, the stops when hitting things:** with the game's semaphores taken without a call to the kernel
+  (semaphore_hook.cpp) and the shadows' memory taken from blocks, log 195 has two stops in 3 minutes of play after the first
+  minute, 698 and 124 ms, both in the game and not explained. Log 193 had many of 27 to 61 ms.
+- **Built, not confirmed by eye:** draw distance as a setting (4 times the game's own), a cap on the glow of eyes mirrored in
+  worn metal.
+- **Open:** surfaces jitter with the shield up. After the native renderer is switched off, parts of the emulated picture can be
+  old or missing: what the game draws only once is skipped while the other renderer shows.

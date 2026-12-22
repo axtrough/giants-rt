@@ -37,6 +37,10 @@
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 
+REXCVAR_DEFINE_INT32(draw_distance, 4, "Graphics",
+                     "How many times further away than on the console things stay before they fade out: 1 as on the "
+                     "console").range(1, 16);
+
 REXCVAR_DEFINE_STRING(scene_size, "1280x720", "Graphics",
                       "Draw the 3D scene at this size instead of the Xbox 360's "
                       "1000x600, e.g. 1280x720. Needs the larger emulated EDRAM, which it turns on "
@@ -136,6 +140,10 @@ void EdramDepthBaseHook(PPCRegister& r9, PPCRegister& r11) {
     REXLOG_INFO("Scene size: depth surface of {} tiles at EDRAM tile {} of {}", r11.u32, r9.u32, tiles);
   }
 }
+
+// At 0x821CC31C (fmuls f13,f13,f0 in sub_821CC278): f13 = the distance in feet at which an object has faded out, f0 =
+// metres in a foot. An object without one (0) keeps none.
+void DrawDistanceHook(PPCRegister& f0) { f0.f64 *= REXCVAR_GET(draw_distance); }
 
 // loc_82193A60: r5 = the scene's height, the screen's but at most 600.
 void SceneHeightHook(PPCRegister& r5) {

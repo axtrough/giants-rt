@@ -2850,7 +2850,8 @@ void Renderer::Render(CapturedFrame& frame) {
   turn_ ^= 1;
   allocators_[turn_]->Reset();
   list_->Reset(allocators_[turn_].Get(), nullptr);
-  uploads_[turn_].clear();
+  // On another thread: freeing one takes the driver up to milliseconds, and a new place leaves dozens.
+  if (!uploads_[turn_].empty()) std::thread([old = std::exchange(uploads_[turn_], {})] {}).detach();
   ComPtr<ID3D12Resource>& geometry = geometries_[turn_];
   uint8_t*& geometry_data = geometry_mapped_[turn_];
   UINT64& geometry_size = geometry_sizes_[turn_];
@@ -3859,8 +3860,10 @@ void Renderer::Render(CapturedFrame& frame) {
   };
   // The scene, smoothed and as big as the window, into kDone.
   bool resolved = false;
+  bool old[kPlaces] = {};  // the copy is newer: see Swap
   auto resolve = [&] {
     resolved = true;
+    if (std::exchange(old[kScene], false)) Restore(kScene);
     const auto now = std::chrono::steady_clock::now();
     if (scaled) {
       const D3D12_RESOURCE_STATES drawn_into = D3D12_RESOURCE_STATE_RENDER_TARGET, depth_written = D3D12_RESOURCE_STATE_DEPTH_WRITE;
@@ -3892,7 +3895,6 @@ void Renderer::Render(CapturedFrame& frame) {
   bool over = false;
   bool changed[kPlaces];  // since it was copied
   std::fill_n(changed, kPlaces, true);
-  bool old[kPlaces] = {};  // the copy is newer: see Swap
   auto draw_there = [&](UINT where, bool covers) {
     if (old[where] && !covers) Restore(where);
     old[where] = false;
@@ -3909,7 +3911,10 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     for (UINT from = 0; from < kPlaces; ++from) {
       if ((mesh.reads >> from & 1) && (pass || from != kScene || !scene_copied) && (changed[from] || (from == kScene && depth_drawn))) {
-        if (from == mesh.place && !mesh.covers) {
+        // Where only its depth is newer the copy is still right. Swapped once more, a picture of some frames ago would be
+        // the copy, and be restored over the scene.
+        if (!changed[from]) {
+        } else if (from == mesh.place && !mesh.covers) {
           Copy(from, false);
         } else {
           Swap(from);
@@ -4095,7 +4100,7 @@ void Renderer::Render(CapturedFrame& frame) {
   last_ms_ = took;
   ++pictures_;
   worst_ms_ = std::max(worst_ms_, took);
-  if (took > 250) {
+  if (took > 25) {
     cpu_part("the end");
     std::sort(cpu_parts.rbegin(), cpu_parts.rend());
     std::string text;
@@ -4121,9 +4126,10 @@ void Renderer::Render(CapturedFrame& frame) {
   REXLOG_INFO("NativeRenderer: {:.1f} pictures a second, {:.1f} ms the slowest",
               pictures_ / std::chrono::duration<double>(now - last_report_).count(), worst_ms_);
   std::string parts;
-  const auto [waited, made] = native_capture::FrameCapture::Get().GameTimes();
+  const auto [waited, made, copied] = native_capture::FrameCapture::Get().GameTimes();
   part_ms_["the game"] = made;
   part_ms_["the game waiting for this"] = waited;
+  part_ms_["the game copying for this"] = copied;
   for (const auto& [part, ms] : part_ms_) {
     char text[64];
     std::snprintf(text, sizeof(text), "%s%s %.2f", parts.empty() ? "" : ", ", part.c_str(), ms / pictures_);

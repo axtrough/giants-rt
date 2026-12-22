@@ -6,6 +6,7 @@
 // with every draw's vertex data, index data, matrices and texture info. NativeFrameEndHook, at the
 // game's VdSwap call, completes the frame for the renderer to take.
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <condition_variable>
@@ -137,16 +138,19 @@ class FrameCapture {
   void EndFrame();
 
   // The renderer reads this. Lock, copy, unlock.
-  double waited_ms_ = 0, made_ms_ = 0;  // of the game: for the renderer, and for all the rest, since the last look
-  std::pair<double, double> GameTimes() {
+  // Of the game, since the last look: for the renderer, for all the rest, and the part of that spent here on copies.
+  double waited_ms_ = 0, made_ms_ = 0, copied_ms_ = 0;
+  std::array<double, 3> GameTimes() {
     std::lock_guard lock(mutex_);
-    return {std::exchange(waited_ms_, 0), std::exchange(made_ms_, 0)};
+    return {std::exchange(waited_ms_, 0), std::exchange(made_ms_, 0), std::exchange(copied_ms_, 0)};
   }
   bool TakeFrame(CapturedFrame& out, int milliseconds = 5);
 
  private:
   // The device's state into the draw. Returns the physical address of the vertex shader.
   uint32_t ReadDevice(uint32_t device_guest, CapturedDraw& draw);
+  // An empty draw with the memory of one the renderer is done with: 17 MB a frame would be new pages each time.
+  CapturedDraw Spare();
 
   std::mutex mutex_;
   std::condition_variable frame_ended_;
@@ -157,6 +161,8 @@ class FrameCapture {
   uint64_t last_whole_ = 0;  // the number of the last frame drawn whole
   bool whole_asked_ = false;
 
+  std::vector<CapturedDraw> spare_;  // game thread
+  double copying_ms_ = 0;            // of this frame (game thread)
   CapturedDraw pending_;  // the geometry whose D3D draw comes next (game thread)
   bool has_pending_ = false;
   CapturedDraw* last_ = nullptr;  // the last captured draw, for its vertex shader (game thread)

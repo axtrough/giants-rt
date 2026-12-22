@@ -251,9 +251,9 @@ bool NativeShadows::Fit(Buffer& buffer, UINT64 size, D3D12_HEAP_TYPE heap, D3D12
 }
 
 void NativeShadows::Retire(Mesh& mesh) {
-  Return(mesh);
-  retired_[turn_].push_back(std::move(mesh.data));
-  retired_[turn_].push_back(std::move(mesh.structure));
+  Return(unused_, mesh.triangles, mesh.triangle_bytes);
+  Retire(uploads_, mesh.data);
+  Retire(structures_, mesh.structure);
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS NativeShadows::Put(Buffer (&buffers)[2], const void* data, size_t bytes) {
@@ -381,34 +381,65 @@ void NativeShadows::Regenerate(bool on) {
   if (on) denoiser_ = Load<NativeDenoiser>(device_.Get(), width_ / 2, height_ / 2);
 }
 
-bool NativeShadows::Take(uint32_t bytes, uint32_t& at) {
-  const auto piece = std::find_if(unused_.begin(), unused_.end(), [&](const auto& p) { return p.second >= bytes; });
-  if (piece == unused_.end()) return false;
+bool NativeShadows::Take(Unused& unused, UINT64 bytes, UINT64& at) {
+  const auto piece = std::find_if(unused.begin(), unused.end(), [&](const auto& p) { return p.second >= bytes; });
+  if (piece == unused.end()) return false;
   at = piece->first;
-  const uint32_t left = piece->second - bytes;
-  unused_.erase(piece);
-  if (left) unused_[at + bytes] = left;
+  const UINT64 left = piece->second - bytes;
+  unused.erase(piece);
+  if (left) unused[at + bytes] = left;
   return true;
 }
 
-void NativeShadows::Return(const Mesh& mesh) {
-  if (!mesh.triangle_bytes) return;
-  auto piece = unused_.emplace(mesh.triangles, mesh.triangle_bytes).first;
-  if (const auto next = std::next(piece); next != unused_.end() && piece->first + piece->second == next->first) {
+void NativeShadows::Return(Unused& unused, UINT64 at, UINT64 bytes) {
+  if (!bytes) return;
+  auto piece = unused.emplace(at, bytes).first;
+  if (const auto next = std::next(piece); next != unused.end() && piece->first + piece->second == next->first) {
     piece->second += next->second;
-    unused_.erase(next);
+    unused.erase(next);
   }
-  if (piece == unused_.begin()) return;
+  if (piece == unused.begin()) return;
   if (const auto before = std::prev(piece); before->first + before->second == piece->first) {
     before->second += piece->second;
-    unused_.erase(piece);
+    unused.erase(piece);
   }
+}
+
+NativeShadows::Piece NativeShadows::Take(Pool& pool, UINT64 bytes) {
+  constexpr UINT64 kBlock = 64 << 20;
+  bytes = (bytes + 255) & ~UINT64(255);  // structures begin at multiples of 256
+  Piece piece;
+  piece.bytes = bytes;
+  auto block = std::find_if(pool.blocks.begin(), pool.blocks.end(), [&](auto& b) { return Take(b.unused, bytes, piece.at); });
+  if (block == pool.blocks.end()) {
+    const UINT64 size = (bytes + kBlock - 1) / kBlock * kBlock;
+    Pool::Block made = {Create(size, pool.heap, pool.state, pool.flags)};
+    if (!made.resource) return {};
+    if (pool.heap == D3D12_HEAP_TYPE_UPLOAD && FAILED(made.resource->Map(0, nullptr, reinterpret_cast<void**>(&made.mapped)))) return {};
+    made.unused[0] = size;
+    pool.blocks.push_back(std::move(made));
+    block = std::prev(pool.blocks.end());
+    Take(block->unused, bytes, piece.at);
+  }
+  piece.buffer = block->resource.Get();
+  piece.mapped = block->mapped ? block->mapped + piece.at : nullptr;
+  piece.address = piece.buffer->GetGPUVirtualAddress() + piece.at;
+  return piece;
+}
+
+void NativeShadows::Retire(Pool& pool, Piece& piece) {
+  if (piece) retired_pieces_[turn_].push_back({&pool, std::exchange(piece, {})});
 }
 
 void NativeShadows::Begin() {
   ++frame_;
   turn_ ^= 1;
   retired_[turn_].clear();
+  for (const auto& [pool, piece] : retired_pieces_[turn_]) {
+    const auto block = std::find_if(pool->blocks.begin(), pool->blocks.end(), [&](const auto& b) { return b.resource.Get() == piece.buffer; });
+    Return(block->unused, piece.at, piece.bytes);
+  }
+  retired_pieces_[turn_].clear();
   // Level meshes stay, see AddUnseen.
   std::erase_if(meshes_, [&](const auto& entry) {
     const bool old = !entry.second->level && entry.second->last_frame + 60 < frame_;
@@ -436,12 +467,12 @@ void NativeShadows::AddLamp(const std::array<float, 4>& ball, const float glow[3
 }
 
 void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask) {
-  AddInstance(mesh.structure.Get(), view_from_model, mask);
+  AddInstance(mesh.structure.address, view_from_model, mask);
   AddCaster(mesh, view_from_model);
 }
 
 // Its casters are the next ones to be added.
-void NativeShadows::AddInstance(ID3D12Resource* structure, const float view_from_model[16], UINT mask) {
+void NativeShadows::AddInstance(D3D12_GPU_VIRTUAL_ADDRESS structure, const float view_from_model[16], UINT mask) {
   D3D12_RAYTRACING_INSTANCE_DESC instance = {};
   for (int row = 0; row < 3; ++row) {  // the game multiplies row vectors, Direct3D columns
     for (int column = 0; column < 4; ++column) {
@@ -450,7 +481,7 @@ void NativeShadows::AddInstance(ID3D12Resource* structure, const float view_from
   }
   instance.InstanceID = UINT(casters_.size());
   instance.InstanceMask = mask;
-  instance.AccelerationStructure = structure->GetGPUVirtualAddress();
+  instance.AccelerationStructure = structure;
   instances_.push_back(instance);
 }
 
@@ -479,7 +510,7 @@ void NativeShadows::Split() {
   for (uint64_t key : merged_.keys) {
     if (const auto it = meshes_.find(key); it != meshes_.end()) it->second->merged = false;
   }
-  if (merged_.structure) retired_[turn_].push_back(std::move(merged_.structure));
+  Retire(structures_, merged_.structure);
   merged_ = {};
 }
 
@@ -509,16 +540,14 @@ void NativeShadows::AddLevel(const float view_from_world[16]) {
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info;
     device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
     merged_.scratch_size = info.ScratchDataSizeInBytes;
-    merged_.structure = Create(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-                               D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    merged_.structure = Take(structures_, info.ResultDataMaxSizeInBytes);
     if (!merged_.structure) Split();
     last_new_ = frame_;
     REXLOG_INFO("NativeShadows: {} level meshes in one structure of {} KB", merged_.keys.size(),
                 info.ResultDataMaxSizeInBytes >> 10);
   }
   if (merged_.structure) {
-    AddInstance(merged_.structure.Get(), view_from_world, kLevelMask);
+    AddInstance(merged_.structure.address, view_from_world, kLevelMask);
     for (uint64_t key : merged_.keys) AddCaster(*meshes_.at(key), view_from_world);
   }
   for (const auto& [key, mesh] : meshes_) {
@@ -553,12 +582,13 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
     const std::vector<uint32_t> surfaces = Surfaces(draw, indices, positions.data(), look.fades, look.cut < 0);
     mesh->triangles_at = (vertex_bytes + indices.size() * 2 + 15) & ~size_t(15);
     // shortcut: with no room left a mesh casts no shadow; that takes eight million triangles.
-    if (!Take(uint32_t(surfaces.size() * 4), mesh->triangles)) return;
+    UINT64 place;
+    if (!Take(unused_, surfaces.size() * 4, place)) return;
+    mesh->triangles = uint32_t(place);
     mesh->triangle_bytes = uint32_t(surfaces.size() * 4);
-    mesh->data = Create(mesh->triangles_at + mesh->triangle_bytes, D3D12_HEAP_TYPE_UPLOAD,
-                        D3D12_RESOURCE_STATE_GENERIC_READ);
-    uint8_t* mapped;
-    if (!mesh->data || FAILED(mesh->data->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return;
+    mesh->data = Take(uploads_, mesh->triangles_at + mesh->triangle_bytes);
+    if (!mesh->data) return;
+    uint8_t* const mapped = mesh->data.mapped;
     float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
     for (size_t i = 0; i < positions.size(); ++i) {
       low[i % 3] = std::min(low[i % 3], positions[i]);
@@ -569,17 +599,14 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
     std::copy_n(low, 3, mesh->low);
     std::copy_n(high, 3, mesh->high);
     std::memcpy(mapped + vertex_bytes, indices.data(), indices.size() * 2);
-    mesh->data->Unmap(0, nullptr);
     mesh->geometry = Geometry(draw.vertex_count, UINT(indices.size()), look.cut > 0);
-    mesh->geometry.Triangles.VertexBuffer.StartAddress = mesh->data->GetGPUVirtualAddress();
-    mesh->geometry.Triangles.IndexBuffer = mesh->data->GetGPUVirtualAddress() + vertex_bytes;
+    mesh->geometry.Triangles.VertexBuffer.StartAddress = mesh->data.address;
+    mesh->geometry.Triangles.IndexBuffer = mesh->data.address + vertex_bytes;
     const auto inputs = Inputs(&mesh->geometry, 1, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info;
     device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
     mesh->scratch_size = info.ScratchDataSizeInBytes;
-    mesh->structure = Create(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-                             D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    mesh->structure = Take(structures_, info.ResultDataMaxSizeInBytes);
     mesh->address = address;
     mesh->bytes = uint32_t(draw.vertex_data.size());
     mesh->content = content;
@@ -766,9 +793,10 @@ void NativeShadows::AddUnseen(const float view_from_world[16], const float world
     return size_t(mesh.address) + mesh.bytes > 0x20000000u ||
            Content(memory + mesh.address, mesh.bytes) != mesh.content;
   };
+  // A quarter of them each frame: reading them all is megabytes of the game's memory.
   std::erase_if(meshes_, [&](const auto& entry) {
     Mesh& mesh = *entry.second;
-    const bool left = mesh.level && mesh.last_frame != frame_ && (whole || gone(mesh));
+    const bool left = mesh.level && mesh.last_frame != frame_ && (whole || ((entry.first ^ frame_) % 4 == 0 && gone(mesh)));
     if (left && mesh.merged) Split();
     if (left) Retire(mesh);
     return left;
@@ -869,7 +897,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     if (!indices || !Fit(skinned_structure_, info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, kStructure)) return;
     scratch += (info.ScratchDataSizeInBytes + 255) & ~UINT64(255);
     Mesh all;
-    all.structure = skinned_structure_.resource;
+    all.structure.address = skinned_structure_.resource->GetGPUVirtualAddress();
     AddInstance(all, kIdentity, kMovingMask);
     casters_.pop_back();  // each has its own
     casters_.insert(casters_.end(), skinned_casters_.begin(), skinned_casters_.end());
@@ -887,7 +915,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     if (!corners || !Fit(sprite_structure_, info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, kStructure)) return;
     scratch += (info.ScratchDataSizeInBytes + 255) & ~UINT64(255);
     Mesh all;
-    all.structure = sprite_structure_.resource;
+    all.structure.address = sprite_structure_.resource->GetGPUVirtualAddress();
     AddInstance(all, kIdentity, kSpriteMask);
     casters_.pop_back();
     casters_.insert(casters_.end(), sprite_casters_.begin(), sprite_casters_.end());
@@ -916,15 +944,15 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   bool copied = false;
   for (const auto& [key, mesh] : meshes_) {
     if (mesh->built || !mesh->structure) continue;
-    list->CopyBufferRegion(triangles_.Get(), mesh->triangles, mesh->data.Get(), mesh->triangles_at, mesh->triangle_bytes);
+    list->CopyBufferRegion(triangles_.Get(), mesh->triangles, mesh->data.buffer, mesh->data.at + mesh->triangles_at, mesh->triangle_bytes);
     copied = true;
     Build(list, Inputs(&mesh->geometry, 1, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
-          mesh->structure->GetGPUVirtualAddress(), scratch_at);
+          mesh->structure.address, scratch_at);
     mesh->built = true;
   }
   if (merged_.structure && !merged_.built) {
     Build(list, Inputs(merged_.geometry.data(), merged_.geometry.size(), D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
-          merged_.structure->GetGPUVirtualAddress(), scratch_at);
+          merged_.structure.address, scratch_at);
     merged_.built = true;
   }
   if (skinned.NumDescs) {
