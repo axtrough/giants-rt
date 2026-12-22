@@ -8,7 +8,7 @@ Private repository, work in progress. You bring your own disc; nothing of the ga
 ## Play it
 
 You need Windows 10 or 11, a graphics card with DirectX 12 ray tracing (made and tested on a Radeon RX 9070 XT), your own
-**North American Xbox 360 disc** as an ISO or a folder, and about 30 GB of space.
+**North American Xbox 360 disc** as an ISO or a folder, and about 15 GB of space.
 
 1. Get the code into a short path, such as `C:\giants` (you need access to both private repositories, this one and
    [giants-raytracing](https://github.com/axtrough/giants-raytracing), which holds the SDK):
@@ -17,7 +17,7 @@ You need Windows 10 or 11, a graphics card with DirectX 12 ray tracing (made and
    git clone https://github.com/axtrough/giants-rt.git C:\giants
    ```
 2. Drop your disc (the `.iso`, or its folder) on **`setup.bat`**. It tells you which tools are missing and how to install them,
-   gets the libraries, checks the disc and builds the game. The first time takes long; stopped in between, just run it again.
+   gets the libraries, checks the disc and builds the game. The first time took 6 minutes on a fast PC, longer on others; stopped in between, just run it again.
 3. Start **`play.bat`**.
 
 To update: `git pull`, then `setup.bat` again.
