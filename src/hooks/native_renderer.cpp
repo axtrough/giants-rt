@@ -230,12 +230,14 @@ float3 Shown(float3 light) { return pow(max(light, 0), 1 / 2.2); }
 float Weight(float3 light) { return dot(light, float3(0.2126, 0.7152, 0.0722)); }
 static float4 around = 0;  // what is mirrored here, linear; alpha 0: nothing was traced
 static float mirror = 0;
+static float reached = 1;  // the share of the open sky's and half the sun's light that gets here, as shown
 // The game's metals and gems are lit by a small picture of a shiny ball, looked up by the normal and
-// multiplied in; its average is the metal's colour. What is really around takes the picture's place. Pictures
-// that are added are sheens and glints of eyes, and one without contrast is a soft sheen: they stay.
+// multiplied in; its average is the metal's colour. What is really around takes the picture's place. One
+// without contrast is a soft sheen and stays. So do those that are added, as glints of eyes and the gloss of
+// skin: as bright as the light that gets there, not darker by the shade once more.
 float4 Mirror(float multiplied, float2 uv) {
   const float4 painted = Fetch(3, uv);
-  if (multiplied < 0.5) return painted;
+  if (multiplied < 0.5) return float4(painted.rgb * reached / max(shade, 0.1), painted.a);
   float3 sum = 0;
   float low = 1, high = 1e-3;
   for (int i = 0; i < 16; ++i) {
@@ -245,7 +247,7 @@ float4 Mirror(float multiplied, float2 uv) {
     low = min(low, Weight(there));
     high = max(high, Weight(there));
   }
-  mirror = smoothstep(0.65, 0.5, low / high);
+  mirror = smoothstep(0.55, 0.48, low / high);  // metals and gems have up to 0.47, the sheen of wood 0.59
   // Matched by eye with the brightness of the game's; shade is multiplied in after it.
   return lerp(painted, float4(sum * 1.3 * Shown(around.rgb) / max(shade, 0.1), painted.a), mirror * around.a);
 }
@@ -299,6 +301,7 @@ float4 main(V v) : SV_Target {
     light = lerp(sky_light.rgb, heap[light_slot].Load(int3(v.position.xy, 0)).rgb, close);
     shade = Shown(light + sun_light.rgb * saturate(dot(surface, to_sun.xyz)) * seen);
     lamp = 0;
+    reached = saturate(Weight(Shown(light + sun_light.rgb * 0.5 * seen)) / Weight(Shown(sky_light.rgb + sun_light.rgb * 0.25)));
     gloss = seen / max(Weight(shade), 0.1);  // shade is multiplied in after it
     relief = seen;
     // shortcut: what all around shines back by comes from where the game has its fill lamps; trace rough
@@ -360,6 +363,24 @@ float4 Show(float4 at : SV_Position) : SV_Target {
   return float4(color, 1);
 }
 )";
+
+// Whether no colour of its vertices is below half grey, which is none: they add light, as on the arrows that
+// show the way, and are no baked shade.
+bool BrightColors(const CapturedDraw& draw) {
+  for (const auto& element : draw.format.elements) {
+    if (element.usage != 4 || element.type != 5) continue;
+    const size_t offset = draw.format.Offset(element, draw.vertex_count), stride = draw.format.Stride(element);
+    for (size_t i = 0; i < draw.vertex_count; ++i) {
+      const size_t at = offset + i * stride;
+      if (at + 4 > draw.vertex_data.size()) return false;
+      for (int k = 1; k < 4; ++k) {
+        if (draw.vertex_data[at + k] < 126) return false;
+      }
+    }
+    return draw.vertex_count > 0;
+  }
+  return false;
+}
 
 // The shaders' cbuffer Draw.
 struct Constants {
@@ -2158,13 +2179,13 @@ void Renderer::Render(CapturedFrame& frame) {
       // Not on what adds or multiplies light, nor on what glows (neither lights nor baked light), nor on the
       // sky, which is a light itself.
       if (draw.depth_offset <= kSkyDepth && (opaque || (blend & 0x1FFF) == 0x0706) &&
-          (pixel.lights >= 0 || colored)) {
+          (pixel.lights >= 0 || (colored && !BrightColors(draw)))) {
         constants.traced = 1;
         if (!opaque || !solid) set_depth(constants);
       }
     }
     const bool level = !std::memcmp(constants.view_from_model, view_from_world, 64);
-    constants.moving = !level;
+    constants.moving = skinned || !level;  // a skinned mesh has its place in its bones
     if (!constants.traced) constants.baked_offset = -1;
 
     // Footprints: painted on the ground, with the sun's shadow and one texture, but not deep in it.
