@@ -12,6 +12,7 @@
 
 #include "../../thirdparty/fidelityfx/api/include/dx12/ffx_api_dx12.h"
 #include "../../thirdparty/fidelityfx/denoisers/include/ffx_denoiser.h"
+#include "../../thirdparty/fidelityfx/framegeneration/include/ffx_framegeneration.h"
 #include "../../thirdparty/fidelityfx/radiancecache/include/ffx_radiancecache.h"
 #include "../../thirdparty/fidelityfx/upscalers/include/ffx_upscale.h"
 
@@ -191,6 +192,100 @@ bool NativeCache::Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame) 
   const auto result = Ffx().dispatch(&context_, &desc.header);
   if (result != FFX_API_RETURN_OK) REXLOG_ERROR("NativeCache: dispatch failed, error {}", uint32_t(result));
   return result == FFX_API_RETURN_OK;
+}
+
+bool NativeGenerator::Initialize(ID3D12Device* device, UINT width, UINT height, UINT out_width, UINT out_height,
+                                 DXGI_FORMAT format, bool hdr) {
+  Release();
+  if (!Ffx()) {
+    REXLOG_WARN("NativeGenerator: no frame generation, amd_fidelityfx_loader_dx12.dll is not beside the program");
+    return false;
+  }
+  ffxCreateContextDescFrameGenerationVersion version = {};
+  version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
+  version.version = FFX_FRAMEGENERATION_VERSION;
+  ffxCreateBackendDX12Desc backend = {};
+  backend.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, &version.header};
+  backend.device = device;
+  ffxCreateContextDescFrameGeneration desc = {};
+  desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, &backend.header};
+  desc.flags = hdr ? FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE : 0;
+  desc.displaySize = {out_width, out_height};
+  desc.maxRenderSize = {width, height};
+  desc.backBufferFormat = ffxApiGetSurfaceFormatDX12(format);
+  if (const auto result = Ffx().create(&context_, &desc.header, nullptr); result != FFX_API_RETURN_OK) {
+    REXLOG_WARN("NativeGenerator: no frame generation, error {}", uint32_t(result));
+    context_ = nullptr;
+    return false;
+  }
+  width_ = width;
+  height_ = height;
+  out_width_ = out_width;
+  out_height_ = out_height;
+  hdr_ = hdr;
+  ffxQueryGetProviderVersion provider = {};
+  provider.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
+  const bool known = Ffx().query(&context_, &provider.header) == FFX_API_RETURN_OK && provider.versionName;
+  REXLOG_INFO("NativeGenerator: FSR Frame Generation {}, {}x{} for {}x{}", known ? provider.versionName : "(unknown)", width,
+              height, out_width, out_height);
+  return true;
+}
+
+void NativeGenerator::Release() {
+  if (context_) Ffx().destroy(&context_, nullptr);
+  context_ = nullptr;
+}
+
+bool NativeGenerator::Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame) {
+  if (!context_) return false;
+  ++number_;
+  auto done = [](const char* what, ffxReturnCode_t result) {
+    if (result != FFX_API_RETURN_OK) REXLOG_ERROR("NativeGenerator: {} failed, error {}", what, uint32_t(result));
+    return result == FFX_API_RETURN_OK;
+  };
+  const FfxApiRect2D all = {0, 0, int32_t(out_width_), int32_t(out_height_)};
+  ffxConfigureDescFrameGeneration setup = {};
+  setup.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+  setup.frameGenerationEnabled = true;
+  setup.flags = FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
+  setup.generationRect = all;
+  setup.frameID = number_;
+  // shortcut: no HUDLessColor, texts over a moving scene can wobble; a picture before the interface would mend that.
+  if (!done("setup", Ffx().configure(&context_, &setup.header))) return false;
+
+  ffxDispatchDescFrameGenerationPrepareV2 scene = {};
+  scene.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;
+  scene.frameID = number_;
+  scene.commandList = list;
+  scene.renderSize = {width_, height_};
+  scene.jitterOffset = {frame.jitter[0], frame.jitter[1]};
+  scene.motionVectorScale = {float(width_), float(height_)};
+  scene.frameTimeDelta = frame.milliseconds;
+  scene.reset = frame.reset;
+  scene.cameraNear = frame.near_plane;
+  scene.cameraFar = frame.far_plane;
+  scene.cameraFovAngleVertical = frame.field_of_view;
+  scene.viewSpaceToMetersFactor = 1;
+  scene.depth = ffxApiGetResourceDX12(frame.depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+  scene.motionVectors = ffxApiGetResourceDX12(frame.motion, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+  std::copy_n(frame.world_from_view, 3, scene.cameraRight);
+  std::copy_n(frame.world_from_view + 4, 3, scene.cameraUp);
+  for (int k = 0; k < 3; ++k) scene.cameraForward[k] = -frame.world_from_view[8 + k];
+  std::copy_n(frame.world_from_view + 12, 3, scene.cameraPosition);
+  if (!done("the scene", Ffx().dispatch(&context_, &scene.header))) return false;
+
+  ffxDispatchDescFrameGeneration desc = {};
+  desc.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;
+  desc.commandList = list;
+  desc.presentColor = ffxApiGetResourceDX12(frame.picture, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+  desc.outputs[0] = ffxApiGetResourceDX12(frame.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+  desc.numGeneratedFrames = 1;
+  desc.reset = frame.reset;
+  desc.backbufferTransferFunction = hdr_ ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+  desc.minMaxLuminance[1] = hdr_ ? 1000.0f : 200.0f;
+  desc.generationRect = all;
+  desc.frameID = number_;
+  return done("the picture", Ffx().dispatch(&context_, &desc.header));
 }
 
 bool NativeDenoiser::Initialize(ID3D12Device* device, UINT width, UINT height) {

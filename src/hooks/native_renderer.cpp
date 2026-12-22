@@ -76,6 +76,9 @@ REXCVAR_DEFINE_BOOL(native_renderer_regeneration, false, "Graphics",
 REXCVAR_DEFINE_DOUBLE(native_renderer_glow, 1, "Graphics",
                       "How much light glowing things give in the native renderer, 1: as measured")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(native_renderer_generation, false, "Graphics",
+                    "AMD FSR Frame Generation: the native renderer shows a picture of its own between each two of the game")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(native_renderer_parallax, true, "Graphics",
                     "The relief of stone and wood shifts with the camera in the native renderer")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -1300,7 +1303,7 @@ class Renderer {
   ComPtr<ID3D12CommandAllocator> allocators_[2];
   struct Submitted {
     const CapturedFrame* frame;
-    ID3D12Resource* handed;
+    ID3D12Resource *handed, *between;  // between: to be shown before it, or none
     std::vector<const char*> parts;
     UINT64 fence;
     UINT turn;
@@ -1349,8 +1352,11 @@ class Renderer {
   ComPtr<ID3D12PipelineState> smooth_, show_, hand_over_;  // into the window's buffers, into handed_
   // Shown in the game's window in turns: the game's GPU work reads one while the next is drawn.
   // shortcut: nothing waits for that work; more of them if the picture tears.
-  static constexpr UINT kHanded = 5;  // two being drawn, two the presenter holds
-  ComPtr<ID3D12Resource> handed_[kHanded];
+  static constexpr UINT kHanded = 6;  // two being drawn, up to three the presenter holds
+  ComPtr<ID3D12Resource> handed_[kHanded], between_[kHanded];
+  std::shared_ptr<Coming<NativeGenerator>> generator_;
+  bool generated_ = false;  // from the last frame on: it knows that one
+  std::chrono::steady_clock::time_point last_generated_;
   UINT next_handed_ = 0;
   bool window_shown_ = false;
   ComPtr<ID3D12Resource> ramp_texture_;
@@ -1375,6 +1381,9 @@ class Renderer {
   NativeShadows shadows_;
   bool has_shadows_ = false;
   float ambient_[4] = {};  // the last seen
+  float ambient_light_[3][3] = {};  // the lamps it was seen with
+  bool ambient_known_ = false;      // for those
+  std::chrono::steady_clock::time_point ambient_seen_;
   std::string last_shot_;
   int pictures_ = 0;  // since the last report
   double worst_ms_ = 0;
@@ -1694,6 +1703,33 @@ void Renderer::Rest() {
 }
 
 void Renderer::SwitchSize() {
+  const int wanted = std::clamp(REXCVAR_GET(native_renderer_fsr), 0, 4);
+  const bool hdr = rex::ui::d3d12::Hdr();
+  if (wanted != fsr_ || hdr != paint_hdr) {
+    Finish();
+    if (hdr != paint_hdr) {
+      paint_hdr = hdr;
+      pipelines_.clear();
+      for (auto& picture : handed_) picture.Reset();
+      for (auto& picture : between_) picture.Reset();
+      if (!MakeShowPipelines()) REXLOG_ERROR("NativeRenderer: no pipelines for {} colours", hdr ? "HDR" : "SDR");
+    }
+    fsr_ = wanted;
+    static constexpr float kTimes[] = {1, 1, 1.5f, 1.7f, 2};
+    UINT width = UINT(kWidth / kTimes[wanted]), height = UINT(kHeight / kTimes[wanted]);
+    upscaler_.Release();
+    if (!wanted || !upscaler_.Initialize(device_.Get(), width, height, kWidth, kHeight)) {
+      width = kWidth;
+      height = kHeight;
+    }
+    if (!MakeTargets(width, height) || (has_shadows_ && !shadows_.Resize(depth_.Get(), width, height))) {
+      REXLOG_ERROR("NativeRenderer: no memory for a scene of {}x{}", width, height);
+    }
+    MakeSamplers();
+    old_known_ = false;
+    generator_.reset();
+  }
+  // After it: the networks load on another thread, and only one thing at a time may be asked of AMD's library.
   if (const bool on = REXCVAR_GET(native_renderer_regeneration); has_shadows_ && on != regeneration_) {
     Finish();
     regeneration_ = on;
@@ -1704,29 +1740,12 @@ void Renderer::SwitchSize() {
     caching_ = on;
     shadows_.Cache(on);
   }
-  const int wanted = std::clamp(REXCVAR_GET(native_renderer_fsr), 0, 4);
-  const bool hdr = rex::ui::d3d12::Hdr();
-  if (wanted == fsr_ && hdr == paint_hdr) return;
-  Finish();
-  if (hdr != paint_hdr) {
-    paint_hdr = hdr;
-    pipelines_.clear();
-    for (auto& picture : handed_) picture.Reset();
-    if (!MakeShowPipelines()) REXLOG_ERROR("NativeRenderer: no pipelines for {} colours", hdr ? "HDR" : "SDR");
+  if (const bool on = REXCVAR_GET(native_renderer_generation) && has_shadows_; on != bool(generator_)) {
+    Finish();
+    generator_.reset();
+    if (on) generator_ = Load<NativeGenerator>(device_.Get(), width_, height_, kWidth, kHeight, HandedFormat(), paint_hdr);
+    generated_ = false;
   }
-  fsr_ = wanted;
-  static constexpr float kTimes[] = {1, 1, 1.5f, 1.7f, 2};
-  UINT width = UINT(kWidth / kTimes[wanted]), height = UINT(kHeight / kTimes[wanted]);
-  upscaler_.Release();
-  if (!wanted || !upscaler_.Initialize(device_.Get(), width, height, kWidth, kHeight)) {
-    width = kWidth;
-    height = kHeight;
-  }
-  if (!MakeTargets(width, height) || (has_shadows_ && !shadows_.Resize(depth_.Get(), width, height))) {
-    REXLOG_ERROR("NativeRenderer: no memory for a scene of {}x{}", width, height);
-  }
-  MakeSamplers();
-  old_known_ = false;
 }
 
 bool Renderer::Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
@@ -2337,7 +2356,7 @@ void Renderer::HandOver() {
     for (size_t i = 1; i < parts.size(); ++i) part_ms_[parts[i]] += double(at[i] - at[i - 1]) * 1000 / stamp_frequency_;
     stamps_read_->Unmap(0, nullptr);
   }
-  rex::ui::d3d12::SetOtherPicture(submitted_.front().handed);
+  rex::ui::d3d12::SetOtherPicture(submitted_.front().handed, submitted_.front().between);
   submitted_.pop_front();
 }
 
@@ -2417,13 +2436,32 @@ Renderer::Lights Renderer::FindLights(const CapturedFrame& frame,
     }
     lights.to_light[i][3] = lights.light[i][3] = 0;
   }
-  // Only the shaders that do all the light know the ambient light, in three parts.
+  // Only the shaders that do all the light know the ambient light, in three parts. A character that flashes, as when it
+  // comes in or collects something, has more of it for a second: the level must not flash with it.
+  float seen[3] = {}, least = 1e9f;
   for (const CapturedDraw& draw : frame.draws) {
     if (!in_scene(draw)) continue;
     const Shader& pixel = ShaderOf(draw.pixel_shader, kPixel, draw.booleans);
     if (!pixel.lit || key_of(draw, pixel.lights) != best_key) continue;
-    for (int k = 0; k < 3; ++k) ambient_[k] = constant(draw, 3, k) + constant(draw, 4, k) + constant(draw, 5, k);
-    break;
+    float own[3], sum = 0;
+    for (int k = 0; k < 3; ++k) sum += own[k] = constant(draw, 3, k) + constant(draw, 4, k) + constant(draw, 5, k);
+    if (sum < least) {
+      least = sum;
+      std::copy_n(own, 3, seen);
+    }
+  }
+  for (int i = 0; i < 3; ++i) {
+    for (int k = 0; k < 3; ++k) ambient_known_ &= std::fabs(lights.light[i][k] - ambient_light_[i][k]) < 0.02f;
+    std::copy_n(lights.light[i], 3, ambient_light_[i]);
+  }
+  const auto now = std::chrono::steady_clock::now();
+  const float since = std::min(std::chrono::duration<float>(now - ambient_seen_).count(), 1.0f);
+  ambient_seen_ = now;
+  if (least < 1e9f) {
+    for (int k = 0; k < 3; ++k) {
+      ambient_[k] = ambient_known_ ? std::clamp(seen[k], ambient_[k] - 0.3f * since, ambient_[k] + 0.01f * since) : seen[k];
+    }
+    ambient_known_ = true;
   }
   std::memcpy(lights.ambient, ambient_, sizeof(ambient_));
   return lights;
@@ -3551,6 +3589,13 @@ void Renderer::Render(CapturedFrame& frame) {
     Barrier(depth_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_DEPTH_WRITE);
   }
 
+  auto planes = [&](float& nearest, float& farthest, float& field_of_view) {
+    // depth = to_depth[14] / distance - to_depth[10]; its end is behind the last hundredth, the sky's.
+    nearest = std::max(std::fabs(to_depth[14] / to_depth[10]), 0.001f);
+    const float end = to_depth[14] / (kSkyDepth + to_depth[10]);
+    farthest = end > nearest ? end : nearest * 10000;
+    field_of_view = 2 * std::atan(1 / scene->first->projection[5]);
+  };
   // The scene, smoothed and as big as the window, into kDone.
   bool resolved = false;
   auto resolve = [&] {
@@ -3562,11 +3607,7 @@ void Renderer::Render(CapturedFrame& frame) {
       Barrier(depth_.Get(), depth_written, kReadable);
       Barrier(places_[kDone].Get(), drawn_into, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       NativeUpscaler::Frame what = {places_[kScene].Get(), depth_.Get(), motion_.Get(), places_[kDone].Get()};
-      // depth = to_depth[14] / distance - to_depth[10]; its end is behind the last hundredth, the sky's.
-      what.near_plane = std::max(std::fabs(to_depth[14] / to_depth[10]), 0.001f);
-      const float end = to_depth[14] / (kSkyDepth + to_depth[10]);
-      what.far_plane = end > what.near_plane ? end : what.near_plane * 10000;
-      what.field_of_view = 2 * std::atan(1 / scene->first->projection[5]);
+      planes(what.near_plane, what.far_plane, what.field_of_view);
       what.sharpness = std::clamp(float(REXCVAR_GET(native_renderer_sharpness)), 0.0f, 1.0f);
       what.milliseconds = std::clamp(std::chrono::duration<float, std::milli>(now - last_scene_).count(), 1.0f, 100.0f);
       // Another place, or a cut to another camera.
@@ -3659,7 +3700,7 @@ void Renderer::Render(CapturedFrame& frame) {
   Barrier(target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
   // For the game's window.
   const bool replace = REXCVAR_GET(native_renderer_replace);
-  ID3D12Resource* handed = nullptr;
+  ID3D12Resource *handed = nullptr, *between = nullptr;
   if (replace && drawn) {
     next_handed_ = (next_handed_ + 1) % kHanded;
     ComPtr<ID3D12Resource>& next = handed_[next_handed_];
@@ -3667,13 +3708,20 @@ void Renderer::Render(CapturedFrame& frame) {
       D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
       D3D12_RESOURCE_DESC desc = targets_[0]->GetDesc();
       desc.Format = HandedFormat();
-      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS |
+                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
       if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
                                                      nullptr, IID_PPV_ARGS(&next)))) {
         device_->CreateRenderTargetView(next.Get(), nullptr, TargetView(kHandedTargets + next_handed_));
       }
     }
     handed = next.Get();
+    if (handed && generator_ && !between_[next_handed_]) {
+      const D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = handed->GetDesc();
+      device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                       IID_PPV_ARGS(&between_[next_handed_]));
+    }
   }
   {
     const UINT shown = finished ? kFinal : kDone;
@@ -3691,6 +3739,31 @@ void Renderer::Render(CapturedFrame& frame) {
     if (!replace || (!shot.empty() && shot != last_shot_)) fill(window, show_.Get(), constants);
     if (handed) fill(TargetView(kHandedTargets + next_handed_), hand_over_.Get(), constants);
   }
+
+  // The picture before this one, once it is shown.
+  const bool generating = handed && between_[next_handed_] && generator_ && generator_->ready && lights.found && !view;
+  if (generating) {
+    stamp("bloom and interface");
+    ID3D12Resource* const made = between_[next_handed_].Get();
+    Barrier(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kReadable);
+    Barrier(handed, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    Barrier(made, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    NativeGenerator::Frame what = {depth_.Get(), motion_.Get(), handed, made};
+    planes(what.near_plane, what.far_plane, what.field_of_view);
+    std::copy_n(jitter, 2, what.jitter);
+    const auto shown = std::chrono::steady_clock::now();
+    what.milliseconds = std::clamp(std::chrono::duration<float, std::milli>(shown - last_generated_).count(), 1.0f, 100.0f);
+    last_generated_ = shown;
+    what.world_from_view = world_now_from_view;
+    what.reset = !generated_ || !camera_known || camera_old_from_view[10] < 0.7f;
+    if (generator_->network.Dispatch(list_.Get(), what) && !what.reset) between = made;
+    Barrier(made, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    Barrier(handed, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    Barrier(depth_.Get(), kReadable, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    bind();
+    stamp("the picture between");
+  }
+  generated_ = generating && camera_known;
 
   ComPtr<ID3D12Resource> readback;
   const UINT row_pitch = kWidth * 4;  // a multiple of 256
@@ -3727,7 +3800,7 @@ void Renderer::Render(CapturedFrame& frame) {
                  uint32_t(device_->GetDeviceRemovedReason()));
   }
   queue_->Signal(fence_.Get(), ++fence_value_);
-  submitted_.push_back({&frame, handed, parts_, fence_value_, turn_});
+  submitted_.push_back({&frame, handed, between, parts_, fence_value_, turn_});
   if (readback) {
     Finish();
     SaveShot(shot, readback.Get(), row_pitch);

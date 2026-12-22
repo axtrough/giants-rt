@@ -5,8 +5,35 @@
 // beside the program); FSR 4 where the graphics card has it, else FSR 3.1, as the SDK chooses.
 
 #include <d3d12.h>
+#include <wrl/client.h>
 
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+
+// One of the networks below. The first time in a day it takes seconds to come (the driver makes its shaders), so that is
+// on another thread; what it does is left out until it is ready.
+template <class Network>
+struct Coming {
+  std::atomic<bool> ready = false;
+  Network network;
+};
+inline bool wait_for_networks = false;  // for tools/frame_replay
+template <class Network, class... Sizes>
+std::shared_ptr<Coming<Network>> Load(ID3D12Device* device, Sizes... sizes) {
+  auto coming = std::make_shared<Coming<Network>>();
+  auto load = [=, device = Microsoft::WRL::ComPtr<ID3D12Device>(device)] {
+    // One after the other: AMD's library doesn't say whether it may be asked twice at once.
+    static std::mutex one;
+    std::lock_guard lock(one);
+    if (coming.use_count() > 1 && coming->network.Initialize(device.Get(), sizes...)) coming->ready = true;
+  };
+  if (wait_for_networks) load();
+  else std::thread(load).detach();
+  return coming;
+}
 
 class NativeUpscaler {
  public:
@@ -57,6 +84,36 @@ class NativeCache {
 
  private:
   void* context_ = nullptr;
+};
+
+// AMD's FSR Frame Generation: a picture between the last two. Through amd_fidelityfx_framegeneration_dx12.dll: a neural
+// network on an RX 9000, FSR 3.1's arithmetic on other cards, as the SDK chooses. Without the SDK's swap chain: who shows
+// the pictures sees to when.
+class NativeGenerator {
+ public:
+  ~NativeGenerator() { Release(); }
+  // False if there is none here. The scene's size, and that of the pictures, of that format.
+  bool Initialize(ID3D12Device* device, UINT width, UINT height, UINT out_width, UINT out_height, DXGI_FORMAT format, bool hdr);
+  void Release();
+  explicit operator bool() const { return context_ != nullptr; }
+
+  struct Frame {
+    // The depth, the motion and the finished picture readable by compute shaders, the output for unordered access.
+    ID3D12Resource *depth, *motion, *picture, *output;
+    float near_plane, far_plane, field_of_view;  // as for NativeUpscaler
+    float jitter[2];
+    float milliseconds;
+    const float* world_from_view;  // rows: right, up, back, and where it is
+    bool reset;
+  };
+  // Changes the list's descriptor heaps, root signatures and pipeline.
+  bool Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame);
+
+ private:
+  void* context_ = nullptr;
+  UINT width_ = 0, height_ = 0, out_width_ = 0, out_height_ = 0;
+  bool hdr_ = false;
+  uint64_t number_ = 0;
 };
 
 // AMD's FSR Ray Regeneration: smooths traced light with a neural network. Through amd_fidelityfx_denoiser_dx12.dll; only

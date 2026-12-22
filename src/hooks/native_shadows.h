@@ -60,8 +60,8 @@ class NativeShadows {
   void Begin();
   // For pictures of another size. The GPU must be done with the ones before.
   bool Resize(ID3D12Resource* depth, UINT width, UINT height);
-  // The light smoothed by AMD's network, not by this. False: there is none. The GPU must be done with the frames before.
-  bool Regenerate(bool on);
+  // The light smoothed by AMD's network, not by this, once it is there. The GPU must be done with the frames before.
+  void Regenerate(bool on);
   // The same for AMD's neural cache of the light on what is out of the picture.
   bool Cache(bool on);
   // A mesh that keeps its shape. level: it stands in the level itself, in world space, with light
@@ -161,7 +161,7 @@ class NativeShadows {
   ComPtr<ID3D12Resource> pictures_[kPictures];
   D3D12_RESOURCE_STATES states_[kPictures] = {};
   float old_view_from_world_[16] = {}, old_jitter_[2] = {}, old_eye_[3] = {};
-  NativeDenoiser denoiser_;
+  std::shared_ptr<Coming<NativeDenoiser>> denoiser_;
   bool regenerate_ = false;
   NativeCache cache_;
   bool caching_ = false;

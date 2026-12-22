@@ -363,6 +363,15 @@ picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, 
 Light of glowing things that move is remembered for a shorter time (`MovingLight`): the lamps' picture has a second row with where
 each was about eight frames ago, so the place a glowing fist has left forgets its light as well.
 
+The level's ambient light is that of the character with the least of it, and rises only slowly while the lamps stay the same
+(`FindLights`): one that flashes, as when it comes in, had made the whole level flicker.
+
+`native_renderer_generation`: FSR Frame Generation makes a picture between the last two (`NativeGenerator`). It goes to the SDK with
+the finished one (`SetOtherPicture`); the command processor shows it at the swap and the finished one halfway to the next
+(`ShowLaterPicture`). AMD's own swap chain is not used. Texts are in both pictures, so they can wobble over a moving scene.
+Ray Regeneration and frame generation load on a thread of their own (`Load` in native_upscaler.h): the first time that held the
+picture for 3.8 s.
+
 The puddles Thumpback leaves are the game's footprints with a water map (kind 2): `Puddle` darkens the ground and mirrors.
 A shiny ball whose picture is skin or fur has kind 7 (`SKIN` in make_maps.py): by contrast alone it counts as metal. Known metal
 mirrors at least half of what comes, however dark its paint.

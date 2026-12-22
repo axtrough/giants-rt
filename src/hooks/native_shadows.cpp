@@ -374,11 +374,11 @@ bool NativeShadows::Cache(bool on) {
   return bool(cache_);
 }
 
-bool NativeShadows::Regenerate(bool on) {
+void NativeShadows::Regenerate(bool on) {
   regenerate_ = on;
   last_traced_ = 0;
-  denoiser_.Release();
-  return !on || denoiser_.Initialize(device_.Get(), width_ / 2, height_ / 2);
+  denoiser_.reset();
+  if (on) denoiser_ = Load<NativeDenoiser>(device_.Get(), width_ / 2, height_ / 2);
 }
 
 bool NativeShadows::Take(uint32_t bytes, uint32_t& at) {
@@ -1079,7 +1079,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     run({12}, {kSun}, {kSunRaw});
     run({2}, {kSunRaw}, {kSun});
     bool regenerated = false;
-    if (denoiser_) {
+    if (denoiser_ && denoiser_->ready) {
       run({13}, {kRaw}, {kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw});
       for (UINT picture : {kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw}) turn(picture, kRead);
       turn(kHalfLight, kWrite);
@@ -1093,7 +1093,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
       what.farthest = 1e6f;
       what.number = constants.number;
       what.reset = fresh;
-      regenerated = denoiser_.Dispatch(list, what);
+      regenerated = denoiser_->network.Dispatch(list, what);
       bind();
       written();
       stamp("rays: regenerate");

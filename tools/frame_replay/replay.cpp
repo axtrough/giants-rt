@@ -227,7 +227,7 @@ bool SaveHalves(ID3D12Device* device, ID3D12Resource* picture, const std::string
   fence->SetEventOnCompletion(1, nullptr);
   if (FAILED(buffer->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data))))) return false;
   FILE* file = std::fopen(path.c_str(), "wb");
-  for (UINT y = 0; file && y < desc.Height; ++y) std::fwrite(data + y * size_t(to.PlacedFootprint.Footprint.RowPitch), 8, size_t(desc.Width), file);
+  for (UINT y = 0; file && y < desc.Height; ++y) std::fwrite(data + y * size_t(to.PlacedFootprint.Footprint.RowPitch), desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4, size_t(desc.Width), file);
   return file && !std::fclose(file);
 }
 
@@ -249,6 +249,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("debug=")) debugged = value == "1";
     if (text.starts_with("fsr=")) FLAG_native_renderer_fsr = std::stoi(value);  // its libraries beside replay.exe
     if (text.starts_with("regeneration=")) FLAG_native_renderer_regeneration = value == "1";  // the same
+    if (text.starts_with("generation=")) FLAG_native_renderer_generation = value == "1";  // also writes <picture.bmp>.between and .handed: 10 bits a colour, as raw
     if (text.starts_with("caching=")) FLAG_native_renderer_caching = value == "1";  // the same
     if (text.starts_with("rays=")) FLAG_native_renderer_rays = std::stoi(value);
     if (text.starts_with("softness=")) FLAG_native_renderer_shadow_softness = std::stod(value);
@@ -284,6 +285,7 @@ int main(int count, char** arguments) {
   // debug=1: what D3D12 has to say, if Windows has its "Graphics Tools".
   Microsoft::WRL::ComPtr<ID3D12Debug> debug;
   if (debugged && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
+  wait_for_networks = true;
   Renderer renderer;
   if (!renderer.Initialize()) return 1;
   Microsoft::WRL::ComPtr<ID3D12InfoQueue> said;
@@ -321,5 +323,7 @@ int main(int count, char** arguments) {
   FLAG_native_renderer_shot = arguments[2];
   renderer.Render(frame);
   if (rex::ui::d3d12::Hdr() && !SaveHalves(renderer.device(), rex::ui::d3d12::other_picture, arguments[2] + std::string(".half"))) std::puts("no .half");
+  if (FLAG_native_renderer_generation && (!SaveHalves(renderer.device(), rex::ui::d3d12::other_between, arguments[2] + std::string(".between")) ||
+                                          !SaveHalves(renderer.device(), rex::ui::d3d12::other_picture, arguments[2] + std::string(".handed")))) std::puts("no .between");
   report();
 }

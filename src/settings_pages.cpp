@@ -344,6 +344,13 @@ SettingsPage GraphicsPage() {
        "Erstes Paket: das \xC3\xA4ltere, weicher, zum Vergleichen.\n"
        "F1 schaltet auch um.",
        {{"0", "The game's", "Die des Spiels"}, {"1", "HD pack", "HD-Paket"}, {"2", "First pack", "Erstes Paket"}}});
+  Setting generation{"native_renderer_generation", "Frame generation (FSR)", "Zwischenbilder (FSR)",
+                     "Shows a picture of its own between each two of the game: twice as many, a little later. An RX 9000 uses "
+                     "FSR 4, other cards FSR 3. Best from 60 FPS on.",
+                     "Zeigt zwischen je zwei Bildern des Spiels ein eigenes: doppelt so viele, ein wenig sp\xC3\xA4ter. Eine RX "
+                     "9000 nutzt FSR 4, andere Karten FSR 3. Am besten ab 60 FPS."};
+  generation.enabled_by = "native_renderer";
+  page.settings.push_back(generation);
   Setting relief{"native_renderer_parallax", "Surface relief", "Oberfl\xC3\xA4" "chenrelief",
                  "Stone and wood get depth that shifts as the camera moves.",
                  "Stein und Holz erhalten Tiefe, die sich mit der Kamera verschiebt."};
