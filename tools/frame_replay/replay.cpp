@@ -1,5 +1,5 @@
 // Draws a frame saved by the native renderer (native_renderer_shot writes it next to the picture)
-// without the game, with the renderer's own code:
+// without the game, with the renderer's own code, and the .passes and .ramp files beside it if there are any:
 //   replay <frame> <picture.bmp> [setting=value ...] [only=<draw>] [skip=<draw>]
 //     [again=<first>-<last>]
 // Settings: maps (folder), shaders (folder), view (see native_renderer_view), booleans (all words, for "GNF2" frames,
@@ -46,40 +46,23 @@ void Read(std::vector<T>& out, size_t count) {
   Read(out.data(), count * sizeof(T));
 }
 
-}  // namespace
+uint32_t booleans = ~0u;  // of frames that don't have them
 
-int main(int count, char** arguments) {
-  if (count < 3) return std::puts("replay <frame> <picture.bmp> [setting=value ...]"), 1;
-  uint32_t booleans = ~0u;
-  int only = -1, skip = -1, hide_first = -1, hide_last = -1;
-  FLAG_native_renderer_shot = arguments[2];
-  for (int i = 3; i < count; ++i) {
-    const std::string text = arguments[i], value = text.substr(text.find('=') + 1);
-    if (text.starts_with("maps=")) FLAG_native_renderer_maps = value;
-    if (text.starts_with("shaders=")) FLAG_native_renderer_shaders = value;
-    if (text.starts_with("view=")) FLAG_native_renderer_view = std::stoi(value);
-    if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
-    if (text.starts_with("only=")) only = std::stoi(value);
-    if (text.starts_with("skip=")) skip = std::stoi(value);
-    if (text.starts_with("again=")) {
-      hide_first = std::stoi(value);
-      hide_last = std::stoi(value.substr(value.find('-') + 1));
-    }
-  }
-  FILE* file = std::fopen(arguments[1], "rb");
-  if (!file) return std::puts("no such frame"), 1;
+bool ReadDraws(const std::string& path, std::vector<CapturedDraw>& draws) {
+  FILE* file = std::fopen(path.c_str(), "rb");
+  if (!file) return false;
+  file_at = 0;
   std::fseek(file, 0, SEEK_END);
   file_data.resize(std::ftell(file));
   std::fseek(file, 0, SEEK_SET);
-  if (std::fread(file_data.data(), 1, file_data.size(), file) != file_data.size()) return 1;
+  if (std::fread(file_data.data(), 1, file_data.size(), file) != file_data.size()) std::exit(1);
   std::fclose(file);
 
   uint32_t head[2];
   Read(head, sizeof(head));
   const bool with_depth_range = head[0] == 0x34464E47;
   const bool with_booleans = with_depth_range || head[0] == 0x33464E47;
-  if (!with_booleans && head[0] != 0x32464E47) return std::puts("not a frame"), 1;
-  CapturedFrame frame = {};
+  if (!with_booleans && head[0] != 0x32464E47) return false;
   for (uint32_t n = 0; n < head[1]; ++n) {
     CapturedDraw draw = {};
     uint32_t words[19];
@@ -131,7 +114,7 @@ int main(int count, char** arguments) {
         draw.texture_fetch[i][k] = _byteswap_ulong(draw.fetch_constants[i * 6 + k]);
       }
     }
-    if ((only < 0 || only == int(n)) && skip != int(n)) frame.draws.push_back(std::move(draw));
+    draws.push_back(std::move(draw));
   }
   while (file_at < file_data.size()) {
     uint32_t fetch[6], words[5];
@@ -142,6 +125,41 @@ int main(int count, char** arguments) {
     for (uint32_t y = 0; y < words[4]; ++y) {
       Read(row, words[3]);
       info.PutRow(y, row.data());
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+int main(int count, char** arguments) {
+  if (count < 3) return std::puts("replay <frame> <picture.bmp> [setting=value ...]"), 1;
+  int only = -1, skip = -1, hide_first = -1, hide_last = -1;
+  FLAG_native_renderer_shot = arguments[2];
+  for (int i = 3; i < count; ++i) {
+    const std::string text = arguments[i], value = text.substr(text.find('=') + 1);
+    if (text.starts_with("maps=")) FLAG_native_renderer_maps = value;
+    if (text.starts_with("shaders=")) FLAG_native_renderer_shaders = value;
+    if (text.starts_with("view=")) FLAG_native_renderer_view = std::stoi(value);
+    if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
+    if (text.starts_with("only=")) only = std::stoi(value);
+    if (text.starts_with("skip=")) skip = std::stoi(value);
+    if (text.starts_with("again=")) {
+      hide_first = std::stoi(value);
+      hide_last = std::stoi(value.substr(value.find('-') + 1));
+    }
+  }
+  CapturedFrame frame = {};
+  if (!ReadDraws(arguments[1], frame.draws)) return std::puts("no such frame"), 1;
+  if (only >= 0) frame.draws = {frame.draws.at(only)};
+  if (skip >= 0) frame.draws.erase(frame.draws.begin() + skip);
+  std::string beside = arguments[1];
+  beside.resize(beside.rfind('.'));
+  if (only < 0 && ReadDraws(beside + ".passes", frame.passes)) {
+    if (FILE* file = std::fopen((beside + ".ramp").c_str(), "rb")) {
+      frame.ramp.resize(256);
+      frame.ramp.resize(std::fread(frame.ramp.data(), 4, 256, file));
+      std::fclose(file);
     }
   }
 

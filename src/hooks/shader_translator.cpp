@@ -131,15 +131,18 @@ class Translator {
 void Translator::Fetch(const uint32_t words[3]) {
   if (Bits(words[0], 0, 5) == 0) return VertexFetch(words);
   if (Bits(words[0], 0, 5) != 1) return Fail(Format("fetch operation %u", Bits(words[0], 0, 5)));
-  if (Bits(words[2], 14, 2) != 1) return Fail("a texture that isn't 2D");
+  const uint32_t dimensions = Bits(words[2], 14, 2) + 1;
+  if (dimensions > 2) return Fail("a texture that isn't 2D");
   if (!pixel_) return Fail("a texture in a vertex shader");
   if (Bits(words[0], 11, 1) || Bits(words[0], 18, 1)) return Fail("register addressed by the loop counter");
   if (Bits(words[0], 25, 1) || Bits(words[2], 16, 10)) return Fail("texture coordinates in texels");
   const uint32_t sampler = Bits(words[0], 20, 5), swizzle = Bits(words[0], 26, 6);
   if (sampler > 15) return Fail(Format("sampler %u", sampler));
   result_.textures |= 1u << sampler;
-  Line(Format("f = Fetch(%u, %s.%c%c);", sampler, Register(Bits(words[0], 5, 6)).c_str(),
-              kXyzw[swizzle & 3], kXyzw[(swizzle >> 2) & 3]));
+  const std::string source = Register(Bits(words[0], 5, 6));
+  Line(dimensions == 1 ? Format("f = Fetch(%u, float2(%s.%c, 0));", sampler, source.c_str(), kXyzw[swizzle & 3])
+                       : Format("f = Fetch(%u, %s.%c%c);", sampler, source.c_str(), kXyzw[swizzle & 3],
+                                kXyzw[(swizzle >> 2) & 3]));
 }
 
 void Translator::VertexFetch(const uint32_t words[3]) {

@@ -5,7 +5,9 @@
 // (shader_translator.h), its constants and its depth, blend and alpha test state. The roughness maps
 // of tools/material_maps reshape the highlights, the height maps give parallax.
 // The sun's shadows are ray traced (native_shadows.h).
-// Not yet: reflections, what the game does to the finished picture (bloom, colours).
+// The draws without indices follow the same way: particles, the bloom and blur over the finished scene,
+// the interface; at last the display's gamma ramp.
+// Not yet: reflections.
 
 #include "native_renderer.h"
 
@@ -45,7 +47,8 @@ REXCVAR_DEFINE_BOOL(native_renderer, false, "Graphics",
                     "Open a second window that draws the game's captured meshes natively (D3D12)");
 REXCVAR_DEFINE_STRING(native_renderer_shot, "", "Graphics",
                       "Save the native window's next frame to this .bmp file (once per name), and its "
-                      "captured draws next to it as .frame")
+                      "captured draws next to it as .frame, those without indices as .passes, the gamma "
+                      "ramp as .ramp")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_STRING(native_renderer_maps, "material_maps", "Graphics",
@@ -255,6 +258,18 @@ float4 main(V v) : SV_Target {
 }
 )";
 
+// The finished picture into the window, through the display's gamma ramp.
+constexpr char kShowShader[] = R"(
+Texture2D heap[4096] : register(t0, space1);
+float4 Corner(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }
+float4 Show(float4 at : SV_Position) : SV_Target {
+  float3 color = heap[textures[0].x].Load(int3(at.xy, 0)).rgb;
+  if (view) return float4(color, 1);
+  for (int i = 0; i < 3; ++i) color[i] = heap[textures[1].x].Load(int3(round(color[i] * 255), 0, 0))[i];
+  return float4(color, 1);
+}
+)";
+
 // The shaders' cbuffer Draw.
 struct Constants {
   float view_from_model[16];
@@ -327,6 +342,7 @@ struct TextureInfo {
 
   explicit TextureInfo(const uint32_t fetch[6]) {
     switch (fetch[1] & 0x3F) {
+      case 2: format = DXGI_FORMAT_R8_UNORM; block = 1; bytes = 1; break;  // the planes of movies
       case 6: format = DXGI_FORMAT_R8G8B8A8_UNORM; block = 1; bytes = 4; break;
       case 18: format = DXGI_FORMAT_BC1_UNORM; block = 4; bytes = 8; break;
       case 19: format = DXGI_FORMAT_BC2_UNORM; block = 4; bytes = 16; break;
@@ -358,12 +374,14 @@ struct TextureInfo {
     data = rex::system::kernel_state()->memory()->physical_membase() + address;
   }
 
-  // Samples of the data, to notice memory reused for another texture.
+  // Samples of the data, to notice memory reused for another texture. The planes of movies, the only
+  // ones of one byte, can change in a small part: all of it.
   uint64_t Content() const {
     uint64_t hash = 14695981039346656037ull;
-    for (size_t i = 0; i < 64; ++i) {
+    const size_t samples = bytes == 1 ? size / 8 : 64;
+    for (size_t i = 0; i < samples; ++i) {
       uint64_t word;
-      std::memcpy(&word, data + (size / 64 * i & ~size_t(7)), 8);
+      std::memcpy(&word, data + (size / samples * i & ~size_t(7)), 8);
       hash = (hash ^ word) * 1099511628211ull;
     }
     return hash;
@@ -381,7 +399,7 @@ struct TextureInfo {
   // Calls visit(place in the game's memory, place in the row) for each byte of a row of blocks.
   template <typename Visit>
   void ForEachByte(uint32_t y, Visit visit) const {
-    const uint32_t log2_bytes = bytes == 4 ? 2 : bytes == 8 ? 3 : 4;
+    const uint32_t log2_bytes = bytes == 1 ? 0 : bytes == 4 ? 2 : bytes == 8 ? 3 : 4;
     // Endian 1: bytes swapped in 16 bits, 2: in 32 bits, 3: 16-bit halves in 32 bits.
     const uint32_t flip = endian == 1 ? 1 : endian == 2 ? 3 : endian == 3 ? 2 : 0;
     for (uint32_t x = 0; x < columns; ++x) {
@@ -394,11 +412,19 @@ struct TextureInfo {
   }
 };
 
+// What the game draws into: the scene, the mask of what glows in the bloom, the half size picture of
+// the bloom and the blur, the picture it shows.
+enum Place : UINT { kScene, kGlow, kHalf, kFinal, kPlaces };
+constexpr UINT WidthOf(UINT place) { return place == kHalf ? kWidth / 2 : kWidth; }
+constexpr UINT HeightOf(UINT place) { return place == kHalf ? kHeight / 2 : kHeight; }
+
 // Descriptors that are always there; 0 is a null view, for textures that can't be read (black).
 enum : UINT {
   kNoShadowSlot = 1,
-  kSceneColorSlot,
   kSceneDepthSlot,
+  kRampSlot,
+  kPlaceSlots,
+  kLastPlaceSlot = kPlaceSlots + kPlaces - 1,
   kShadowSlots,
   kFirstFreeSlot = kShadowSlots + UINT(NativeShadows::kSlots)
 };
@@ -543,7 +569,7 @@ class Renderer {
   const Shader& ShaderOf(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
   uint64_t ShaderKey(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
   // Compiles the shaders these draws bring in, all at once.
-  void Precompile(const CapturedFrame& frame, const std::function<bool(const CapturedDraw&)>& in_scene);
+  void Precompile(const std::vector<CapturedDraw>& draws, const std::function<bool(const CapturedDraw&)>& drawn);
   // color: false writes only the depth.
   ID3D12PipelineState* Pipeline(const CapturedDraw& draw, const Shader& vertex, const Shader& pixel,
                                 bool color);
@@ -559,7 +585,9 @@ class Renderer {
   void AddUnseenMoving(const CapturedFrame& frame, const CapturedDraw& scene,
                        const std::function<bool(const CapturedDraw&)>& in_scene,
                        const AddSkinnedMesh& add_skinned);
-  void CopyScene(ID3D12Resource* target);
+  // Copies what is drawn there so far to where shaders read it; of the scene its depth too.
+  void Copy(UINT place);
+  D3D12_CPU_DESCRIPTOR_HANDLE TargetView(UINT number);  // the window's buffers, then the places
   bool Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
               const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
               ComPtr<ID3D12Resource>& resource);
@@ -590,8 +618,10 @@ class Renderer {
   std::map<uint64_t, std::vector<uint32_t>> booleans_of_;  // by the hash of the microcode
   std::map<uint64_t, Shader> shaders_;  // by the same, with the booleans' values hashed in
   std::map<uint64_t, std::future<Compiled>> compiled_;  // on their way into shaders_, by the same key
-  // The picture and its depth so far, for the shaders that read them.
-  ComPtr<ID3D12Resource> scene_color_, scene_depth_;
+  ComPtr<ID3D12Resource> places_[kPlaces], copies_[kPlaces], scene_depth_;  // see Copy
+  ComPtr<ID3D12PipelineState> show_;
+  ComPtr<ID3D12Resource> ramp_texture_;
+  std::vector<uint32_t> ramp_;  // what ramp_texture_ holds
   std::map<std::array<uint32_t, 4>, Texture> textures_;
   std::map<uint64_t, Maps> maps_;  // by the content hash of the diffuse texture
   std::map<std::array<uint32_t, 5>, float> repeat_sizes_;  // by where the vertices are, and which
@@ -685,18 +715,16 @@ bool Renderer::Initialize() {
                                         &swap_chain));
   CHECK(swap_chain.As(&swap_chain_));
 
-  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers};
+  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + kPlaces};
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&rtv_heap_)));
   heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&dsv_heap_)));
   heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxTextures,
                D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&srv_heap_)));
-  D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
   for (UINT i = 0; i < kBuffers; ++i) {
     CHECK(swap_chain_->GetBuffer(i, IID_PPV_ARGS(&targets_[i])));
-    device_->CreateRenderTargetView(targets_[i].Get(), nullptr, rtv);
-    rtv.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    device_->CreateRenderTargetView(targets_[i].Get(), nullptr, TargetView(i));
   }
   static_assert(kMaxTextures == 4096, "the size of heap in kPixelShader");
   MakeView(nullptr, DXGI_FORMAT_BC1_UNORM, 0);
@@ -723,11 +751,21 @@ bool Renderer::Initialize() {
   CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &depth_desc,
                                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
                                          IID_PPV_ARGS(&scene_depth_)));
-  depth_desc.Format = kColorFormat;
-  CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &depth_desc,
-                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                         IID_PPV_ARGS(&scene_color_)));
-  MakeView(scene_color_.Get(), kColorFormat, kSceneColorSlot);
+  for (UINT place = 0; place < kPlaces; ++place) {
+    D3D12_RESOURCE_DESC desc = depth_desc;
+    desc.Format = kColorFormat;
+    desc.Width = WidthOf(place);
+    desc.Height = HeightOf(place);
+    CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                                           IID_PPV_ARGS(&copies_[place])));
+    MakeView(copies_[place].Get(), kColorFormat, kPlaceSlots + place);
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                           D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                                           IID_PPV_ARGS(&places_[place])));
+    device_->CreateRenderTargetView(places_[place].Get(), nullptr, TargetView(kBuffers + place));
+  }
   MakeView(scene_depth_.Get(), DXGI_FORMAT_R32_FLOAT, kSceneDepthSlot);
   has_shadows_ = shadows_.Initialize(device_.Get(), srv_heap_.Get(), kShadowSlots, depth_.Get(), kWidth, kHeight);
 
@@ -769,6 +807,24 @@ bool Renderer::Initialize() {
   CHECK(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob, &errors));
   CHECK(device_->CreateRootSignature(0, root_blob->GetBufferPointer(), root_blob->GetBufferSize(),
                                      IID_PPV_ARGS(&root_signature_)));
+  {
+    const std::string source = std::string(kCommon) + kShowShader;
+    ComPtr<ID3DBlob> corner, show;
+    CHECK(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "Corner", "vs_5_1", 0, 0, &corner, &errors));
+    CHECK(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "Show", "ps_5_1", 0, 0, &show, &errors));
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
+    desc.pRootSignature = root_signature_.Get();
+    desc.VS = {corner->GetBufferPointer(), corner->GetBufferSize()};
+    desc.PS = {show->GetBufferPointer(), show->GetBufferSize()};
+    desc.BlendState.RenderTarget[0].RenderTargetWriteMask = 15;
+    desc.SampleMask = UINT_MAX;
+    desc.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE};
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = kColorFormat;
+    desc.SampleDesc.Count = 1;
+    CHECK(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&show_)));
+  }
   CHECK(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator_)));
   CHECK(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_.Get(), nullptr,
                                    IID_PPV_ARGS(&list_)));
@@ -965,15 +1021,15 @@ uint64_t Renderer::ShaderKey(const std::vector<uint32_t>& microcode, Stage stage
   return key;
 }
 
-void Renderer::Precompile(const CapturedFrame& frame, const std::function<bool(const CapturedDraw&)>& in_scene) {
+void Renderer::Precompile(const std::vector<CapturedDraw>& draws, const std::function<bool(const CapturedDraw&)>& drawn) {
   auto add = [&](const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]) {
     const uint64_t key = ShaderKey(microcode, stage, booleans);
     if (shaders_.contains(key) || compiled_.contains(key)) return;
     compiled_[key] = std::async(std::launch::async, Compile, microcode, stage,
                                 Words(booleans));
   };
-  for (const CapturedDraw& draw : frame.draws) {
-    if (!in_scene(draw)) continue;
+  for (const CapturedDraw& draw : draws) {
+    if (!drawn(draw)) continue;
     add(draw.vertex_shader, kVertex, draw.booleans);
     add(draw.pixel_shader, kPixel, draw.booleans);
     const bool skinned = std::any_of(draw.format.elements.begin(), draw.format.elements.end(),
@@ -1133,18 +1189,23 @@ void Renderer::Wait(const CapturedFrame& frame) {
   }
 }
 
-void Renderer::CopyScene(ID3D12Resource* target) {
+void Renderer::Copy(UINT place) {
   const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  Barrier(target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  Barrier(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  Barrier(scene_color_.Get(), read, D3D12_RESOURCE_STATE_COPY_DEST);
-  Barrier(scene_depth_.Get(), read, D3D12_RESOURCE_STATE_COPY_DEST);
-  list_->CopyResource(scene_color_.Get(), target);
-  list_->CopyResource(scene_depth_.Get(), depth_.Get());
-  Barrier(scene_color_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
-  Barrier(scene_depth_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
-  Barrier(target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-  Barrier(depth_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+  auto copy = [&](ID3D12Resource* from, D3D12_RESOURCE_STATES state, ID3D12Resource* to) {
+    Barrier(from, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Barrier(to, read, D3D12_RESOURCE_STATE_COPY_DEST);
+    list_->CopyResource(to, from);
+    Barrier(to, D3D12_RESOURCE_STATE_COPY_DEST, read);
+    Barrier(from, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+  };
+  copy(places_[place].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, copies_[place].Get());
+  if (place == kScene) copy(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, scene_depth_.Get());
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE Renderer::TargetView(UINT number) {
+  D3D12_CPU_DESCRIPTOR_HANDLE view = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+  view.ptr += SIZE_T(number) * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+  return view;
 }
 
 // The light most of the shaders that know it are given: single objects can have their own.
@@ -1311,7 +1372,7 @@ void Renderer::Render(const CapturedFrame& frame) {
   }
 
   // After the scene the game draws its glowing objects into a mask for the bloom, with a shader of its
-  // own, the only one that writes alpha without blending or depth. It is not part of the picture.
+  // own, the only one that writes alpha without blending or depth.
   for (const CapturedDraw& draw : frame.draws) {
     if (scene && same(*scene->first, draw) && (draw.color_mask & 15) == 15 &&
         (draw.blend_control & 0x1FFF1FFF) == 0x00010001 && !(draw.depth_control & 4)) {
@@ -1328,6 +1389,10 @@ void Renderer::Render(const CapturedFrame& frame) {
     // Twice the constants and vertices: for the picture and for the ray tracing scene.
     needed += 2 * (draw.vertex_data.size() + 2 * sizeof(Constants) + 2 * 4096 + 5 * 256) + draw.index_data.size() * 2;
   }
+  for (const CapturedDraw& pass : frame.passes) {
+    needed += pass.vertex_data.size() + sizeof(Constants) + 2 * 4096 + 5 * 256 + pass.vertex_count * 6;
+  }
+  needed += sizeof(Constants) + 256;  // to show the picture
   if (needed > geometry_size_) {
     geometry_size_ = needed * 3 / 2;
     geometry_ = Buffer(geometry_size_, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -1339,18 +1404,20 @@ void Renderer::Render(const CapturedFrame& frame) {
     }
   }
 
-  const UINT index = swap_chain_->GetCurrentBackBufferIndex();
-  ID3D12Resource* target = targets_[index].Get();
-  Barrier(target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-  D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-  rtv.ptr += SIZE_T(index) * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
   const float background[4] = {0.2f, 0.2f, 0.25f, 1};
-  list_->ClearRenderTargetView(rtv, background, 0, nullptr);
+  const float nothing[4] = {};
+  for (UINT place = 0; place < kPlaces; ++place) {
+    list_->ClearRenderTargetView(TargetView(kBuffers + place), place == kScene ? background : nothing, 0, nullptr);
+  }
   list_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
-  list_->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
-  const D3D12_RECT scissor = {0, 0, LONG(kWidth), LONG(kHeight)};
-  list_->RSSetScissorRects(1, &scissor);
+  auto draw_into = [&](UINT place) {
+    const D3D12_CPU_DESCRIPTOR_HANDLE view = TargetView(kBuffers + place);
+    list_->OMSetRenderTargets(1, &view, FALSE, place == kScene || place == kGlow ? &dsv : nullptr);
+    const D3D12_RECT scissor = {0, 0, LONG(WidthOf(place)), LONG(HeightOf(place))};
+    list_->RSSetScissorRects(1, &scissor);
+  };
+  draw_into(kScene);
   list_->SetGraphicsRootSignature(root_signature_.Get());
   ID3D12DescriptorHeap* heaps[] = {srv_heap_.Get(), sampler_heap_.Get()};
   list_->SetDescriptorHeaps(2, heaps);
@@ -1393,7 +1460,22 @@ void Renderer::Render(const CapturedFrame& frame) {
     return scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
            !glow_shaders_.contains(Hash(draw.pixel_shader));
   };
-  Precompile(frame, in_scene);
+  const int view = std::clamp(REXCVAR_GET(native_renderer_view), 0, 5);
+  auto glows = [&](const CapturedDraw& draw) {
+    return !view && scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
+           glow_shaders_.contains(Hash(draw.pixel_shader));
+  };
+  // Where a draw without indices goes, by its surface: the interface comes last. kPlaces: nowhere, it
+  // writes no colour or belongs to a picture of its own (the shadow map).
+  auto place_of = [&](const CapturedDraw& pass) -> UINT {
+    const uint32_t surface = scene ? scene->first->surface_info : 0;
+    if (view || !(pass.color_mask & 15) || pass.vertex_data.empty()) return kPlaces;
+    if (pass.surface_info == surface) return kScene;
+    if ((pass.surface_info & 0x3FFF) * 2 == (surface & 0x3FFF)) return kHalf;
+    return pass.surface_info == frame.passes.back().surface_info ? kFinal : kPlaces;
+  };
+  Precompile(frame.draws, [&](const CapturedDraw& draw) { return in_scene(draw) || glows(draw); });
+  Precompile(frame.passes, [&](const CapturedDraw& pass) { return place_of(pass) != kPlaces; });
   const Lights lights = has_shadows_ && scene ? FindLights(frame, in_scene) : Lights{};
   // The camera: the level's meshes are in world space, all others have matrices of their own.
   float view_from_world[16] = {};
@@ -1420,8 +1502,9 @@ void Renderer::Render(const CapturedFrame& frame) {
     D3D_PRIMITIVE_TOPOLOGY topology;
     D3D12_VIEWPORT viewport;
     UINT first, count;
-    uint32_t number;  // in the frame
-    bool reads_scene;
+    uint32_t number;  // in the frame; the draws without indices follow the others
+    UINT place;
+    uint32_t reads;  // a bit for each place
   };
   std::vector<Ready> ready;
   const CapturedDraw* surface = nullptr;  // the first one shadows fall on
@@ -1449,8 +1532,95 @@ void Renderer::Render(const CapturedFrame& frame) {
   };
 
   size_t drawn = 0, no_texture = 0, no_shader = 0, with_maps = 0;
+  // Fills in the draw's textures. Returns the places it reads, a bit each.
+  auto set_textures = [&](const CapturedDraw& draw, const Shader& pixel, Constants& constants, uint64_t contents[2]) {
+    uint32_t reads = 0, scene_address = 0;
+    for (uint32_t i = 0; i < 16; ++i) {
+      if (!((pixel.textures >> i) & 1)) continue;
+      const uint32_t* fetch = draw.texture_fetch[i];
+      const uint32_t format = fetch[1] & 0x3F, clamp_u = (fetch[0] >> 10) & 7, clamp_v = (fetch[0] >> 13) & 7;
+      const uint32_t width = (fetch[2] & 0x1FFF) + 1, height = ((fetch[2] >> 13) & 0x1FFF) + 1;
+      UINT& slot = constants.textures[i][0];
+      constants.textures[i][1] = std::min(clamp_u, 2u) + 3 * std::min(clamp_v, 2u);
+      // Textures the GPU drew are not in the game's memory. The sun's shadow on the screen: none
+      // yet; the shaders double it, so 0.5 changes nothing. The scene so far, 1264x704 in the game, and
+      // its depth; one that reads two such pictures puts the glow mask into the scene.
+      if (i == 12) {
+        slot = kNoShadowSlot;
+      } else if (width == 1264 && height == 704 && (format == 22 || format == 23)) {
+        reads |= 1 << kScene;
+        slot = kSceneDepthSlot;
+      } else if (format == 6 && ((width == 1264 && height == 704) || (width == 632 && height == 352))) {
+        const uint32_t address = fetch[1] >> 12;
+        const UINT place = width == 632 ? kHalf : scene_address && address != scene_address ? kGlow : kScene;
+        if (place == kScene) scene_address = address;
+        reads |= 1 << place;
+        slot = kPlaceSlots + place;
+      } else {
+        slot = TextureSlot(fetch, i < 2 ? &contents[i] : nullptr);
+        no_texture += slot == 0;
+      }
+    }
+    return reads;
+  };
+  auto add_pass = [&](const CapturedDraw& pass) {
+    const UINT place = place_of(pass);
+    if (place == kPlaces) return;
+    const Shader& vertex = ShaderOf(pass.vertex_shader, kVertex, pass.booleans);
+    const Shader& pixel = ShaderOf(pass.pixel_shader, kPixel, pass.booleans);
+    // Only its stream 0 is captured, which is fetch constant 95.
+    const bool readable = vertex.code && pixel.code && vertex.streams.size() == 1 && vertex.streams[0] == 95;
+    ID3D12PipelineState* pipeline = readable ? Pipeline(pass, vertex, pixel, true) : nullptr;
+    // Triangle lists, fans, strips, rectangles by three corners, quads.
+    std::vector<uint16_t> indices;
+    const uint32_t first = pass.first_index, count = pass.vertex_count;
+    auto add = [&](std::initializer_list<uint32_t> corners) {
+      for (uint32_t corner : corners) indices.push_back(uint16_t(first + corner));
+    };
+    if (first + count <= 0x10000) {
+      switch (pass.primitive_type) {
+        case 4: for (uint32_t i = 0; i + 2 < count; i += 3) add({i, i + 1, i + 2}); break;
+        case 5: for (uint32_t i = 1; i + 1 < count; ++i) add({0, i, i + 1}); break;
+        case 6: for (uint32_t i = 0; i + 2 < count; ++i) add({i, i + 1, i + 2}); break;
+        case 13: for (uint32_t i = 0; i + 3 < count; i += 4) add({i, i + 1, i + 2, i, i + 2, i + 3}); break;
+        default: break;  // rectangles have not been seen
+      }
+    }
+    if (!pipeline || indices.empty()) {
+      ++no_shader;
+      return;
+    }
+    Constants constants = {};
+    constants.projection[0] = constants.projection[1] = 1;
+    const uint32_t alpha_test = pass.color_control & 15;
+    constants.alpha_cut = alpha_test == 12 || alpha_test == 14 ? pass.alpha_ref : -1.0f;
+    constants.normal_offset = constants.tangent_offset = constants.baked_offset = -1;
+    set_streams(pass, vertex, constants);
+    uint64_t contents[2] = {};
+    const uint32_t reads = set_textures(pass, pixel, constants, contents);
+    Ready mesh = {pipeline, nullptr, put(&constants, sizeof(constants)), 0,
+                  {put_floats(pass, 0), put_floats(pass, 1)},
+                  put(pass.vertex_data.data(), pass.vertex_data.size())};
+    mesh.indices = {put(indices.data(), indices.size() * 2), UINT(indices.size() * 2), DXGI_FORMAT_R16_UINT};
+    mesh.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    mesh.viewport = {0, 0, float(WidthOf(place)), float(HeightOf(place)), std::clamp(pass.depth_offset, 0.0f, 1.0f),
+                     std::clamp(pass.depth_offset + pass.depth_scale, 0.0f, 1.0f)};
+    mesh.count = UINT(indices.size());
+    mesh.number = uint32_t(frame.draws.size() + (&pass - frame.passes.data()));
+    mesh.place = place;
+    mesh.reads = reads;
+    ready.push_back(mesh);
+  };
+  size_t next_pass = 0;
+  auto add_passes_before = [&](size_t draw) {
+    for (; next_pass < frame.passes.size() && frame.passes[next_pass].primitive_count <= draw; ++next_pass) {
+      add_pass(frame.passes[next_pass]);
+    }
+  };
   for (const CapturedDraw& draw : frame.draws) {
-    if (!in_scene(draw)) continue;
+    const bool glow = glows(draw);
+    if (!in_scene(draw) && !glow) continue;
+    add_passes_before(&draw - frame.draws.data());
     const Shader& vertex = ShaderOf(draw.vertex_shader, kVertex, draw.booleans);
     const Shader& pixel = ShaderOf(draw.pixel_shader, kPixel, draw.booleans);
     ID3D12PipelineState* pipeline = vertex.code && pixel.code ? Pipeline(draw, vertex, pixel, true) : nullptr;
@@ -1466,7 +1636,7 @@ void Renderer::Render(const CapturedFrame& frame) {
     // Alpha test on (bit 3) with greater or greater-or-equal, the only sensible cut-outs.
     const uint32_t alpha_test = draw.color_control & 15;
     constants.alpha_cut = alpha_test == 12 || alpha_test == 14 ? draw.alpha_ref : -1.0f;
-    constants.view = uint32_t(std::clamp(REXCVAR_GET(native_renderer_view), 0, lights.found ? 5 : 3));
+    constants.view = uint32_t(std::min(view, lights.found ? 5 : 3));
 
     set_streams(draw, vertex, constants);
     constants.normal_offset = constants.tangent_offset = constants.baked_offset = -1;
@@ -1490,7 +1660,7 @@ void Renderer::Render(const CapturedFrame& frame) {
 
     const uint32_t blend = draw.blend_control & 0x1FFF1FFF;
     const bool opaque = blend == 0x00010001;
-    if (lights.found) {
+    if (lights.found && !glow) {
       std::memcpy(constants.to_light, lights.to_light, sizeof(lights.to_light));
       std::memcpy(constants.light, lights.light, sizeof(lights.light));
       std::memcpy(constants.ambient, lights.ambient, sizeof(lights.ambient));
@@ -1512,27 +1682,8 @@ void Renderer::Render(const CapturedFrame& frame) {
       }
     }
 
-    bool reads_scene = false;
     uint64_t contents[2] = {};
-    for (uint32_t i = 0; i < 16; ++i) {
-      if (!((pixel.textures >> i) & 1)) continue;
-      const uint32_t* fetch = draw.texture_fetch[i];
-      const uint32_t format = fetch[1] & 0x3F, clamp_u = (fetch[0] >> 10) & 7, clamp_v = (fetch[0] >> 13) & 7;
-      const uint32_t width = (fetch[2] & 0x1FFF) + 1, height = ((fetch[2] >> 13) & 0x1FFF) + 1;
-      UINT& slot = constants.textures[i][0];
-      constants.textures[i][1] = std::min(clamp_u, 2u) + 3 * std::min(clamp_v, 2u);
-      // Textures the GPU drew are not in the game's memory. The sun's shadow on the screen: none
-      // yet; the shaders double it, so 0.5 changes nothing. The scene so far, 1264x704 in the game, and its depth.
-      if (i == 12) {
-        slot = kNoShadowSlot;
-      } else if (width == 1264 && height == 704 && (format == 6 || format == 22 || format == 23)) {
-        reads_scene = true;
-        slot = format == 6 ? kSceneColorSlot : kSceneDepthSlot;
-      } else {
-        slot = TextureSlot(fetch, i < 2 ? &contents[i] : nullptr);
-        no_texture += slot == 0;
-      }
-    }
+    const uint32_t reads = set_textures(draw, pixel, constants, contents);
     for (int i = 0; i < 2; ++i) {
       // A layer: its diffuse texture in sampler 0 or 1, its normal map in 4 or 8.
       if (!contents[i] || !((pixel.textures >> (i ? 8 : 4)) & 1)) continue;
@@ -1576,7 +1727,8 @@ void Renderer::Render(const CapturedFrame& frame) {
     mesh.first = std::min(draw.first_index, available);
     mesh.count = std::min(draw.index_count, available - mesh.first);
     mesh.number = uint32_t(&draw - frame.draws.data());
-    mesh.reads_scene = reads_scene;
+    mesh.place = glow ? kGlow : kScene;
+    mesh.reads = reads;
     ready.push_back(mesh);
 
     if (!solid) continue;
@@ -1594,6 +1746,8 @@ void Renderer::Render(const CapturedFrame& frame) {
                         !std::memcmp(constants.view_from_model, view_from_world, 64), cut_out);
     }
   }
+
+  add_passes_before(SIZE_MAX);
 
   // Draws one, and marks it begun and done.
   auto draw_mesh = [&](const Ready& mesh, bool depth) {
@@ -1654,14 +1808,59 @@ void Renderer::Render(const CapturedFrame& frame) {
     list_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
   }
 
-  bool scene_copied = false;
+  bool scene_copied = false, finished = false;
+  UINT place = kScene;
   for (const Ready& mesh : ready) {
-    if (mesh.reads_scene && !scene_copied) {
-      CopyScene(target);
-      scene_copied = true;
+    // The game takes one copy of the scene for the meshes, and a new one for each step after it.
+    const bool pass = mesh.number >= frame.draws.size();
+    for (UINT from = 0; from < kPlaces; ++from) {
+      if ((mesh.reads >> from & 1) && (pass || from != kScene || !scene_copied)) {
+        Copy(from);
+        scene_copied |= from == kScene;
+      }
     }
+    if (mesh.place != place) draw_into(place = mesh.place);
+    finished |= place == kFinal;
     draw_mesh(mesh, false);
     ++drawn;
+  }
+
+  std::vector<uint32_t> ramp = frame.ramp;
+  if (ramp.size() != 256) {
+    ramp.resize(256);
+    for (uint32_t i = 0; i < 256; ++i) ramp[i] = (i * 1023 / 255) * 0x00100401;
+  }
+  if (ramp != ramp_) {
+    // Blue is in the low bits, where the format has red.
+    Upload(DXGI_FORMAT_R10G10B10A2_UNORM, 256, 1, 1, [&](uint32_t, uint8_t* out) {
+      for (uint32_t i = 0; i < 256; ++i) {
+        const uint32_t v = (ramp[i] >> 20 & 0x3FF) | (ramp[i] & 0xFFC00) | (ramp[i] & 0x3FF) << 20;
+        std::memcpy(out + i * 4, &v, 4);
+      }
+    }, ramp_texture_);
+    MakeView(ramp_texture_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, kRampSlot);
+    ramp_ = ramp;
+  }
+  const UINT index = swap_chain_->GetCurrentBackBufferIndex();
+  ID3D12Resource* target = targets_[index].Get();
+  Barrier(target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  {
+    const UINT shown = finished ? kFinal : kScene;
+    Copy(shown);
+    const D3D12_CPU_DESCRIPTOR_HANDLE window = TargetView(index);
+    const D3D12_VIEWPORT viewport = {0, 0, float(kWidth), float(kHeight), 0, 1};
+    const D3D12_RECT scissor = {0, 0, LONG(kWidth), LONG(kHeight)};
+    Constants constants = {};
+    constants.view = uint32_t(view);
+    constants.textures[0][0] = kPlaceSlots + shown;
+    constants.textures[1][0] = kRampSlot;
+    list_->OMSetRenderTargets(1, &window, FALSE, nullptr);
+    list_->RSSetViewports(1, &viewport);
+    list_->RSSetScissorRects(1, &scissor);
+    list_->SetPipelineState(show_.Get());
+    list_->SetGraphicsRootConstantBufferView(0, put(&constants, sizeof(constants)));
+    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list_->DrawInstanced(3, 1, 0, 0);
   }
 
   const std::string shot = REXCVAR_GET(native_renderer_shot);
@@ -1693,6 +1892,13 @@ void Renderer::Render(const CapturedFrame& frame) {
   if (readback) {
     SaveShot(shot, readback.Get(), row_pitch);
     SaveFrame(shot + ".frame", frame);
+    CapturedFrame passes;
+    passes.draws = frame.passes;
+    SaveFrame(shot + ".passes", passes);
+    if (FILE* file = std::fopen((shot + ".ramp").c_str(), "wb")) {
+      std::fwrite(frame.ramp.data(), 4, frame.ramp.size(), file);
+      std::fclose(file);
+    }
   }
 
   const auto now = std::chrono::steady_clock::now();

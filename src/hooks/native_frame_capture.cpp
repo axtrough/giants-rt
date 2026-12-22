@@ -11,10 +11,13 @@
 #include <string>
 
 #include <rex/cvar.h>
+#include <rex/graphics/command_processor.h>
+#include <rex/graphics/graphics_system.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
+#include <rex/runtime.h>
 #include <rex/system/kernel_state.h>
 
 REXCVAR_DEFINE_BOOL(native_capture, false, "Graphics",
@@ -26,6 +29,21 @@ namespace native_capture {
 namespace {
 
 bool Enabled() { return REXCVAR_GET(native_capture) || REXCVAR_GET(native_renderer); }
+
+// The ramp the game gave the display, which the SDK applies as it shows the picture. Its reader is
+// protected.
+std::vector<uint32_t> GammaRamp() {
+  struct Reader : rex::graphics::CommandProcessor {
+    using CommandProcessor::gamma_ramp_256_entry_table;
+  };
+  const auto* system =
+      static_cast<rex::graphics::GraphicsSystem*>(rex::system::kernel_state()->emulator()->graphics_system());
+  const auto* processor = system ? system->command_processor() : nullptr;
+  if (!processor) return {};
+  std::vector<uint32_t> ramp(256);
+  std::memcpy(ramp.data(), (processor->*(&Reader::gamma_ramp_256_entry_table))(), 1024);
+  return ramp;
+}
 
 const uint8_t* GuestBase() {
   return rex::system::kernel_state()->memory()->virtual_membase();
@@ -182,7 +200,7 @@ void FrameCapture::CaptureGeometryDraw(uint32_t attr_guest, uint32_t ctx_guest) 
 // layout, to a copy in the command buffer for others.
 void FrameCapture::RefreshVertexShader() {
   if (!last_vertex_shader_) return;
-  std::vector<uint32_t>& shader = building_.draws.back().vertex_shader;
+  std::vector<uint32_t>& shader = last_->vertex_shader;
   if (vertex_shader_copy_.size() == shader.size()) {
     shader = vertex_shader_copy_;
   } else {
@@ -214,13 +232,7 @@ void AddLiterals(std::vector<uint32_t>& constants, uint32_t header, uint32_t dat
   }
 }
 
-void FrameCapture::CaptureDeviceDraw(uint32_t device, uint32_t first_index, uint32_t index_count) {
-  last_vertex_shader_ = 0;
-  if (!has_pending_ || !ValidGuest(device)) return;
-  has_pending_ = false;
-  CapturedDraw& draw = pending_;
-  draw.first_index = first_index;
-  draw.index_count = index_count;
+uint32_t FrameCapture::ReadDevice(uint32_t device, CapturedDraw& draw) {
   // The device keeps a copy of the GPU registers it sends (the flush in sub_823E07F8 shows where):
   // fetch constants from +1152 (24 bytes per texture), shader constants from +1920, register 0x2000
   // from +10368, 0x2100 from +10444, 0x2200 from +10548, 0x4900 (boolean constants) from +10112.
@@ -260,9 +272,41 @@ void FrameCapture::CaptureDeviceDraw(uint32_t device, uint32_t first_index, uint
     draw.vertex_shader = CopyShader(vertex_shader, ReadU32(part + 876));
     AddLiterals(draw.constants, vertex + 872, ReadU32(vertex + 32));
   }
-  last_vertex_shader_ = draw.vertex_shader.empty() ? 0 : vertex_shader;
+  return draw.vertex_shader.empty() ? 0 : vertex_shader;
+}
+
+void FrameCapture::CaptureDeviceDraw(uint32_t device, uint32_t first_index, uint32_t index_count) {
+  last_vertex_shader_ = 0;
+  if (!has_pending_ || !ValidGuest(device)) return;
+  has_pending_ = false;
+  pending_.first_index = first_index;
+  pending_.index_count = index_count;
+  last_vertex_shader_ = ReadDevice(device, pending_);
   std::lock_guard lock(mutex_);
-  building_.draws.push_back(std::move(draw));
+  building_.draws.push_back(std::move(pending_));
+  last_ = &building_.draws.back();
+}
+
+void FrameCapture::CapturePass(uint32_t device, uint32_t type, uint32_t first_vertex, uint32_t vertex_count) {
+  last_vertex_shader_ = 0;
+  has_pending_ = false;
+  if (!Enabled() || !ValidGuest(device)) return;
+  CapturedDraw draw = {};
+  draw.primitive_type = type;
+  draw.first_index = first_vertex;
+  draw.vertex_count = vertex_count;
+  last_vertex_shader_ = ReadDevice(device, draw);
+  // Vertex stream 0 is the last fetch constant: a physical address, then its size in words from bit 2.
+  const uint32_t address = _byteswap_ulong(draw.fetch_constants[190]) & 0x1FFFFFFC;
+  const uint32_t bytes = _byteswap_ulong(draw.fetch_constants[191]) & 0x03FFFFFC;
+  if (bytes <= 0x100000 && address + bytes <= 0x20000000u) {
+    const uint8_t* from = rex::system::kernel_state()->memory()->physical_membase() + address;
+    draw.vertex_data.assign(from, from + bytes);
+  }
+  std::lock_guard lock(mutex_);
+  draw.primitive_count = uint32_t(building_.draws.size());
+  building_.passes.push_back(std::move(draw));
+  last_ = &building_.passes.back();
 }
 
 void FrameCapture::EndFrame() {
@@ -270,6 +314,7 @@ void FrameCapture::EndFrame() {
   last_vertex_shader_ = 0;
   std::lock_guard lock(mutex_);
   building_.frame_number = ++frame_counter_;
+  building_.ramp = GammaRamp();
   const auto now = std::chrono::steady_clock::now();
   if (REXCVAR_GET(native_capture) && now - last_report_ >= std::chrono::seconds(5)) {
     last_report_ = now;
@@ -337,7 +382,14 @@ void NativeDeviceDrawHook(PPCRegister& r3, PPCRegister& r5, PPCRegister& r6) {
   native_capture::FrameCapture::Get().CaptureDeviceDraw(r3.u32, r5.u32, r6.u32);
 }
 
-// The same draw, once the device has sent its state.
+// Start of the XDK's D3DDevice_DrawVertices: r3 the device, r4 the primitive type, r5 the first vertex,
+// r6 the vertex count.
+void NativeDevicePassHook(PPCRegister& r3, PPCRegister& r4, PPCRegister& r5, PPCRegister& r6) {
+  native_capture::FrameCapture::Get().CapturePass(r3.u32, r4.u32, r5.u32, r6.u32);
+}
+
+// The same draws, once the device has sent their state.
+void NativeDevicePassSetHook() { native_capture::FrameCapture::Get().RefreshVertexShader(); }
 void NativeDeviceDrawSetHook() { native_capture::FrameCapture::Get().RefreshVertexShader(); }
 
 // The device sets up another vertex shader or layout: until NativeVertexShaderCopyHook says otherwise

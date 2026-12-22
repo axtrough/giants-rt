@@ -81,9 +81,16 @@ struct CapturedDraw {
 
 struct CapturedFrame {
   std::vector<CapturedDraw> draws;
+  // The draws without indices, the full-screen passes among them. Each keeps in primitive_count how
+  // many of draws came before it.
+  std::vector<CapturedDraw> passes;
+  // The display's gamma ramp, 256 entries: 10 bits each of red, green and blue, blue lowest.
+  std::vector<uint32_t> ramp;
   uint64_t frame_number;
   void Clear() {
     draws.clear();
+    passes.clear();
+    ramp.clear();
     frame_number = 0;
   }
 };
@@ -100,6 +107,9 @@ class FrameCapture {
   // only then, and puts the draw into the frame.
   void CaptureDeviceDraw(uint32_t device_guest, uint32_t first_index, uint32_t index_count);
 
+  // The same for a D3D draw without indices, whose vertices are read from the device's stream.
+  void CapturePass(uint32_t device_guest, uint32_t type, uint32_t first_vertex, uint32_t vertex_count);
+
   // Called where the D3D device sets up a vertex shader for a draw: with no arguments it takes the
   // shader object's own microcode, else a copy patched for the vertex layout in the command buffer.
   void SetVertexShaderCopy(uint32_t address = 0, uint32_t bytes = 0);
@@ -114,6 +124,9 @@ class FrameCapture {
   bool TakeFrame(CapturedFrame& out);
 
  private:
+  // The device's state into the draw. Returns the physical address of the vertex shader.
+  uint32_t ReadDevice(uint32_t device_guest, CapturedDraw& draw);
+
   std::mutex mutex_;
   CapturedFrame building_;     // the frame being built (game thread)
   CapturedFrame completed_;    // the last complete frame (renderer reads)
@@ -122,6 +135,7 @@ class FrameCapture {
 
   CapturedDraw pending_;  // the geometry whose D3D draw comes next (game thread)
   bool has_pending_ = false;
+  CapturedDraw* last_ = nullptr;  // the last captured draw, for its vertex shader (game thread)
   uint32_t last_vertex_shader_ = 0;  // physical address of the last captured draw's
   std::vector<uint32_t> vertex_shader_copy_;  // empty: the shader object's own is in use
   std::chrono::steady_clock::time_point last_report_{};

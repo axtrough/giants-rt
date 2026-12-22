@@ -434,3 +434,17 @@ registers = ["r26", "r27"]
 address = 0x823E0A58
 name = "NativeDeviceDrawSetHook"
 registers = []
+
+# 0x823E03E0 is the XDK's D3DDevice_DrawVertices, the other draw igVisualContext::draw calls: r3 the
+# device, r4 the primitive type, r5 the first vertex, r6 the vertex count. The game's full-screen
+# passes go through it. 0x823E0640 in it is what 0x823E0A58 is above. Found 2026-12-22 in the
+# generated code. src/hooks/native_frame_capture.cpp reads the draw; both change no guest state.
+[[midasm_hook]]
+address = 0x823E03E0
+name = "NativeDevicePassHook"
+registers = ["r3", "r4", "r5", "r6"]
+
+[[midasm_hook]]
+address = 0x823E0640
+name = "NativeDevicePassSetHook"
+registers = []

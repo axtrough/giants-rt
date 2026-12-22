@@ -50,8 +50,18 @@ Updated at the end of every session. Only record what a build actually did.
 - **Run 143 (120 s, exit 0, no GPU hang): ray traced sun shadows in the right places in the game.** Tree
   Rex's shadow lies on the bridge and moves with him, the level's shadows stay put in three pictures
   taken while he moves. 60 FPS over 6 s, longest frame 24 ms. Flicker was not watched for between them.
-- **Built, not yet run:** no shadow of a moving thing where the level already hides the sun (checked on
-  four saved frames).
+- **Run 144 (120 s, exit 0):** no shadow of a moving thing where the level already hides the sun, seen
+  right. A gate that had opened still cast its shadow; fixed after it.
+- **Run 145 (147 s, exit 0):** 0 meshes with another one's vertex layout in 16 saved frames (1 to 3 a
+  frame before): the dark stripes that flashed up are gone from the pictures. The boulder's shadow
+  touches the boulder. 60.0 FPS over 6 s, longest frame 25 ms.
+- **Runs 147 and 148 (112 s, 146 s, exit 0, no GPU hang): the whole picture is ours now.** Particles, bloom,
+  the blur by distance, the interface and the display's gamma ramp are drawn with the game's own
+  shaders. In 16 pictures of the intro and Level_213 only our ray traced shadows tell it from the
+  game's picture. 58.7 and 59.8 FPS over 6 s, longest frame 35 ms, native frame 10 to 15 ms.
+- **Runs 149 and 150:** the logo movies and the title screen are drawn too. A colour plane of a movie was
+  late (a yellow hand); fixed, not yet seen. On the title screen a blue creature at the right edge is
+  missing.
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals
   are a median 1.3 degrees from the game's. Metal is chosen by eye, 20 names in a list.

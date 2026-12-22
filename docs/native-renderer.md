@@ -128,6 +128,9 @@ applies with type 1.
   finds them by a hash of the diffuse texture and uses them for parallax and highlights. Seen in the
   native window: 89 of 134 textures had maps. The metal map is loaded but only shown by
   `native_renderer_view=3`; it waits for reflections.
+- Parallax only where a texture repeats (its coordinates span at least 1.5) and at most 0.25 units
+  deep. On the intro's statue, whose texture is a sheet of patches that each belong to one place, the
+  shift moved whole brows about, which looked like a shine sliding over the stone.
 
 ## The game's shaders, translated
 
@@ -148,11 +151,14 @@ applies with type 1.
   layout, in the shader object for its first layout, for others in a copy in the command buffer
   (sub_823EE958; r26 the copy, r27 its size at 0x823EEA94). Reading only the object gave 43 scene
   draws of the saved frame another mesh's layout, with vertex addresses up to 118 MB past the data.
+  The copy must be read before the draw returns (hook at 0x823E0A58): read at the next captured draw, it
+  could have been dropped by a draw in between that has no indices and so was not captured. One or two
+  meshes a frame then kept another layout, and sometimes one stretched into a dark fan over the picture.
 - **The glow mask:** after the scene the game draws 46 objects again with one small pixel shader (120
-  bytes), opaque, without depth writes, writing alpha: the mask its bloom starts from. The native
-  renderer leaves these draws out; drawn, they covered the picture with grey and black, and both runs
-  that drew them ended in a GPU hang. The next run, without them, did not hang; why they hang is not
-  known.
+  bytes), opaque, without depth writes, writing alpha: the mask its bloom starts from. It gets a target
+  of its own. An early version drew it over the picture, grey and black, and both runs of that version
+  ended in a GPU hang; its vertex layouts could be another mesh's at the time. Run 147 draws the mask
+  and did not hang.
 - **Depth range:** the sky's meshes are nearer than the farthest rocks. The viewport's depth scale and
   offset (registers 0x2113 and 0x2114, device +10520 and +10524) are read for each draw, to put the sky
   behind them as the game does. Checked offline only, with the sky forced to the far end; the
@@ -182,24 +188,49 @@ applies with type 1.
   - All others add only the normal map's part to light baked into the vertex colours. That light has the
     level's own shadows in it: in the saved frame, vertices facing the sun that the level hides from it
     have 0.70 of the red, 0.71 of the green and 1.17 of the blue of the others (2500 vertices). So the
-    level gets only the shadows of moving things, down to the share of the other lights there, and only
-    where the level itself lets the sun through: in run 143 Tree Rex on the bridge darkened the cliff
-    under it a second time. Gaps thinner than about 0.25 units (between two planks) do not count as sun
-    there, because the colours of vertices do not hold them. In `native_renderer_view=4` such a gap is a
-    bright stripe, and that is right.
+    level gets only the shadows of moving things.
+  - How much sun there is to take away, the baked light tells itself (`WithoutSun` in
+    native_renderer.cpp): the vertex colour is split into the sun's colour and that of the shade,
+    ambient plus the first fill light (red 0.69 times blue; the shade of two levels has 0.72). Rays
+    cannot tell it: vertices are too coarse to hold the shadow of a low ring of pebbles, which left a lit
+    strip between a boulder and its shadow. Where sun and shade have about the same colour the older
+    guess from rays serves, which does not count gaps thinner than about 0.25 units as sun. In
+    `native_renderer_view=4` a gap between planks is a bright stripe, and that is right.
   - The scene has the meshes that write depth and colour and have normals. Rigid ones keep their
     structure from frame to frame; skinned ones are placed by the game's own vertex shader, run as a
     compute shader. Leaves are cut out by their texture's alpha.
   - Off screen: the level's meshes stay in the scene after they were seen once, while their vertices are
-    still in the game's memory. Moving things come from the game's shadow map draws.
+    still in the game's memory. Moving things come from the game's shadow map draws. A rigid thing that
+    stood still for three frames stays too: the game draws a barrel beside the picture only in some
+    frames, and its long shadow blinked. What is remembered goes once a corner of its box is in the
+    picture and the game does not draw it, like a gate that opened: of 1905 level meshes drawn in 17
+    saved frames none had its box outside.
   - `native_renderer_view=4` shows the shadows, `5` where rays meet the surfaces drawn (yellow: right).
     In three saved frames 99.7 to 99.97% of the picture is right.
   - Cost at 2560x1440, two times two rays a pixel: a replayed frame takes 13.7 ms instead of 5.2 ms.
-- **The game's last colour pass is missing.** In run 142 the game's picture has 0.4 to 0.8 times our
-  brightness in the intro, and less blue. On the intro's statue the best fit is a power of about 1.8 and
-  highlights 1.2 times as strong as ours: they are right, and the statue looks shiny because the dark
-  parts are too bright. The pass is not drawn through igGeometryAttr::draw, so the captures lack it.
+- **What follows the scene** is drawn without indices, by D3DDevice_DrawVertices (sub_823E03E0: device,
+  type, first vertex, count), which igVisualContext::draw (0x822FC560) calls; never through
+  igGeometryAttr::draw. Hooks at 0x823E03E0 and, once the state is sent, 0x823E0640 capture it as
+  `CapturedFrame::passes`. The native renderer draws them in their place among the meshes with the
+  game's own shaders. In a frame of Level_213, by the size of the pixel shader in words:
+  - 39: particles over the scene, blended or added.
+  - 18: the scene with the glow mask as its alpha. A few more meshes follow on top of it.
+  - 15: colour times alpha at half size (the bloom's source); 141, twice: a blur of 15 samples, across
+    and down; 24: the scene plus twice that.
+  - 21: that picture at half size; blurred the same way; 105: the picture mixed with the blurred one
+    by distance, from the depth.
+  - 21: into the surface the game shows (1280x720); 39: the interface, texts included.
+  - Their targets are told by the surface register (`place_of`), the pictures they read by size and
+    format, not address: the game swaps two full-size textures from frame to frame.
+- **The display's gamma ramp** makes the picture darker and richer after all that: the game's sets 64
+  to 48 and 128 to 115. The SDK holds it (`gamma_ramp_256_entry_table`) and applies it as it shows the
+  picture. It is captured with each frame. In run 147 the medians of red, green and blue of a cliff in
+  three pictures are within 1 of 255 of the game's; the means of the whole pictures are up to 5 lower,
+  with our shadows in them.
 - The glowing arrow over the level's goal gets a little darker in the shade. Leaving out everything with
   vertex colours but no lights is no cure: Tree Rex's footprints are such, and would glow in shadows.
-- Known gaps: no bloom or HUD. Compiling the 58 shaders of that frame takes about 5 s in
-  the first frame.
+- Known gaps: rectangle lists and 3D textures are not drawn (none seen in the level); textures have only
+  their base level.
+- Shaders are compiled on all cores at once and kept in `native_shaders` (`native_renderer_shaders`),
+  named by a hash of their source. A cold first frame offline takes 1.6 s instead of 9.1 s, 0.6 s with
+  the shaders on disk.
