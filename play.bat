@@ -6,4 +6,4 @@ if not exist "out\build\win-amd64-release\giantsrecompiled.exe" (
   pause
   exit /b 1
 )
-start "" "out\build\win-amd64-release\giantsrecompiled.exe" %*
+start "" /d "out\build\win-amd64-release" "%~dp0out\build\win-amd64-release\giantsrecompiled.exe" %*
