@@ -305,7 +305,8 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
                                 : i == kSun                ? DXGI_FORMAT_R8G8_UNORM  // the check needs two
                                 : i == kSunRaw             ? DXGI_FORMAT_R8_UNORM
                                                            : DXGI_FORMAT_R16G16B16A16_FLOAT;
-    if (i == kSkyAverage) desc.Width = desc.Height = 1;  // the last
+    desc.Width = i == kSkyAverage ? 1 : width;
+    desc.Height = i == kSkyAverage ? 1 : height;
     states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
                                           IID_PPV_ARGS(&pictures_[i])));
@@ -699,10 +700,12 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
       from = to;
       to = to == kLight ? kSmoothing : kLight;
     }
+    run({7, 0, 0, kMirror}, {kSun, kLight}, {kMirror});
     run({5}, {}, {kOldDistance});
   }
   turn(kSun, kShow);
   turn(kLight, kShow);
+  turn(kMirror, kShow);
 }
 
 #endif

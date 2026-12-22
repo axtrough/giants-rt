@@ -26,8 +26,8 @@ float RepeatSize(const native_capture::CapturedDraw& draw);
 class NativeShadows {
  public:
   // Its pictures, as in shaders/native_light.hlsl. kSun: how much of the sun's disc is seen. kLight: what
-  // comes from everything else, linear.
-  enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kPictures };
+  // comes from everything else, linear. kMirror: what mirrors show, alpha 0 elsewhere.
+  enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kMirror, kPictures };
   // The descriptors it uses in the renderer's heap, from first_slot on: to read the pictures, to write
   // them, the depth.
   enum : UINT { kTargetSlots = kPictures, kDepthSlot = 2 * kPictures, kSlots };
@@ -63,7 +63,7 @@ class NativeShadows {
     UINT sky_slot, normals_slot;
   };
   // Builds the scene and traces it. The depth, the normals and the sky must be readable by compute
-  // shaders; leaves kSun and kLight for pixel shaders. check: see "mode" in shaders/native_light.hlsl.
+  // shaders; leaves kSun, kLight and kMirror for pixel shaders. check: see "mode" in shaders/native_light.hlsl.
   void Trace(ID3D12GraphicsCommandList4* list, const float projection[16], const float view_from_world[16],
              const float world_from_view[16], const Light& light, D3D12_GPU_DESCRIPTOR_HANDLE samplers, bool check);
 

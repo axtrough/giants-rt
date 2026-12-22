@@ -36,6 +36,10 @@ METAL = {
 }
 
 
+# Diffuse textures of water surfaces. Not of falls, foam and glimmer, which are layers over them.
+WATER = {'waterd'}
+
+
 def smoothstep(low, high, x):
     t = np.clip((x - low) / (high - low), 0, 1)
     return t * t * (3 - 2 * t)
@@ -162,7 +166,7 @@ def make(source, target):
         name = names.get(key, key)
         normal_key = most_common([n for n, _, _ in bindings if n and names.get(n) != 'normalflat'])
         specular_key = most_common([s for _, s, _ in bindings if s and names.get(s) != 'black'])
-        if not normal_key and not specular_key and name not in METAL:
+        if not normal_key and not specular_key and name not in METAL and name not in WATER:
             continue  # nothing to make a map from
         diffuse = load(source, key)
         if diffuse is None:
@@ -201,8 +205,8 @@ def make(source, target):
         packed = np.round(packed * 255).astype('u1')
         with open(os.path.join(target, key + '.gmat'), 'wb') as file:
             # "GMAT", width, height, texels from the lowest (0) to the highest (255) height, 1 if the
-            # normal map is inside out, then RGBA8 rows: height, roughness, metal, unused.
-            file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, turned))
+            # normal map is inside out, 2 for water, then RGBA8 rows: height, roughness, metal, unused.
+            file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, 2 if name in WATER else turned))
             file.write(packed.tobytes())
         label = name if name not in seen else f'{name}_{key[:4]}'
         seen.add(name)

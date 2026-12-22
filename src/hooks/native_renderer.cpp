@@ -102,6 +102,7 @@ cbuffer Draw : register(b0) {
   uint light_slot, normals_slot;
   uint moving;  // not a part of the level
   uint baked_stream, baked_stride;
+  uint mirror_slot, water;  // water: its surface mirrors
 };
 // Direct3D 9 rules: zero times anything is zero.
 float4 Mul(float4 a, float4 b) { return a == 0 || b == 0 ? 0 : a * b; }
@@ -192,6 +193,8 @@ static float2 layer_uv[2];
 // mapped: the normal it would light, view space; see UseTracedLight.
 static float lamp = 1, gloss = 1, relief = 1;
 static float3 mapped = 0;
+static float4 sheen = 1;  // the light of the other two highlights, once it is traced
+float4 Sheen(float4 highlight) { return lamp ? highlight : sheen; }
 float4 Fill(float4 ambient) { return lamp ? ambient : 0.5 / 3; }  // which the shaders double
 float4 Fetch(int sampler_index, float2 uv) {
   float2 dx = ddx(uv), dy = ddy(uv);
@@ -221,10 +224,31 @@ float Highlight(int layer, float exponent, float cosine) {
 }
 static float3 shade = 1;  // our light; ShadeBeforeFog multiplies it in
 static bool shaded = false;
-#include "shader"
 // The game mixes its light with the colours as they are shown.
 float3 Shown(float3 light) { return pow(max(light, 0), 1 / 2.2); }
 float Weight(float3 light) { return dot(light, float3(0.2126, 0.7152, 0.0722)); }
+static float4 around = 0;  // what is mirrored here, linear; alpha 0: nothing was traced
+static float mirror = 0;
+// The game's metals and gems are lit by a small picture of a shiny ball, looked up by the normal and
+// multiplied in; its average is the metal's colour. What is really around takes the picture's place. Pictures
+// that are added are sheens and glints of eyes, and one without contrast is a soft sheen: they stay.
+float4 Mirror(float multiplied, float2 uv) {
+  const float4 painted = Fetch(3, uv);
+  if (multiplied < 0.5) return painted;
+  float3 sum = 0;
+  float low = 1, high = 1e-3;
+  for (int i = 0; i < 16; ++i) {
+    const float r = sqrt((i + 0.5) / 16) * 0.45, angle = i * 2.39996;
+    const float3 there = heap[textures[3].x].SampleLevel(samplers[textures[3].y], 0.5 + r * float2(cos(angle), sin(angle)), 0).rgb;
+    sum += there / 16;
+    low = min(low, Weight(there));
+    high = max(high, Weight(there));
+  }
+  mirror = smoothstep(0.65, 0.5, low / high);
+  // Matched by eye with the brightness of the game's; shade is multiplied in after it.
+  return lerp(painted, float4(sum * 1.3 * Shown(around.rgb) / max(shade, 0.1), painted.a), mirror * around.a);
+}
+#include "shader"
 // A footprint. The game lays a flat brown picture of one over the ground; this keeps its earth and
 // presses its shape into the ground: its alpha channel, the deeper the denser, shades both.
 float4 Stamp(float4 color, float2 uv, float3 n, float3 t, float3 b, float3 around, float sun_seen) {
@@ -276,6 +300,12 @@ float4 main(V v) : SV_Target {
     lamp = 0;
     gloss = seen / max(Weight(shade), 0.1);  // shade is multiplied in after it
     relief = seen;
+    // shortcut: what all around shines back by comes from where the game has its fill lamps; trace rough
+    // reflections if stone looks wrong when the camera turns.
+    sheen = float4(Shown(light) / max(shade, 0.1), 0);
+    around = heap[mirror_slot].Load(int3(v.position.xy, 0));
+    // Its blue is its own, with that of its vertex colours: under the light's yellow it would turn green.
+    if (water) shade = Weight(shade) * 2;
   }
   Shader(v.values, o, more);
   if (!shaded) o[0].rgb *= shade;
@@ -286,7 +316,7 @@ float4 main(V v) : SV_Target {
   if (kind == 3) {
     float3 normal = any(mapped != 0) ? normalize(mapped) : any(v.normal != 0) ? n : toward;
     normal -= min(2 * dot(normal, toward), 0) * toward;  // the side that is seen
-    return float4(normalize(normal), moving ? 1 : 0.25);
+    return float4(normalize(normal), (moving ? 1 : 0.25) + (water || mirror > 0 ? 2 : 0));
   }
   if (view == 4) {
     clip(int(traced) - 1);
@@ -306,6 +336,12 @@ float4 main(V v) : SV_Target {
     const float3 there = heap[light_slot].Load(int3(v.position.xy, 0)).rgb;
     const float open = heap[sun_slot].Load(int3(v.position.xy, 0)).x;
     o[0].rgb *= lerp(1, Shown((there + sun_light.rgb * open) / (there + sun_light.rgb)), saturate(2 - Behind(v)));
+  }
+  if (water && around.a > 0) {
+    const float3 surface = any(mapped != 0) ? normalize(mapped) : n;
+    const float mirrored = 0.02 + 0.98 * pow(1 - saturate(dot(surface, e)), 5);
+    const float alpha = 1 - (1 - saturate(o[0].a)) * (1 - mirrored);
+    o[0] = float4((o[0].rgb * saturate(o[0].a) * (1 - mirrored) + Shown(around.rgb) * mirrored) / alpha, alpha);
   }
   if (layer_share < 1) o[0].a = 1 - pow(saturate(1 - o[0].a), layer_share);
   return o[0];
@@ -348,12 +384,13 @@ struct Constants {
   float far_depth = 0;
   uint32_t scene_depth = 0;
   uint32_t light_slot = 0, normals_slot = 0, moving = 0, baked_stream = 0, baked_stride = 1;
+  uint32_t mirror_slot = 0, water = 0;
 };
 
 // How bright the traced light is beside the game's paint, in linear units.
 // shortcut: found by comparing the first level's pictures with the game's own; every level should be, once
 // others have been seen.
-constexpr float kSunStrength = 0.7f, kSkyStrength = 1.35f;
+constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
 constexpr float kSkyDepth = 0.995f;  // the game draws the sky into the last hundredth of the depth range
 constexpr UINT kSkySize = 256;  // of each side of the box the sky is painted on
 
@@ -365,6 +402,7 @@ struct Maps {
   UINT slot = 0;  // 0: there are none
   float relief[2] = {};
   float roughness = 1;  // the average
+  bool water = false;
 };
 
 struct Texture {
@@ -647,9 +685,21 @@ std::string UseTracedLight(std::string code, const TranslatedShader& translated)
   for (int i = 0; i < 3; ++i) {
     replace(i, "(", i || translated.lit ? " * lamp)" : " * relief)");
     if (translated.lit) replace(3 + i, "Fill(", ")");
-    if (glosses >= 0) replace(glosses + i, "(", i ? " * lamp)" : " * gloss)");
+    if (glosses >= 0) replace(glosses + i, i ? "Sheen(" : "(", i ? ")" : " * gloss)");
   }
   return code;
+}
+
+// Has what the shader looks up in the picture of a shiny ball go through Mirror(), with the constant that says
+// whether it is multiplied in: the one before the scale of its coordinates.
+std::string UseMirror(std::string code) {
+  const size_t at = code.find("Fetch(3, r");  // a ramp has float2(...)
+  const size_t scale = at == std::string::npos ? at : code.rfind("].yyyy", at);
+  if (scale == std::string::npos) return code;
+  const size_t digits = code.rfind('[', scale) + 1;
+  const int constant = std::atoi(code.c_str() + digits) - 1;
+  if (constant < 2) return code;
+  return code.replace(at, 9, "Mirror(C[" + std::to_string(constant) + "].z, ");
 }
 
 // On any thread.
@@ -664,7 +714,7 @@ Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std:
     std::string source = std::string(translated.writes_depth ? "#define WRITES_DEPTH\n" : "") + kCommon + (pixel ? kPixelShader : kVertexShader);
     const std::string mark = "#include \"shader\"";
     std::string code = translated.code;
-    if (pixel) code = UseTracedLight(code, translated);
+    if (pixel) code = UseTracedLight(UseMirror(code), translated);
     if (pixel) code = ShadeBeforeFog(code);
     source.replace(source.find(mark), mark.size(), code);
     const char* const target = stage == kSkin ? "cs_5_1" : pixel ? "ps_5_1" : "vs_5_1";
@@ -1050,7 +1100,7 @@ const Maps& Renderer::MapsOf(uint64_t content) {
     char magic[4];
     uint32_t width, height;
     float texels;
-    uint32_t inside_out;  // not used: the light falls on the normal maps as in the game
+    uint32_t kind;  // 1: its normal map is inside out; not used, the light falls on it as in the game. 2: water
   } header;
   std::vector<uint8_t> pixels;
   bool good = std::fread(&header, sizeof(header), 1, file) == 1 &&
@@ -1069,6 +1119,7 @@ const Maps& Renderer::MapsOf(uint64_t content) {
     return maps;
   }
   maps.slot = next_slot_++;
+  maps.water = header.kind == 2;
   // Deeper reliefs are the slow rise of whole shapes, which the meshes have already.
   const float texels = std::min(header.texels, 0.06f * std::min(header.width, header.height));
   maps.relief[0] = texels / header.width;
@@ -1837,6 +1888,7 @@ void Renderer::Render(CapturedFrame& frame) {
     constants.sun_slot = UINT(kShadowSlots) + NativeShadows::kSun;
     constants.light_slot = UINT(kShadowSlots) + NativeShadows::kLight;
     constants.normals_slot = kNormalsSlot;
+    constants.mirror_slot = UINT(kShadowSlots) + NativeShadows::kMirror;
   };
 
   // What is needed to draw a mesh once its data is in place.
@@ -2073,6 +2125,11 @@ void Renderer::Render(CapturedFrame& frame) {
       if (!contents[i] || !((pixel.textures >> (i ? 8 : 4)) & 1)) continue;
       const Maps& maps = MapsOf(contents[i]);
       if (!maps.slot) continue;
+      if (maps.water) {
+        constants.water = solid && constants.traced;
+        if (constants.water) constants.baked_offset = -1;
+        continue;
+      }
       auto& layer = constants.layers[i];
       layer.slot = maps.slot;
       layer.roughness = maps.roughness;

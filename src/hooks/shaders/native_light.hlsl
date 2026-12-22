@@ -40,10 +40,10 @@ StructuredBuffer<Caster> casters : register(t1);  // by instance ID + geometry
 ByteAddressBuffer kept_triangles : register(t2), deformed_triangles : register(t3);
 ByteAddressBuffer deformed_vertices : register(t4), deformed_indices : register(t5);
 Texture2D textures[4096] : register(t0, space1);
-RWTexture2D<float4> pictures[9] : register(u0, space2);
+RWTexture2D<float4> pictures[10] : register(u0, space2);
 SamplerState samplers[9] : register(s0);
 
-static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kSkyAverage = 8;  // as in NativeShadows
+static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9;  // as in NativeShadows
 static const float kLongestMemory = 32;                                // frames
 
 float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
@@ -140,14 +140,22 @@ Surface Nearest(float3 origin, float3 direction) {
 float SkyPaint(float2 at) {
   return Luminance(pow(max(textures[sky_slot].SampleLevel(samplers[8], at, 0).rgb, 0), 2.2));
 }
-// Its light: bright where the paint is, in the colour the level's shade has. The paint's own colour would
-// not do: the game lights a level under an orange sky in violet.
-float3 Sky(float3 direction) {
+float2 SkyPlace(float3 direction) {
   const float3 d = mul(direction, (float3x3)world_from_view), size_of = abs(d);
   const uint axis = size_of.x > max(size_of.y, size_of.z) ? 0 : size_of.y > size_of.z ? 1 : 2;
   const uint side = axis * 2 + (d[axis] < 0);
   const float2 at = clamp(float2(d[(axis + 1) % 3], -d[(axis + 2) % 3]) / size_of[axis], -0.99, 0.99) * 0.5 + 0.5;
-  return SkyPaint(float2((side + at.x) / 6, at.y)) / Picture(kSkyAverage, 0).x * sky_light;
+  return float2((side + at.x) / 6, at.y);
+}
+float3 SkySeen(float3 direction) {
+  return pow(max(textures[sky_slot].SampleLevel(samplers[8], SkyPlace(direction), 0).rgb, 0), 2.2);
+}
+// Its light: bright where the paint is. The glow around the sun has the paint's colour, the rest that of the
+// level's shade: the game lights what faces away from the sun in violet under an orange sky.
+float3 Sky(float3 direction) {
+  const float3 paint = SkySeen(direction);
+  const float bright = Luminance(paint) / Picture(kSkyAverage, 0).x;
+  return bright * lerp(sky_light, paint * Luminance(sky_light) / max(Luminance(paint), 1e-4), smoothstep(0.8, 2, bright));
 }
 float SkyAverage() {
   float2 sum = 1e-6;
@@ -211,6 +219,50 @@ void Trace(uint2 pixel, float w, bool check) {
   pictures[kRaw][pixel] = float4(light, 1);
 }
 
+// What leaves a surface toward the ray that met it: with the light found for it where it is in the picture.
+float3 Shaded(Surface hit, float3 at) {
+  // shortcut: out of the picture all shade gets the same part of the sky; trace a bounce if mirrors look flat.
+  float3 light = sky_light * 0.6;
+  float seen = -1;
+  const float w = -at.z;
+  if (w > 0) {
+    const int2 pixel = int2(floor((at.xy / w * projection * float2(1, -1) * 0.5 + 0.5) * size));
+    if (all(pixel >= 0) && all(pixel < int2(size)) && abs(Distance(pixel) - w) < 0.02 + 0.01 * w &&
+        dot(textures[normals_slot].Load(int3(pixel, 0)).xyz, hit.normal) > 0.5) {
+      light = Picture(kLight, pixel).rgb;
+      seen = Picture(kSun, pixel).x;
+    }
+  }
+  const float facing = saturate(dot(hit.normal, to_sun));
+  if (seen < 0) seen = facing > 0 && !Blocked(at + hit.normal * (0.01 + 0.0005 * length(at)), to_sun);
+  return hit.albedo * (light + sun_light * facing * seen);
+}
+
+// What mirrors show: those surfaces have 2 more in the alpha of their normal.
+void Mirror(uint2 pixel, float w) {
+  const float4 surface = textures[normals_slot].Load(int3(pixel, 0));
+  if (surface.a < 2) {
+    pictures[kMirror][pixel] = 0;
+    return;
+  }
+  const float3 eye = Position(pixel, w), look = normalize(eye), origin = eye - look * (0.02 + 0.002 * w);
+  static const int kRays = 4;
+  float3 sum = 0;
+  for (int i = 0; i < kRays; ++i) {  // the same ones each frame, or it would flicker
+    // The normals around here too: the relief of a small coin is finer than the pixels.
+    const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(i & 1, i >> 1), 0));
+    const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
+    const float3 direction = Around(straight, Random(uint3(pixel, i)).xy, 0.03);
+    const Surface hit = Nearest(origin, direction);
+    if (hit.along > 0) {
+      sum += Shaded(hit, origin + direction * hit.along);
+    } else {
+      sum += SkySeen(direction);
+    }
+  }
+  pictures[kMirror][pixel] = float4(sum / kRays, 1);
+}
+
 // Only over pixels at about the same distance.
 void SmoothSun(int2 pixel, float w) {
   float2 sum = 0;
@@ -244,7 +296,7 @@ void Remember(int2 pixel, float w) {
       weights += weight;
     }
   }
-  const bool moving = textures[normals_slot].Load(int3(pixel, 0)).a > 0.75;
+  const bool moving = fmod(textures[normals_slot].Load(int3(pixel, 0)).a, 2) > 0.75;
   const float frames = weights > 0.01 ? min(sum.a / weights + 1, moving ? 8 : kLongestMemory) : 1;
   pictures[to][pixel] = float4(lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames), frames);
 }
@@ -272,7 +324,7 @@ void Smooth(int2 pixel, float w) {
 }
 
 // mode 0: trace, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
-// 6: the average of the sky
+// 6: the average of the sky, 7: what mirrors show
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= size)) return;
@@ -290,6 +342,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     Trace(id.xy, w, mode == 1);
   } else if (mode == 2) {
     SmoothSun(id.xy, w);
+  } else if (mode == 7) {
+    Mirror(id.xy, w);
   } else if (mode == 3) {
     Remember(id.xy, w);
   } else {
