@@ -1855,6 +1855,8 @@ void Renderer::SwitchTextures() {
 void Renderer::MakeLevels() {
   constexpr int kAtOnce = 4;
   int running = 0;
+  // The rest waits for the next picture: a new place brings many textures of up to 22 MB, and all at once are a hitch.
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
   for (auto it = levels_.begin(); it != levels_.end();) {
     Levels& one = *it;
     const mip_levels::Kind kind = one.format == DXGI_FORMAT_BC1_UNORM   ? mip_levels::Kind::kBc1
@@ -1891,6 +1893,7 @@ void Renderer::MakeLevels() {
                one.swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES);
     }
     it = levels_.erase(it);
+    if (std::chrono::steady_clock::now() > until) break;
   }
 }
 

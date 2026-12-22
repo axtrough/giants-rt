@@ -1144,4 +1144,7 @@ above and docs/roadmap.md.
   the game's again, no longer green.
 - **Built, not run in the game yet:** all of the above; F7 saves the scene, with a row on the Controls page; achievements are on
   F11, whose old key F7 took the press.
+- **Built, not run in the game yet, either:** finished textures are copied to the card for some 2 ms a picture at most, the rest
+  in the next ones. In log 187, 42 of the 191 reports (one every 5 s) name a slowest picture of 16 to 100 ms; whether these
+  copies are the cause has not been measured.
 - The saved scenes and replay builds these numbers come from were in a temporary folder and are gone; new ones need F7.
