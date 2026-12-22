@@ -54,7 +54,7 @@ StructuredBuffer<Caster> casters : register(t1);  // by instance ID + geometry
 ByteAddressBuffer kept_triangles : register(t2), deformed_triangles : register(t3);
 ByteAddressBuffer deformed_vertices : register(t4), deformed_indices : register(t5);
 Texture2D textures[4096] : register(t0, space1);
-RWTexture2D<float4> pictures[19] : register(u0, space2);
+RWTexture2D<float4> pictures[20] : register(u0, space2);
 SamplerState samplers[9] : register(s0);
 struct CacheInput {  // as the library wants it
   float3 position;  // 0 to 1 in the box
@@ -75,7 +75,7 @@ RWByteAddressBuffer cells : register(u6, space3);  // see CellOf
 
 static const uint mode = MODE;  // see main
 static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12, kHalfDepth = 13, kHalfMotion = 14,
-                  kHalfNormals = 15, kHalfPaint = 16, kHalfRaw = 17, kHalfLight = 18;  // as in NativeShadows
+                  kHalfNormals = 15, kHalfPaint = 16, kHalfRaw = 17, kHalfLight = 18, kNewMirror = 19;  // as in NativeShadows
 static const float kLongestMemory = 16, kMovingMemory = 6;  // samples, one every four frames
 
 float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
@@ -659,7 +659,7 @@ float3 Leaving(Surface hit, float3 at) {
 void Mirror(uint2 pixel, float w) {
   const float4 surface = textures[normals_slot].Load(int3(pixel, 0));
   if (surface.a < 2 || !mirror_rays) {
-    pictures[kMirror][pixel] = 0;
+    pictures[kNewMirror][pixel] = 0;
     return;
   }
   const float3 eye = Position(pixel, w), look = normalize(eye), origin = eye - look * (0.02 + 0.002 * w);
@@ -677,7 +677,25 @@ void Mirror(uint2 pixel, float w) {
       sum += SkySeen(direction);
     }
   }
-  pictures[kMirror][pixel] = float4(sum / mirror_rays, 1);
+  // With what the same surface showed in the last frames: on a figure in motion each pixel's few rays are others every
+  // time, and what they meet changes its light where it leaves the picture. That glittered.
+  float4 kept = 0;
+  const float4 before = mul(float4(eye, 1), old_from_view);
+  if (!fresh && before.z < 0) {
+    float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
+    const bool moving = fmod(surface.a, 2) > 0.75;
+    if (moving) place = pixel - jitter + textures[motion_slot].Load(int3(pixel, 0)).xy * size + old_jitter;
+    const int2 corner = int2(floor(place));
+    const float2 part = place - corner;
+    for (int i = 0; i < 4; ++i) {
+      const int2 step = int2(i & 1, i >> 1), at = corner + step;
+      if (any(at < 0) || any(at >= int2(size)) || abs(Picture(kOldDistance, at).x + before.z) > (moving ? 0.04 : 0.015) * w) continue;
+      const float2 share = lerp(1 - part, part, step);
+      kept += Picture(kMirror, at) * share.x * share.y;  // its alpha is 0 where nothing mirrored
+    }
+  }
+  sum /= mirror_rays;
+  pictures[kNewMirror][pixel] = float4(kept.a > 0.01 ? lerp(kept.rgb / kept.a, sum, 0.2) : sum, 1);
 }
 
 // The balls around what glows, those of deformed meshes from their vertices.
@@ -981,7 +999,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : 
   } else if (w <= 0) {
     if (mode < 3) pictures[kSun][id.xy] = mode != 1;
     else if (mode == 12) pictures[kSunRaw][id.xy] = 1;
-    else pictures[mode == 11 ? kRaw : to][id.xy] = 0;
+    else pictures[mode == 11 ? kRaw : mode == 7 ? kNewMirror : to][id.xy] = 0;
   } else if (mode == 11) {
     TraceLight(id.xy, w);
   } else if (mode < 2) {

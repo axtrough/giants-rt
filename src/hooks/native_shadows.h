@@ -36,7 +36,7 @@ class NativeShadows {
   // comes from everything else, linear. kMirror: what mirrors show, alpha 0 elsewhere.
   // kAir: the light in the air, see there.
   enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kMirror, kAir, kNewAir, kLamps,
-                      kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw, kHalfLight, kPictures };
+                      kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw, kHalfLight, kNewMirror, kPictures };
   // The descriptors it uses in the renderer's heap, from first_slot on: to read the pictures, to write
   // them, the depth.
   enum : UINT { kTargetSlots = kPictures, kDepthSlot = 2 * kPictures, kSlots };

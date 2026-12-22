@@ -345,8 +345,8 @@ bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
                                 : i == kLamps              ? DXGI_FORMAT_R32G32B32A32_FLOAT
                                                            : DXGI_FORMAT_R16G16B16A16_FLOAT;
     const bool air = i == kAir || i == kNewAir;  // the sizes as in the shader
-    desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : i >= kHalfDepth ? width / 2 : width;
-    desc.Height = i == kSkyAverage ? 1 : i == kLamps ? 2 : air ? 36 * 4 : i >= kHalfDepth ? height / 2 : height;
+    desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : i >= kHalfDepth && i != kNewMirror ? width / 2 : width;
+    desc.Height = i == kSkyAverage ? 1 : i == kLamps ? 2 : air ? 36 * 4 : i >= kHalfDepth && i != kNewMirror ? height / 2 : height;
     states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
                                           IID_PPV_ARGS(&pictures_[i])));
@@ -1109,7 +1109,10 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
       }
     }
     std::copy_n(world_from_view + 12, 3, old_eye_);
-    run({7, 0, 0, kMirror}, {kSun, kLight}, {kMirror});
+    run({7}, {kSun, kLight, kMirror, kOldDistance}, {kNewMirror});
+    turn(kNewMirror, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    turn(kMirror, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyResource(pictures_[kMirror].Get(), pictures_[kNewMirror].Get());
     run({5}, {}, {kOldDistance});
   }
   turn(kSun, kShow);

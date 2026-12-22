@@ -366,6 +366,9 @@ each was about eight frames ago, so the place a glowing fist has left forgets it
 The level's ambient light is that of the character with the least of it, and rises only slowly while the lamps stay the same
 (`FindLights`): one that flashes, as when it comes in, had made the whole level flicker.
 
+What mirrors show is mixed with what the same surface showed in the last frames (`Mirror` in native_light.hlsl): on a figure in
+motion its few rays meet other things each time, and its metal glittered.
+
 `native_renderer_generation`: FSR Frame Generation makes a picture between the last two (`NativeGenerator`). It goes to the SDK with
 the finished one (`SetOtherPicture`); the command processor shows it at the swap and the finished one halfway to the next
 (`ShowLaterPicture`). AMD's own swap chain is not used. Texts are in both pictures, so they can wobble over a moving scene.

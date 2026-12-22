@@ -1343,6 +1343,8 @@ class Renderer {
   std::map<std::array<uint32_t, 4>, Placed> old_meshes_;
   float old_view_from_world_[16] = {};
   bool old_known_ = false;  // the last frame had a scene
+  uint64_t figures_then_ = 0, effects_then_ = 0;
+  int stood_ = 0;
   bool regeneration_ = false, caching_ = false;  // as native_renderer_regeneration and ..._caching say
   ComPtr<ID3D12Resource> old_skinned_;  // the vertices the GPU deformed for it, in its view space
   std::string whole_shot_;  // where the next whole frame goes, after a shot
@@ -2890,6 +2892,27 @@ void Renderer::Render(CapturedFrame& frame) {
   const bool camera_known = old_known_ && Invert(view_from_world, world_now_from_view);
   if (camera_known) Multiply(world_now_from_view, old_view_from_world_, camera_old_from_view);
   else for (int k = 0; k < 4; ++k) camera_old_from_view[k * 5] = 1;
+  // Whether a scene that seems to hang while its effects go on does so in the game, as when a blow lands, or only here.
+  uint64_t figures_now = 14695981039346656037ull, effects_now = figures_now;
+  int looked_at = 0;
+  for (const CapturedDraw& draw : frame.draws) {
+    if (!lights.found || looked_at == 8) break;
+    if (!in_scene(draw) || !draw.format.first_stream_stride) continue;
+    ++looked_at;
+    for (size_t i = 0; i < 1024; ++i) figures_now = (figures_now ^ draw.constants[i]) * 1099511628211ull;
+  }
+  for (const CapturedDraw& pass : frame.passes) {
+    if (!lights.found || place_of(pass) != kScene) continue;
+    for (size_t i = 0; i < std::min<size_t>(pass.vertex_data.size(), 1024); ++i) effects_now = (effects_now ^ pass.vertex_data[i]) * 1099511628211ull;
+  }
+  if (looked_at && figures_now == figures_then_ && !std::memcmp(view_from_world, old_view_from_world_, 64)) {
+    stood_ += effects_now != effects_then_;
+  } else {
+    if (stood_ >= 3) REXLOG_INFO("NativeRenderer: the game's own scene stood still for {} pictures while its effects moved", stood_);
+    stood_ = 0;
+  }
+  figures_then_ = figures_now;
+  effects_then_ = effects_now;
   std::map<std::array<uint32_t, 4>, Placed> new_meshes;
   auto set_place = [&](Constants& constants) {  // in the scene's picture
     constants.jitter[0] = 2 * jitter[0] / width_;
@@ -3393,7 +3416,8 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     // Eyes are drawn without light, but give some.
     const bool lamp = strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6 && draw.depth_offset <= kSkyDepth;
-    if (!solid && !lamp) continue;
+    // Those that move with bones too: for the rays, but above all so that where they were is kept.
+    if (!solid && !lamp && !(skinned && only_moves)) continue;
     NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
                                 opaque ? std::max(constants.alpha_cut, 0.0f) : contents[3] ? 0.02f : 0.5f, !opaque};
     // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
