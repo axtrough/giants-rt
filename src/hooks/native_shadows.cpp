@@ -17,7 +17,7 @@ namespace {
 
 using native_capture::CapturedDraw;
 
-constexpr UINT kLevelMask = 1, kMovingMask = 2;
+constexpr UINT kLevelMask = 1, kMovingMask = 2, kSpriteMask = 4;
 constexpr float kSunRadius = 0.01f;              // twice the real sun's: the game's is a low, big one
 
 uint32_t Load32(const uint8_t* big_endian) {
@@ -357,6 +357,9 @@ void NativeShadows::Begin() {
   skinned_triangles_.clear();
   skinned_indices_.clear();
   skinned_geometry_.clear();
+  sprite_casters_.clear();
+  sprite_corners_.clear();
+  sprite_geometry_.clear();
   skinned_bytes_ = 0;
   level_drawn_ = unseen_ = moving_ = 0;
 }
@@ -370,6 +373,7 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
   }
   instance.InstanceID = UINT(casters_.size());
   casters_.push_back({mesh.triangles, mesh.look.slot, mesh.look.sampler, mesh.look.cut});
+  std::copy_n(mesh.look.glow, 3, casters_.back().glow);
   instance.InstanceMask = mask;
   instance.AccelerationStructure = mesh.structure->GetGPUVirtualAddress();
   instances_.push_back(instance);
@@ -457,10 +461,25 @@ uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
   skinned_indices_.insert(skinned_indices_.end(), indices.begin(), indices.end());
   skinned_casters_.push_back({uint32_t(skinned_triangles_.size() * 4), look.slot, look.sampler, look.cut,
                               uint32_t(skinned_indices_.size() - indices.size()), at});
+  std::copy_n(look.glow, 3, skinned_casters_.back().glow);
   const std::vector<uint32_t> surfaces = Surfaces(draw, indices, nullptr, look.fades);
   skinned_triangles_.insert(skinned_triangles_.end(), surfaces.begin(), surfaces.end());
   ++moving_;
   return at;
+}
+
+void NativeShadows::AddSprites(const std::vector<float>& corners, const std::vector<uint32_t>& surfaces,
+                               const Look& look) {
+  if (corners.empty()) return;
+  D3D12_RAYTRACING_GEOMETRY_DESC geometry = Geometry(UINT(corners.size() / 3), 0, true);
+  geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+  geometry.Triangles.IndexFormat = DXGI_FORMAT_UNKNOWN;
+  geometry.Triangles.VertexBuffer.StartAddress = sprite_corners_.size() * 4;
+  sprite_geometry_.push_back(geometry);
+  sprite_casters_.push_back({uint32_t(skinned_triangles_.size() * 4), look.slot, look.sampler, 0, 0, 0});
+  std::copy_n(look.glow, 3, sprite_casters_.back().glow);
+  sprite_corners_.insert(sprite_corners_.end(), corners.begin(), corners.end());
+  skinned_triangles_.insert(skinned_triangles_.end(), surfaces.begin(), surfaces.end());
 }
 
 ID3D12Resource* NativeShadows::SkinnedVertices() {
@@ -599,6 +618,22 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   }
 
+  D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS sprites = {};
+  if (!sprite_geometry_.empty()) {
+    const D3D12_GPU_VIRTUAL_ADDRESS corners = Put(sprite_vertices_, sprite_corners_.data(), sprite_corners_.size() * 4);
+    for (auto& geometry : sprite_geometry_) geometry.Triangles.VertexBuffer.StartAddress += corners;
+    sprites = Inputs(sprite_geometry_.data(), sprite_geometry_.size(),
+                     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD);
+    device_->GetRaytracingAccelerationStructurePrebuildInfo(&sprites, &info);
+    if (!corners || !Fit(sprite_structure_, info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, kStructure)) return;
+    scratch += (info.ScratchDataSizeInBytes + 255) & ~UINT64(255);
+    Mesh all;
+    all.structure = sprite_structure_.resource;
+    AddInstance(all, kIdentity, kSpriteMask);
+    casters_.pop_back();
+    casters_.insert(casters_.end(), sprite_casters_.begin(), sprite_casters_.end());
+  }
+
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS scene = {};
   scene.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
   scene.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
@@ -631,6 +666,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   if (skinned.NumDescs) {
     Build(list, skinned, skinned_structure_.resource->GetGPUVirtualAddress(), scratch_at);
   }
+  if (sprites.NumDescs) Build(list, sprites, sprite_structure_.resource->GetGPUVirtualAddress(), scratch_at);
   if (copied) transition(triangles_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
   written();
   Build(list, scene, scene_.resource->GetGPUVirtualAddress(), scratch_at);
@@ -641,11 +677,13 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   last_traced_ = frame_;
   struct {
     float world_from_view[16], old_from_view[16];
-    float projection[2], depth_terms[2], to_sun[3], sun_radius, sun[3], unused, sky[3], unused_too;
+    float projection[2], depth_terms[2], to_sun[3], sun_radius, sun[3];
+    UINT sprites;
+    float sky[3], unused;
     UINT size[2], number, fresh, depth_slot, normals_slot, sky_slot, first_slot;
   } constants = {{}, {}, {projection[0], projection[5]}, {projection[10], projection[14]},
                  {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius,
-                 {light.sun[0], light.sun[1], light.sun[2]}, 0,
+                 {light.sun[0], light.sun[1], light.sun[2]}, !sprite_geometry_.empty(),
                  {light.sky[0], light.sky[1], light.sky[2]}, 0,
                  {width_, height_}, traced_frames_++, fresh, first_slot_ + kDepthSlot, light.normals_slot, light.sky_slot, first_slot_};
   std::memcpy(constants.world_from_view, world_from_view, 64);

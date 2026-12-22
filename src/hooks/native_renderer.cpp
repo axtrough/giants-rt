@@ -15,6 +15,7 @@
 
 #include <windows.h>
 
+#include <DirectXPackedVector.h>
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
@@ -391,6 +392,8 @@ struct Constants {
 // shortcut: found by comparing the first level's pictures with the game's own; every level should be, once
 // others have been seen.
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
+// Light can be brighter than the display; both by eye.
+constexpr float kGlowStrength = 8, kSpriteStrength = 12;
 constexpr float kSkyDepth = 0.995f;  // the game draws the sky into the last hundredth of the depth range
 constexpr UINT kSkySize = 256;  // of each side of the box the sky is painted on
 
@@ -1891,6 +1894,60 @@ void Renderer::Render(CapturedFrame& frame) {
     constants.mirror_slot = UINT(kShadowSlots) + NativeShadows::kMirror;
   };
 
+  // How much each mesh glows, 0 to 1, as the game's artists set it for the bloom: a constant of the shader that
+  // paints the mask. By where its vertices are and which of its indices are drawn.
+  auto constant = [](const CapturedDraw& draw, size_t word) {  // of the pixel shader
+    const uint32_t swapped_word = _byteswap_ulong(draw.constants[1024 + word]);
+    float value;
+    std::memcpy(&value, &swapped_word, 4);
+    return value;
+  };
+  auto mesh_of = [](const CapturedDraw& draw) {
+    return std::array<uint32_t, 3>{draw.fetch_constants[95 * 2], draw.first_index, draw.index_count};
+  };
+  constexpr size_t kMaskWords = 30;
+  std::map<std::array<uint32_t, 3>, float> glow_of;
+  for (const CapturedDraw& draw : frame.draws) {
+    if (lights.found && glows(draw) && draw.pixel_shader.size() == kMaskWords) {
+      glow_of[mesh_of(draw)] = std::clamp(constant(draw, 6), 0.0f, 1.0f);
+    }
+  }
+  // The scene's sprites that add their colour to it give light too. Their vertices are in world space: three
+  // floats, a colour, two texture coordinates.
+  auto add_sprites = [&](const CapturedDraw& pass, const Constants& constants, const std::vector<uint16_t>& indices) {
+    constexpr size_t kSpriteWords = 39, kBytes = 24;
+    if (!lights.found || pass.pixel_shader.size() != kSpriteWords || (pass.blend_control >> 8 & 31) != 1 ||
+        !constants.textures[0][0] || pass.vertex_data.size() < size_t(pass.first_index + pass.vertex_count) * kBytes) {
+      return;
+    }
+    std::vector<float> corners;
+    std::vector<uint32_t> surfaces(indices.size() / 3 * 4);
+    uint64_t color[3] = {};
+    for (size_t i = 0; i < indices.size(); ++i) {
+      const uint8_t* vertex = &pass.vertex_data[indices[i] * kBytes];
+      float read[6];
+      for (int k = 0; k < 6; ++k) {
+        const uint32_t word = Load32(vertex + 4 * k);
+        std::memcpy(&read[k], &word, 4);
+      }
+      for (int k = 0; k < 3; ++k) {
+        corners.push_back(read[0] * view_from_world[k] + read[1] * view_from_world[4 + k] +
+                          read[2] * view_from_world[8 + k] + view_from_world[12 + k]);
+        color[k] += vertex[13 + k];
+      }
+      using DirectX::PackedVector::XMConvertFloatToHalf;
+      surfaces[i / 3 * 4 + i % 3] = XMConvertFloatToHalf(read[4]) | uint32_t(XMConvertFloatToHalf(read[5])) << 16;
+      surfaces[i / 3 * 4 + 3] |= uint32_t(vertex[12] >> 3) << (16 + 5 * (i % 3));
+    }
+    // As its shader: twice the vertices' colour, twice a constant's.
+    NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1]};
+    for (int k = 0; k < 3; ++k) {
+      const float shown = 4 * constant(pass, 4 + k) * constant(pass, 7) * color[k] / (255.0f * indices.size());
+      look.glow[k] = kSpriteStrength * linear(shown);
+    }
+    shadows_.AddSprites(corners, surfaces, look);
+  };
+
   // What is needed to draw a mesh once its data is in place.
   struct Ready {
     ID3D12PipelineState *pipeline, *depth_pipeline;
@@ -2016,6 +2073,7 @@ void Renderer::Render(CapturedFrame& frame) {
     set_streams(pass, vertex, constants);
     uint64_t contents[2] = {};
     uint32_t reads = set_textures(pass, pixel, constants, contents);
+    if (place == kScene) add_sprites(pass, constants, indices);
     if (place == kScene && lights.found && pixel.textures == 1 && (pass.blend_control & 0x1FFF) == 0x0706) {
       bool solid = false;
       TextureSlot(pass.texture_fetch[0], nullptr, &solid);
@@ -2176,9 +2234,15 @@ void Renderer::Render(CapturedFrame& frame) {
       sky.push_back({ready.size() - 1, constants});
       std::memcpy(sky.back().constants.eye_from_clip, eye_from_clip, 64);
     }
-    if (!solid) continue;
-    const NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
-                                      opaque ? std::max(constants.alpha_cut, 0.0f) : 0.5f, !opaque};
+    const auto glowing = glow_of.find(mesh_of(draw));
+    const float strength = glowing != glow_of.end() ? glowing->second : 0;
+    // Eyes are drawn without light, but give some.
+    const bool lamp = strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6 && draw.depth_offset <= kSkyDepth;
+    if (!solid && !lamp) continue;
+    NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
+                                opaque ? std::max(constants.alpha_cut, 0.0f) : 0.5f, !opaque};
+    // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
+    std::fill_n(look.glow, 3, kGlowStrength * strength * strength);
     if (skinned) {
       if (Invert(draw.projection, eye_from_clip)) add_skinned(draw, look, eye_from_clip, mesh.floats[0], mesh.vertices);
     } else {

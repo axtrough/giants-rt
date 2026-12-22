@@ -37,6 +37,7 @@ class NativeShadows {
     UINT slot = 0, sampler = 0;
     float cut = 0;
     bool fades = false;  // the alpha of its vertices counts too
+    float glow[3] = {};  // times its texture: the light it gives, linear
   };
 
   // False if the GPU can't do it.
@@ -52,6 +53,8 @@ class NativeShadows {
   // A mesh the GPU deforms. Returns where in SkinnedVertices() its view space positions belong, in
   // bytes.
   uint32_t AddSkinned(const native_capture::CapturedDraw& draw, const Look& look);
+  // Sprites that add light: nine floats a triangle, in view space, and what Surfaces() makes of others.
+  void AddSprites(const std::vector<float>& corners, const std::vector<uint32_t>& surfaces, const Look& look);
   // The buffer for them, as an unordered access view, once all skinned meshes are added.
   ID3D12Resource* SkinnedVertices();
   // What was seen before but not in this frame: the level's meshes, and things that stood still when
@@ -97,6 +100,7 @@ class NativeShadows {
     uint32_t triangles, slot, sampler;
     float alpha_cut;
     uint32_t indices = UINT32_MAX, vertices = 0;
+    float glow[3] = {};
   };
   struct Buffer {
     ComPtr<ID3D12Resource> resource;
@@ -145,7 +149,10 @@ class NativeShadows {
   std::vector<uint16_t> skinned_indices_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> skinned_geometry_;  // offsets instead of addresses
   uint32_t skinned_bytes_ = 0;
-  Buffer skinned_vertices_, skinned_index_buffer_, skinned_structure_, scene_, scratch_, instance_buffer_,
+  std::vector<Caster> sprite_casters_;
+  std::vector<float> sprite_corners_;
+  std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> sprite_geometry_;  // the same
+  Buffer sprite_vertices_, sprite_structure_, skinned_vertices_, skinned_index_buffer_, skinned_structure_, scene_, scratch_, instance_buffer_,
       caster_buffer_, triangle_buffer_, constant_buffer_;
 };
 

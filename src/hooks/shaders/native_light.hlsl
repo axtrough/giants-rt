@@ -14,9 +14,9 @@ cbuffer Frame : register(b0) {
   float3 to_sun;                     // view space
   float sun_radius;                  // of the disc, at distance 1
   float3 sun_light;
-  float unused;
+  uint sprites;  // 1: there are glowing ones
   float3 sky_light;  // the average over all directions
-  float unused_too;
+  float unused;
   uint2 size;
   uint number;  // of the frame
   uint fresh;   // 1: nothing from the frame before
@@ -35,6 +35,7 @@ struct Caster {
   float alpha_cut;  // 0: solid
   uint indices;     // of a mesh the GPU deforms: its first one. ~0: the mesh keeps its shape
   uint vertices;    // byte offset of the deformed positions
+  float3 glow;      // times its texture: the light it gives
 };
 StructuredBuffer<Caster> casters : register(t1);  // by instance ID + geometry
 ByteAddressBuffer kept_triangles : register(t2), deformed_triangles : register(t3);
@@ -91,23 +92,25 @@ bool Solid(uint caster_index, uint triangle_index, float2 barycentrics) {
     }                                                                                                        \
   }
 
+static const uint kSolid = 3, kSprites = 4;  // masks, as in native_shadows.cpp
+
 bool Blocked(float3 origin, float3 direction) {
   RayDesc ray = {origin, 0, direction, 10000};
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, 255, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, kSolid, ray);
   FIND(query)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
 struct Surface {
   float along;  // the ray; 0: nothing
-  float3 normal, albedo;
+  float3 normal, albedo, glow;
 };
 Surface Nearest(float3 origin, float3 direction) {
   Surface found = (Surface)0;
   RayDesc ray = {origin, 0, direction, 10000};
   RayQuery<RAY_FLAG_NONE> query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, 255, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, kSolid, ray);
   FIND(query)
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return found;
   found.along = max(query.CommittedRayT(), 1e-6);
@@ -132,8 +135,27 @@ Surface Nearest(float3 origin, float3 direction) {
   if (dot(found.normal, direction) > 0) found.normal = -found.normal;
   // The game shows its textures twice as bright as they are.
   const float3 seen = caster.slot ? Texel(caster, corners, query.CommittedTriangleBarycentrics()).rgb * 2 : 0.6;
-  found.albedo = min(pow(max(seen, 0), 2.2), 0.9);
+  const float3 color = pow(max(seen, 0), 2.2);
+  found.albedo = min(color, 0.9);
+  found.glow = color * caster.glow;
   return found;
+}
+// The light of the glowing sprites on the way: they add to the picture and hide nothing.
+float3 Sprites(float3 origin, float3 direction, float along) {
+  float3 sum = 0;
+  if (!sprites) return sum;
+  RayDesc ray = {origin, 0, direction, along > 0 ? along : 10000};
+  RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, kSprites, ray);
+  while (query.Proceed()) {
+    const Caster caster = casters[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
+    const uint4 corners = Triangle(caster, query.CandidatePrimitiveIndex());
+    const float2 at = query.CandidateTriangleBarycentrics();
+    const float4 texel = Texel(caster, corners, at);
+    const float3 alpha = (corners.w >> uint3(16, 21, 26) & 31) / 31.0;
+    sum += pow(max(texel.rgb * texel.a * dot(alpha, float3(1 - at.x - at.y, at)), 0), 2.2) * caster.glow;
+  }
+  return sum;
 }
 
 // The sky is painted on the six sides of a box around the camera, side by side (Renderer::Render).
@@ -179,6 +201,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     const float3 random = Random(uint3(pixel, number * 4 + bounce));
     const float3 direction = Around(normal, random.xy, 1);
     const Surface hit = Nearest(origin, direction);
+    sum += through * (Sprites(origin, direction, hit.along) + hit.glow);
     if (hit.along <= 0) return sum + through * Sky(direction);
     through *= hit.albedo;
     normal = hit.normal;
@@ -235,7 +258,7 @@ float3 Shaded(Surface hit, float3 at) {
   }
   const float facing = saturate(dot(hit.normal, to_sun));
   if (seen < 0) seen = facing > 0 && !Blocked(at + hit.normal * (0.01 + 0.0005 * length(at)), to_sun);
-  return hit.albedo * (light + sun_light * facing * seen);
+  return hit.glow + hit.albedo * (light + sun_light * facing * seen);
 }
 
 // What mirrors show: those surfaces have 2 more in the alpha of their normal.
@@ -254,6 +277,7 @@ void Mirror(uint2 pixel, float w) {
     const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
     const float3 direction = Around(straight, Random(uint3(pixel, i)).xy, 0.03);
     const Surface hit = Nearest(origin, direction);
+    sum += Sprites(origin, direction, hit.along);
     if (hit.along > 0) {
       sum += Shaded(hit, origin + direction * hit.along);
     } else {
