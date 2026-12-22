@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -153,7 +154,7 @@ cbuffer Draw : register(b0) {
   uint light_slot, normals_slot;
   uint moving;  // not a part of the level
   uint baked_stream, baked_stride;
-  uint mirror_slot, water;  // water: its surface mirrors; 2: a puddle
+  uint mirror_slot, water;  // water: its surface mirrors; 2: a puddle, 3: worn metal, 4: a pool on the ground
   uint air_slot;
   float cracks;  // how much the first layer glows where the second is clear, as in the mask of the bloom
   uint glow_slot;  // not 0: the maps whose alpha channel says how much each texel glows, 1 for not at all
@@ -168,7 +169,7 @@ cbuffer Draw : register(b0) {
   float painted_relief;  // for the normals, where the game has no normal map: how deep black paint lies under white, in texture coordinates
   uint relief_slot;  // for the normals, where the game has no normal map: the one the pack has, 0 for none
   uint figure;  // 1: a character or loose thing, lit by the game's lamps and not by its baked light, see Lifted
-  float unused;
+  uint far_sky;  // 1: a part of the sky
   float4 lamp_colors[3], to_lamps[3], lamp_ambient;
 };
 // Direct3D 9 rules: zero times anything is zero. It is, since nothing here is without end or no number: the translator
@@ -329,7 +330,8 @@ float Highlight(int layer, float exponent, float cosine) {
   if (!layers[layer].slot) return exp2(exponent);
   float roughness = heap[layers[layer].slot].SampleLevel(samplers[0], layer_uv[layer], 0).g;
   float k = clamp(pow(layers[layer].roughness / max(roughness, 0.05), 2), 0.25, 4);
-  return exp2(exponent * k) * min(k, 1);
+  // Normals a little longer than 1 give a cosine above 1, which must not grow into sparks.
+  return exp2(min(exponent, 0) * k) * min(k, 1);
 }
 static bool shaded = false;
 // The game mixes its light with the colours as they are shown.
@@ -377,9 +379,14 @@ float4 Mirror(float multiplied, float2 uv) {
     const float3 coat = Shown(under + around.rgb * min(0.03 + 0.5 * back, 0.2)) - Shown(under);
     return float4((multiplied < 0.5 ? added * 0.5 : lerp(painted.rgb, sum, 0.5)) + coat * around.a / max(paint * shade, 0.1), painted.a);
   }
-  // Bare metal throws back at least half of what comes, however dark it is painted.
-  if (shiny == 2) sum *= clamp(0.5 / max(Weight(paint * sum * 1.3), 0.05), 1, 4);
-  mirror = shiny == 2 ? 1 : smoothstep(0.55, 0.48, low / high);  // metals and gems have up to 0.47, the sheen of wood 0.59
+  // Half its colour is in its ball, half in the paint: both in full, blue on blue is a glaring blue found nowhere else.
+  if (shiny == 2) sum = lerp(sum, max(sum.r, max(sum.g, sum.b)), 0.5);
+  // Bare metal throws back at least half of what comes, however dark it is painted. By its strongest colour: blue armour
+  // is not dark, only blue.
+  const float3 thrown = paint * sum * 1.3;
+  if (shiny == 2) sum *= clamp(0.5 / max(max(thrown.r, max(thrown.g, thrown.b)), 0.05), 1, 4);
+  // Not the bones between a figure's armour, where its map tells them apart.
+  mirror = shiny == 2 ? (water == 3 ? heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0).b : 1) : smoothstep(0.55, 0.48, low / high);  // metals and gems have up to 0.47, the sheen of wood 0.59
   // Matched by eye with the brightness of the game's; shade is multiplied in after it.
   return lerp(multiplied < 0.5 ? float4(added, painted.a) : painted, float4(sum * 1.3 * Shown(around.rgb) / max(shade, 0.1), painted.a), mirror * around.a);
 }
@@ -578,7 +585,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     if (painted_relief > 0 && !any(mapped != 0) && any(v.normal != 0)) normal = PaintedNormal(v, n);
     if (water == 2) normal = PuddleNormal(v.values[0].xy, normal, t, b);
     normal -= min(2 * dot(normal, toward), 0) * toward;  // the side that is seen
-    return float4(normalize(normal), (moving ? 1 : 0.25) + (water || mirror > 0 ? 2 : 0));
+    return float4(normalize(normal), (moving ? 1 : 0.25) + (water == 3 || shiny == 2 ? 4 : water == 4 ? 10 : water || mirror > 0 ? 2 : 0));
   }
   if (view == 4) {
     clip(int(traced) - 1);
@@ -605,12 +612,22 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     const float4 there = Air(v);
     o[0].rgb *= Shown((there.rgb + sun_light.rgb * 0.25 * there.a) / (sky_light.rgb + sun_light.rgb * 0.25));
   }
-  if (water == 1 && around.a > 0) {
+  if ((water == 1 || water == 4) && around.a > 0) {
     const float3 surface = any(mapped != 0) ? normalize(mapped) : n;
-    const float mirrored = 0.02 + 0.98 * pow(1 - saturate(dot(surface, e)), 5);
+    // Shallow water over dark ground is seen by little else than what it mirrors.
+    const float least = water == 4 ? 0.2 : 0.02;
+    const float mirrored = (least + (1 - least) * pow(1 - saturate(dot(surface, e)), 5)) * (water == 4 ? smoothstep(0.1, 0.25, o[0].a) : 1);
     const float alpha = 1 - (1 - saturate(o[0].a)) * (1 - mirrored);
     o[0] = float4((o[0].rgb * saturate(o[0].a) * (1 - mirrored) + Shown(around.rgb) * mirrored) / alpha, alpha);
   }
+  if (water == 3 && shiny != 2 && around.a > 0) {  // its map says how rough it is and how much of it is metal
+    const float4 maps = heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0);
+    const float3 surface = any(mapped != 0) ? normalize(mapped) : n;
+    const float mirrored = maps.b * saturate(1.6 - 1.2 * maps.g) * (0.1 + 0.6 * pow(1 - saturate(dot(surface, e)), 5)) * around.a;
+    o[0].rgb = Shown(pow(max(o[0].rgb, 0), 2.2) * (1 - mirrored) + around.rgb * mirrored);
+  }
+  // The sky's paint ends at white. Where it is brightest the sun stands behind it.
+  if (kind != 4 && far_sky && brightest > 1) o[0].rgb *= 1 + 0.7 * pow(smoothstep(0.7, 1, Weight(saturate(o[0].rgb))), 2);
   if (layer_share < 1) o[0].a = 1 - pow(saturate(1 - o[0].a), layer_share);
   if (brightest > 0) o[0] = float4(clamp(o[0].rgb, 0, brightest), saturate(o[0].a));
   return o[0];
@@ -780,7 +797,7 @@ struct Constants {
   float old_from_view[16] = {};
   float painted_relief = 0;
   uint32_t relief_slot = 0, figure = 0;
-  float unused = 0;
+  uint32_t far_sky = 0;
   float lamp_colors[3][4] = {}, to_lamps[3][4] = {}, lamp_ambient[4] = {};
 };
 
@@ -808,6 +825,7 @@ struct Maps {
   float roughness = 1;  // the average
   bool water = false;
   uint32_t shiny = 0;  // as in the constants
+  float metal = 0;  // how much of it is
   bool glows = false;  // through the cracks of the layer over it
   float glow[3] = {};  // its light, linear
   NativeShadows::GlowMap parts;  // which of its texels glow; empty: none
@@ -1225,17 +1243,22 @@ class Renderer {
     uint32_t textures = 0;
     std::vector<uint32_t> streams;
     size_t number = 0;
+    uint64_t key = 0;
     int lights = -1;  // see TranslatedShader
     bool lit = false;
     bool writes_depth = false;
     ComPtr<ID3D12PipelineState> skin;  // of a kSkin shader
   };
   const Shader& ShaderOf(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
+  const Shader& Finished(uint64_t key, Stage stage);  // waits for the one that is being compiled
   uint64_t ShaderKey(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
   // Compiles a shader on another thread, into compiled_. False: it is there or on its way.
   bool Start(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
   // Does so with all the shaders of earlier runs.
   void StartKnown();
+  // Makes the pipelines of earlier runs, a few at a time: an attack can bring in new shaders for all that is in the
+  // picture, whose pipelines take the driver seconds.
+  void WarmPipelines();
   // Compiles the shaders these draws bring in, all at once.
   void Precompile(const std::vector<CapturedDraw>& draws, const std::function<bool(const CapturedDraw&)>& drawn);
   // What it draws: the picture; the depth, the normals for the rays and the motion; the motion alone; the depth alone.
@@ -1284,7 +1307,21 @@ class Renderer {
             const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
             const std::vector<std::vector<uint8_t>>* levels, Loaded& loaded);
   void Copy(const Loaded& loaded);
-  const Maps& MapsOf(uint64_t content);
+  // A file of make_maps.py.
+  struct MapsFile {
+    struct {
+      char magic[4];
+      uint32_t width, height;
+      float texels;
+      uint32_t kind;  // 1: its normal map is inside out; not used, the light falls on it as in the game. 2: water, 3: glows in cracks,
+                      // 4: the shiny ball of a clear coat, 5: of metal, 7: of wet skin
+    } header;
+    std::vector<uint8_t> pixels;  // none: it is not there or no such file
+  };
+  std::map<uint64_t, std::future<MapsFile>> reading_maps_;
+  const Maps& MapsOf(uint64_t content);  // none until they are read
+  void TakeMaps();
+  void KeepMaps(uint64_t content, const MapsFile& read);
   UINT ReliefOf(uint64_t content);  // the slot of the normal map the pack has for this paint; 0: none, or not yet
   float RepeatSizeOf(const CapturedDraw& draw);
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
@@ -1321,7 +1358,21 @@ class Renderer {
   UINT64 geometry_sizes_[2] = {};
   ComPtr<ID3D12RootSignature> root_signature_;
   // By depth control, blend control and colour mask, only the bits used, and the shaders' numbers.
+  std::atomic<int> making_ = 0;  // pipelines on their way
   std::map<std::array<size_t, 5>, std::shared_future<ComPtr<ID3D12PipelineState>>> pipelines_;
+  // What a pipeline is made of: depth control, blend control, colour mask, output, the shaders' keys.
+  using PipelineParts = std::array<uint64_t, 6>;
+  std::set<PipelineParts> known_pipelines_;
+  std::deque<PipelineParts> to_warm_;
+  // How a mesh was last drawn, for as long as the pipelines of new shaders it gets are not ready.
+  using LookKey = std::array<uint64_t, 5>;  // the shaders' keys, depth control, blend control, colour mask
+  struct DrawnLook {
+    LookKey key;
+    std::vector<uint32_t> vertex_shader, pixel_shader, constants;  // the pixel shader's
+    uint32_t booleans[8];
+  };
+  std::map<LookKey, uint32_t> drawn_looks_;  // a bit for each Output it takes
+  std::map<std::array<uint32_t, 6>, DrawnLook> drawn_;  // by mesh_of and depth control, blend control, colour mask
   std::map<uint64_t, std::vector<uint32_t>> booleans_of_;  // by the hash of the microcode
   std::map<uint64_t, Shader> shaders_;  // by the same, with the booleans' values hashed in
   std::map<uint64_t, std::future<Compiled>> compiled_;  // on their way into shaders_, by the same key
@@ -1329,6 +1380,7 @@ class Renderer {
   // missing for a moment, as compiling a new attack's takes seconds.
   bool wait_ = true, had_lights_ = false;
   size_t pending_ = 0;  // how often something wasn't ready
+  size_t stood_in_ = 0;  // meshes with the shaders they had before, in the last frame
   ComPtr<ID3D12Resource> places_[kPlaces], copies_[kPlaces], scene_depth_;  // see Copy
   bool swapped_[kPlaces] = {};
   UINT width_ = kWidth, height_ = kHeight;  // of the scene
@@ -1389,6 +1441,9 @@ class Renderer {
   std::string last_shot_;
   int pictures_ = 0;  // since the last report
   double worst_ms_ = 0;
+  float camera_moved_[2] = {};  // in the two frames before
+  int camera_stops_ = 0;  // since the last report
+  uint64_t poses_ = 0;  // where all things of the last report's frame were, and all their numbers
   size_t whole_draws_ = 0;
   double last_ms_ = 0, whole_ms_ = 0, usual_ms_ = 0;  // the last whole frame, the one before it
   std::chrono::steady_clock::time_point last_report_{};
@@ -1712,6 +1767,7 @@ void Renderer::SwitchSize() {
     if (hdr != paint_hdr) {
       paint_hdr = hdr;
       pipelines_.clear();
+      to_warm_.assign(known_pipelines_.begin(), known_pipelines_.end());
       for (auto& picture : handed_) picture.Reset();
       for (auto& picture : between_) picture.Reset();
       if (!MakeShowPipelines()) REXLOG_ERROR("NativeRenderer: no pipelines for {} colours", hdr ? "HDR" : "SDR");
@@ -1811,42 +1867,68 @@ bool Renderer::Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint3
 }
 
 const Maps& Renderer::MapsOf(uint64_t content) {
-  auto [it, added] = maps_.try_emplace(content);
-  Maps& maps = it->second;
-  if (!added || next_slot_ >= kMaxTextures) return maps;
-  char name[32];
-  std::snprintf(name, sizeof(name), "%016llx.gmat", static_cast<unsigned long long>(content));
-  const auto path = std::filesystem::path(REXCVAR_GET(native_renderer_maps)) / name;
-  FILE* file = _wfopen(path.c_str(), L"rb");
-  if (!file) return maps;
-  // Written by tools/material_maps/make_maps.py.
-  struct {
-    char magic[4];
-    uint32_t width, height;
-    float texels;
-    uint32_t kind;  // 1: its normal map is inside out; not used, the light falls on it as in the game. 2: water, 3: glows in cracks,
-                    // 4: the shiny ball of a clear coat, 5: of metal, 7: of wet skin
-  } header;
-  std::vector<uint8_t> pixels;
-  bool good = std::fread(&header, sizeof(header), 1, file) == 1 &&
-              !std::memcmp(header.magic, "GMAT", 4) && header.width && header.height &&
-              header.width <= 4096 && header.height <= 4096;
-  if (good) {
-    pixels.resize(size_t(header.width) * header.height * 4);
-    good = std::fread(pixels.data(), pixels.size(), 1, file) == 1;
+  static const Maps none;
+  constexpr size_t kReadAtOnce = 8;
+  if (const auto known = maps_.find(content); known != maps_.end()) return known->second;
+  if (!reading_maps_.contains(content)) {
+    if (reading_maps_.size() >= kReadAtOnce) return none;
+    char name[32];
+    std::snprintf(name, sizeof(name), "%016llx.gmat", static_cast<unsigned long long>(content));
+    reading_maps_.emplace(content, std::async(std::launch::async, [path = std::filesystem::path(REXCVAR_GET(native_renderer_maps)) / name] {
+      MapsFile read = {};
+      FILE* file = _wfopen(path.c_str(), L"rb");
+      if (!file) return read;
+      auto& header = read.header;
+      bool good = std::fread(&header, sizeof(header), 1, file) == 1 &&
+                  !std::memcmp(header.magic, "GMAT", 4) && header.width && header.height &&
+                  header.width <= 4096 && header.height <= 4096;
+      if (good) {
+        read.pixels.resize(size_t(header.width) * header.height * 4);
+        good = std::fread(read.pixels.data(), read.pixels.size(), 1, file) == 1;
+      }
+      std::fclose(file);
+      if (!good) {
+        REXLOG_WARN("NativeRenderer: can't use {}", path.string());
+        read.pixels.clear();
+      }
+      return read;
+    }));
   }
-  std::fclose(file);
-  const size_t pitch = good ? size_t(header.width) * 4 : 0;
-  if (!good || !Upload(DXGI_FORMAT_R8G8B8A8_UNORM, header.width, header.height, header.height,
+  return none;
+}
+
+// Those that are read by now, whether they are still in the picture or not. Not waited for in the first picture of a
+// place either: hundreds of files, one after another, are a freeze.
+void Renderer::TakeMaps() {
+  for (auto it = reading_maps_.begin(); it != reading_maps_.end();) {
+    if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      ++it;
+      continue;
+    }
+    KeepMaps(it->first, it->second.get());
+    it = reading_maps_.erase(it);
+  }
+}
+
+void Renderer::KeepMaps(uint64_t content, const MapsFile& read) {
+  const auto& header = read.header;
+  const std::vector<uint8_t>& pixels = read.pixels;
+  Maps& maps = maps_[content];
+  if (pixels.empty() || next_slot_ >= kMaxTextures) return;
+  const size_t pitch = size_t(header.width) * 4;
+  if (!Upload(DXGI_FORMAT_R8G8B8A8_UNORM, header.width, header.height, header.height,
                        [&](uint32_t y, uint8_t* out) { std::memcpy(out, &pixels[y * pitch], pitch); },
                        maps.resource)) {
-    REXLOG_WARN("NativeRenderer: can't use {}", path.string());
-    return maps;
+    REXLOG_WARN("NativeRenderer: can't use the maps of {:016x}", content);
+    return;
   }
   maps.slot = next_slot_++;
   maps.water = header.kind == 2;
   maps.glows = header.kind == 3;
   if (header.kind > 3) maps.shiny = header.kind - 3;
+  uint64_t metal = 0;
+  for (size_t i = 2; i < pixels.size(); i += 4) metal += pixels[i];
+  maps.metal = header.kind < 2 ? float(metal) / (255.0f * header.width * header.height) : 0;
   for (int k = 0; k < 3; ++k) maps.glow[k] = std::pow(2 * pixels[k] / 255.0f, 2.2f);  // shown twice as bright
   // Deeper reliefs are the slow rise of whole shapes, which the meshes have already.
   const float texels = std::min(header.texels, 0.06f * std::min(header.width, header.height));
@@ -1868,7 +1950,6 @@ const Maps& Renderer::MapsOf(uint64_t content) {
   for (size_t i = 1; i < pixels.size(); i += 4) sum += pixels[i];
   maps.roughness = float(sum) / (255.0f * header.width * header.height);
   MakeView(maps.resource.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, maps.slot);
-  return maps;
 }
 
 UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool* solid_out, bool levels) {
@@ -2126,6 +2207,11 @@ std::filesystem::path KnownShaders() {
   return folder.empty() ? std::filesystem::path() : std::filesystem::path(folder) / "known.bin";
 }
 
+std::filesystem::path KnownPipelines() {
+  const std::string folder = REXCVAR_GET(native_renderer_shaders);
+  return folder.empty() ? std::filesystem::path() : std::filesystem::path(folder) / "pipelines.bin";
+}
+
 void Renderer::StartKnown() {
   const std::filesystem::path path = KnownShaders();
   FILE* file = path.empty() ? nullptr : _wfopen(path.c_str(), L"rb");
@@ -2142,7 +2228,49 @@ void Renderer::StartKnown() {
   std::fclose(file);
   std::error_code error;
   if (!whole) std::filesystem::remove(path, error);  // it fills again
-  REXLOG_INFO("NativeRenderer: {} shaders known from earlier runs", compiled_.size());
+  if (FILE* pipelines = _wfopen(KnownPipelines().c_str(), L"rb")) {
+    PipelineParts parts;
+    while (std::fread(&parts, sizeof(parts), 1, pipelines) == 1) {
+      if (parts[3] <= uint64_t(Output::kNormalsSeen)) known_pipelines_.insert(parts);
+    }
+    std::fclose(pipelines);
+    to_warm_.assign(known_pipelines_.begin(), known_pipelines_.end());
+  }
+  REXLOG_INFO("NativeRenderer: {} shaders and {} pipelines known from earlier runs", compiled_.size(), known_pipelines_.size());
+}
+
+void Renderer::WarmPipelines() {
+  constexpr int kAtOnce = 4;
+  const bool wait = std::exchange(wait_, false);
+  const size_t pending = pending_;
+  auto shader = [&](uint64_t key, Stage stage, bool& gone) -> const Shader* {
+    if (const auto it = shaders_.find(key); it != shaders_.end()) return &it->second;
+    const auto it = compiled_.find(key);
+    if (it == compiled_.end()) gone = true;
+    else if (it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) return &Finished(key, stage);
+    return nullptr;
+  };
+  for (size_t tries = std::min<size_t>(to_warm_.size(), 32); tries && making_ < kAtOnce; --tries) {
+    const PipelineParts parts = to_warm_.front();
+    to_warm_.pop_front();
+    bool gone = false;
+    const Shader* const vertex = shader(parts[4], kVertex, gone);
+    const Shader* const pixel = shader(parts[5], kPixel, gone);
+    if (gone) continue;
+    if (!vertex || !pixel) {
+      to_warm_.push_back(parts);
+      continue;
+    }
+    if (!vertex->code || !pixel->code) continue;
+    CapturedDraw like = {};
+    like.depth_control = uint32_t(parts[0]);
+    like.blend_control = uint32_t(parts[1]);
+    like.color_mask = uint32_t(parts[2]);
+    Pipeline(like, *vertex, *pixel, Output(parts[3]));
+    if (to_warm_.empty()) REXLOG_INFO("NativeRenderer: the pipelines of earlier runs are made");
+  }
+  wait_ = wait;
+  pending_ = pending;
 }
 
 void Renderer::Precompile(const std::vector<CapturedDraw>& draws, const std::function<bool(const CapturedDraw&)>& drawn) {
@@ -2183,10 +2311,16 @@ const Renderer::Shader& Renderer::ShaderOf(const std::vector<uint32_t>& microcod
     ++pending_;
     return none;
   }
+  return Finished(key, stage);
+}
+
+const Renderer::Shader& Renderer::Finished(uint64_t key, Stage stage) {
+  const auto ready = compiled_.find(key);
   const Compiled compiled = ready->second.get();
   compiled_.erase(ready);
   Shader& shader = shaders_[key];
   shader.number = shaders_.size();
+  shader.key = key;
   const TranslatedShader& translated = compiled.translated;
   shader.code = compiled.code;
   shader.textures = translated.textures;
@@ -2223,6 +2357,14 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
     return nullptr;
   };
   if (!added) return made();
+  const PipelineParts parts = {draw.depth_control & 0x76u, draw.blend_control & 0x1FFF1FFFu, draw.color_mask & 15u,
+                               uint64_t(output), vertex.key, pixel.key};
+  if (const auto path = KnownPipelines(); known_pipelines_.insert(parts).second && !path.empty()) {
+    if (FILE* file = _wfopen(path.c_str(), L"ab")) {
+      std::fwrite(&parts, sizeof(parts), 1, file);
+      std::fclose(file);
+    }
+  }
   D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
   desc.pRootSignature = root_signature_.Get();
   desc.VS = {vertex.code->GetBufferPointer(), vertex.code->GetBufferSize()};
@@ -2257,11 +2399,15 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
   }
   desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
   desc.SampleDesc.Count = 1;
-  it->second = std::async(std::launch::async, [=, device = device_, root = root_signature_, code = vertex.code, paint = pixel.code] {
+  ++making_;
+  it->second = std::async(std::launch::async, [=, this, wait = wait_, device = device_, root = root_signature_, code = vertex.code, paint = pixel.code] {
+    if (!wait) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);  // the game comes first
     ComPtr<ID3D12PipelineState> pipeline;
     if (FAILED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)))) {
       REXLOG_ERROR("NativeRenderer: no pipeline for depth {:08X} blend {:08X} mask {:X}", depth, blend, mask);
     }
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);  // Windows may use the thread again
+    --making_;
     return pipeline;
   }).share();
   return made();
@@ -2431,10 +2577,17 @@ Renderer::Lights Renderer::FindLights(const CapturedFrame& frame,
   if (!best) return lights;
   lights.found = true;
   const int first = ShaderOf(best->second->pixel_shader, kPixel, best->second->booleans).lights;
+  // The brightest is the sun: nearly always the first, but on Flynn's ship the second.
+  auto bright = [&](int i) { return constant(*best->second, i, 0) + constant(*best->second, i, 1) + constant(*best->second, i, 2); };
+  int sun = 0;
+  for (int i = 1; i < 3; ++i) {
+    if (bright(i) > 1.2f * bright(sun)) sun = i;
+  }
   for (int i = 0; i < 3; ++i) {
+    const int from = (sun + i) % 3;
     for (int k = 0; k < 3; ++k) {
-      lights.to_light[i][k] = -constant(*best->second, first + i, k);
-      lights.light[i][k] = constant(*best->second, i, k);
+      lights.to_light[i][k] = -constant(*best->second, first + from, k);
+      lights.light[i][k] = constant(*best->second, from, k);
     }
     lights.to_light[i][3] = lights.light[i][3] = 0;
   }
@@ -2702,7 +2855,14 @@ void Renderer::Render(CapturedFrame& frame) {
   uint8_t*& geometry_data = geometry_mapped_[turn_];
   UINT64& geometry_size = geometry_sizes_[turn_];
   parts_.clear();
+  std::vector<std::pair<double, const char*>> cpu_parts;  // ms, for the log of a picture that takes long
+  auto part_began = start;
+  auto cpu_part = [&](const char* part) {
+    const auto now = std::chrono::steady_clock::now();
+    cpu_parts.emplace_back(std::chrono::duration<double, std::milli>(now - std::exchange(part_began, now)).count(), part);
+  };
   auto stamp = [&](const char* part) {  // the end of that part
+    cpu_part(part);
     if (parts_.size() == kMostParts) return;
     list_->EndQuery(stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(turn_ * kMostParts + parts_.size()));
     parts_.push_back(part);
@@ -2710,7 +2870,10 @@ void Renderer::Render(CapturedFrame& frame) {
   stamp("");
   SwitchTextures();
   MakeLevels();
+  TakeMaps();
   SwitchSize();
+  WarmPipelines();
+  cpu_part("textures and sizes");
 
   UINT64 needed = 0;
   for (const CapturedDraw& draw : frame.draws) {
@@ -2879,6 +3042,7 @@ void Renderer::Render(CapturedFrame& frame) {
   if (!lights.found) native_capture::FrameCapture::Get().AskWhole();  // a level may come next
   wait_ = !lights.found || !had_lights_;
   had_lights_ = lights.found;
+  cpu_part("its light");
   // The camera: the level's meshes are in world space, all others have matrices of their own.
   float view_from_world[16] = {};
   if (lights.found) {
@@ -3211,6 +3375,47 @@ void Renderer::Render(CapturedFrame& frame) {
     }
   };
   std::set<std::array<uint32_t, 3>> figures;
+  // With the shield up all of the picture gets other shaders at once. Until the pipelines of those are there each mesh
+  // keeps the ones it had, or most would be gone for seconds.
+  if (!lights.found) drawn_.clear();
+  std::vector<LookKey> look_keys(frame.draws.size());
+  size_t stand_ins = 0;
+  for (CapturedDraw& draw : frame.draws) {
+    if (!lights.found || !in_scene(draw) || glows(draw)) continue;
+    const std::array<uint32_t, 3> state = {draw.depth_control & 0x76, draw.blend_control & 0x1FFF1FFF, draw.color_mask & 15};
+    LookKey& key = look_keys[&draw - frame.draws.data()];
+    key = {ShaderKey(draw.vertex_shader, kVertex, draw.booleans), ShaderKey(draw.pixel_shader, kPixel, draw.booleans), state[0], state[1], state[2]};
+    const std::array<uint32_t, 3> mesh = mesh_of(draw);
+    const std::array<uint32_t, 6> place = {mesh[0], mesh[1], mesh[2], state[0], state[1], state[2]};
+    if (drawn_looks_.contains(key)) {
+      DrawnLook& look = drawn_[place];
+      if (look.key == key) continue;
+      look = {key, draw.vertex_shader, draw.pixel_shader, {draw.constants.begin() + 1024, draw.constants.end()}};
+      std::copy_n(draw.booleans, 8, look.booleans);
+      continue;
+    }
+    const auto last = drawn_.find(place);
+    if (wait_ || last == drawn_.end()) continue;
+    const DrawnLook& look = last->second;
+    const size_t pending = pending_;
+    const Shader& vertex = ShaderOf(draw.vertex_shader, kVertex, draw.booleans);
+    const Shader& pixel = ShaderOf(draw.pixel_shader, kPixel, draw.booleans);
+    for (uint32_t i = 0; vertex.code && pixel.code && i <= uint32_t(Output::kNormalsSeen); ++i) {
+      if (drawn_looks_[look.key] >> i & 1) Pipeline(draw, vertex, pixel, Output(i));
+    }
+    if (pending_ == pending) continue;
+    pending_ = pending;
+    // shortcut: the old vertex shader gets the new one's constants, whose places have been the same in all shaders seen;
+    // keep the old ones, but for the camera, if meshes jump when shaders change.
+    key = look.key;
+    draw.vertex_shader = look.vertex_shader;
+    draw.pixel_shader = look.pixel_shader;
+    std::copy_n(look.booleans, 8, draw.booleans);
+    std::copy(look.constants.begin(), look.constants.end(), draw.constants.begin() + 1024);
+    ++stand_ins;
+  }
+  if (stand_ins && !stood_in_) REXLOG_INFO("NativeRenderer: {} meshes keep their old shaders until the new ones are ready", stand_ins);
+  stood_in_ = stand_ins;
   for (const CapturedDraw& draw : frame.draws) {
     const bool over = figure(draw), glow = over ? glow_shaders_.contains(Hash(draw.pixel_shader)) : glows(draw);
     if (!in_scene(draw) && !glow && !over) continue;
@@ -3316,6 +3521,12 @@ void Renderer::Render(CapturedFrame& frame) {
       constants.kind = 7;
       constants.water = 2;
     }
+    // Water that lies on the ground: one see-through picture twice over itself, as by Flynn on his ship.
+    if (constants.traced && solid && !skinned && (blend & 0x1FFF) == 0x0706 && contents[0] && contents[0] == contents[1] && (pixel.textures >> 8 & 5)) {
+      constants.water = 4;
+      constants.baked_offset = -1;
+    }
+    constants.far_sky = lights.found && !over && !glow && draw.depth_offset > kSkyDepth;
     if (contents[3] && constants.traced) constants.shiny = solid && !opaque ? 3 : MapsOf(contents[3]).shiny;
     const Maps* const inside = contents[0] && contents[1] && solid && constants.traced ? &MapsOf(contents[0]) : nullptr;
     if (inside && inside->glows) constants.cracks = kCracks;
@@ -3346,6 +3557,8 @@ void Renderer::Render(CapturedFrame& frame) {
         if (constants.water) constants.baked_offset = -1;
         continue;
       }
+      // shortcut: figures without a shiny ball stay dull, their metal is a matter of a few textures.
+      if (!i && maps.metal > 0.1f && opaque && solid && constants.traced && (contents[3] ? constants.shiny == 2 : !skinned)) constants.water = 3;
       auto& layer = constants.layers[i];
       layer.slot = maps.slot;
       layer.roughness = maps.roughness;
@@ -3363,8 +3576,9 @@ void Renderer::Render(CapturedFrame& frame) {
     const float nearest = std::clamp(draw.depth_offset, 0.0f, 1.0f),
                 farthest = std::clamp(draw.depth_offset + draw.depth_scale, 0.0f, 1.0f);
     const D3D12_VIEWPORT viewport = {0, 0, over ? float(kWidth) : float(width_), over ? float(kHeight) : float(height_), nearest, farthest};
-    // Eyes and other things without light, which hide what is behind them.
-    const bool only_moves = scaled && !solid && !glow && !over && opaque && (draw.depth_control & 6) == 6 &&
+    // Eyes and other things without light, which hide what is behind them. Not a figure's depth, laid once more for the
+    // silhouette it has behind walls.
+    const bool only_moves = scaled && !solid && !glow && !over && opaque && (draw.color_mask & 7) && (draw.depth_control & 6) == 6 &&
                             draw.depth_offset <= kSkyDepth;
     if (solid && !surface) surface = &draw;
     // Of solid things the depth is there before the picture. Those without holes can have it before their normals too.
@@ -3376,6 +3590,12 @@ void Renderer::Render(CapturedFrame& frame) {
     if (pending_ != pending) {
       ++no_shader;
       continue;
+    }
+    if (const LookKey& key = look_keys[&draw - frame.draws.data()]; key[0]) {
+      auto bit = [](Output output) { return 1u << uint32_t(output); };
+      drawn_looks_[key] |= bit(Output::kColor) | (solid && opaque && !pixel.writes_depth ? bit(Output::kColorSeen) : 0) |
+                           (whole ? bit(Output::kDepth) : 0) |
+                           (solid || puddle ? bit(whole ? Output::kNormalsSeen : Output::kNormals) : only_moves ? bit(Output::kMotion) : 0);
     }
     uint32_t* const textures_put = reinterpret_cast<uint32_t*>(geometry_data + offset + offsetof(Constants, textures));
     Ready mesh = {first_pipeline, pipeline, depth_pipeline,
@@ -3389,7 +3609,7 @@ void Renderer::Render(CapturedFrame& frame) {
       normals.traced = 0;
       // Sheets of leaves: no light on the air between them. A gem is solid where one sees through it, too, or the
       // light would be that of its inside.
-      if (!opaque) normals.alpha_cut = puddle ? 0.1f : contents[3] ? 0.02f : 0.5f;
+      if (!opaque) normals.alpha_cut = puddle || constants.water == 4 ? 0.1f : contents[3] ? 0.02f : 0.5f;
       // Stone and wood without a normal map would be as smooth as their meshes. Not leaves and blades of grass.
       if (constants.traced && opaque && contents[0] && constants.alpha_cut < 0 && draw.layer_share == 1) {
         normals.painted_relief = kPaintedRelief;
@@ -3425,6 +3645,7 @@ void Renderer::Render(CapturedFrame& frame) {
       sky.push_back({ready.size() - 1, constants});
       std::memcpy(sky.back().constants.eye_from_clip, eye_from_clip, 64);
       std::fill_n(sky.back().constants.jitter, 2, 0.0f);
+      sky.back().constants.far_sky = 0;  // the light it gives is the same without HDR
     }
     // Eyes are drawn without light, but give some.
     const bool lamp = strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6 && draw.depth_offset <= kSkyDepth;
@@ -3551,6 +3772,10 @@ void Renderer::Render(CapturedFrame& frame) {
       constants.to_sun[1] = scene->first->projection[5];
       std::copy_n(camera_old_from_view, 16, constants.old_from_view);
       fill(prepass[1], far_.Get(), constants, width_, height_);
+    }
+    if (view == 7) {  // to look at: the rays keep off the sky, where the frames before would show
+      const float nothing[4] = {};
+      list_->ClearRenderTargetView(prepass[0], nothing, 0, nullptr);
     }
     list_->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
     const D3D12_RECT all = {0, 0, LONG(width_), LONG(height_)};
@@ -3712,6 +3937,14 @@ void Renderer::Render(CapturedFrame& frame) {
   if (!resolved) resolve();
   old_known_ = lights.found;
   old_meshes_ = std::move(new_meshes);
+  if (camera_known && lights.found) {
+    // Whether the camera stands still for single pictures while it moves: that looks like a jitter.
+    const float* const m = camera_old_from_view;
+    const float moved = std::fabs(m[12]) + std::fabs(m[13]) + std::fabs(m[14]) + 10 * (std::fabs(m[1]) + std::fabs(m[2]) + std::fabs(m[6]));
+    if (camera_moved_[0] > 0.02f && moved > 0.02f && camera_moved_[1] < 0.2f * std::min(camera_moved_[0], moved)) ++camera_stops_;
+    camera_moved_[0] = camera_moved_[1];
+    camera_moved_[1] = moved;
+  }
   std::copy_n(view_from_world, 16, old_view_from_world_);
 
   std::vector<uint32_t> ramp = frame.ramp;
@@ -3862,6 +4095,13 @@ void Renderer::Render(CapturedFrame& frame) {
   last_ms_ = took;
   ++pictures_;
   worst_ms_ = std::max(worst_ms_, took);
+  if (took > 250) {
+    cpu_part("the end");
+    std::sort(cpu_parts.rbegin(), cpu_parts.rend());
+    std::string text;
+    for (size_t i = 0; i < std::min<size_t>(cpu_parts.size(), 4); ++i) text += (i ? ", " : "") + std::string(cpu_parts[i].second) + " " + std::to_string(int(cpu_parts[i].first));
+    REXLOG_INFO("NativeRenderer: a picture took {:.0f} ms, of it in ms until the end of: {}", took, text);
+  }
   ++numbers_pictures_;
   if (const double seconds = std::chrono::duration<double>(now - last_numbers_).count(); seconds >= 0.5) {
     char line[160];
@@ -3893,7 +4133,13 @@ void Renderer::Render(CapturedFrame& frame) {
   REXLOG_INFO("NativeRenderer: ms of a picture on average: {}", parts);
   pictures_ = 0;
   worst_ms_ = 0;
+  if (camera_stops_) REXLOG_INFO("NativeRenderer: the camera stood still for {} single pictures while it moved", std::exchange(camera_stops_, 0));
   last_report_ = now;
+  uint64_t poses = 0;
+  for (const CapturedDraw& draw : frame.draws) poses = poses * 31 + Hash(draw.constants);
+  if (std::exchange(poses_, poses) == poses && !frame.draws.empty()) {
+    REXLOG_WARN("NativeRenderer: nothing at all has moved since the last report: the game's world stands still");
+  }
   size_t maps_found = 0;
   for (const auto& [content, maps] : maps_) maps_found += maps.slot != 0;
   REXLOG_INFO("NativeRenderer: the last whole frame had {} draws and took {:.1f} ms, the one before it {:.1f} ms",

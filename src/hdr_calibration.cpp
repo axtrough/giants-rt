@@ -99,7 +99,7 @@ class HdrCalibrationDialog final : public rex::ui::ImGuiDialog {
       }
     }
     if (works && step_ == 2) {
-      const int shades[] = {26, 13, 3};
+      const int shades[] = {20, 6, 1};  // at 200 nits and a gamma of 2.2: 0.7, 0.05 and 0.001 nits
       for (int i = 0; i < 3; ++i) {
         const ImVec2 c{W / 2 + (i - 1) * S(360), H * 0.36f};
         const float r = S(130);

@@ -125,10 +125,11 @@ applies with type 1.
 - Normal maps: every shader that reads one computes N = -(2 alpha - 1) T + (2 green - 1) B + z N, with T along +u and
   B along +v on 98-99 % of 102103 triangles. Read so, 75 of 78 of Level_213's own normal maps are
   inside out compared with the painted colour; most character ones are not.
-- tools/material_maps makes height, roughness and metal maps from the disc's textures. The renderer
-  finds them by a hash of the diffuse texture and uses them for parallax and highlights. Seen in the
-  native window: 89 of 134 textures had maps. The metal map is loaded but only shown by
-  `native_renderer_view=3`; it waits for reflections.
+- tools/material_maps makes height, roughness and metal maps from the disc's textures, now for all 596
+  archives of the game: 2401 files. The renderer finds them by a hash of the
+  diffuse texture and reads them in the background, eight files at a time, so a frame does not wait for them;
+  until a file is read, its mesh has no map. Height and roughness serve parallax and highlights, the metal map
+  serves reflections (see What mirrors). Seen in the native window: 89 of 134 textures had maps.
 - Parallax only where a texture repeats (its coordinates span at least 1.5) and at most 0.25 units
   deep. On the intro's statue, whose texture is a sheet of patches that each belong to one place, the
   shift moved whole brows about, which looked like a shine sliding over the stone.
@@ -195,6 +196,9 @@ applies with type 1.
     and 48 the ground a figure had just left kept its shade. Off with Radiance Caching.
   - Two lookups in the table for one hit hung the card (887A0005 in the third frame, cause not found), with every address kept
     inside the buffer too. `Arriving` has one a bounce.
+  - Remembered light is checked for broken numbers, NaN or infinity (`Broken`): `Sound` turns one into 0 before it is kept,
+    in the traced pixels, the cache's answers, the cells, the mirrors' memory, the air volume and the pixel memory. One such
+    number would otherwise be mixed into all that follows and spread until the picture was black.
   - Each frame traces one of each 2x2 pixels in turn; the others keep what they remember. The noise is
     averaged over up to 16 samples (6 on moving things), one every four frames, and five passes over the
     surroundings. A new sample counts for at most four times what the pixel remembers: on thin leaves and
@@ -204,7 +208,9 @@ applies with type 1.
     64x36x32 cells in front of the camera with the light from all around and the sun seen, over 32 frames.
   - The sun is light 0 of the pixel shaders: colours in c0-c2, directions (view space, away from the
     light) in c3, c6 or c9, whichever the shader reads as `dp3 normal, -c`. In Level_213 it stands low,
-    at (-0.83, 0.5, -0.25) in world space. `kSunStrength` and `kSkyStrength` are matched by eye and by the
+    at (-0.83, 0.5, -0.25) in world space. The brightest of the three lamps is taken as the sun: a lamp must be
+    over 1.2 times brighter than the current one to take its place, which is why Flynn's ship uses the second.
+    The other two follow it in order. `kSunStrength` and `kSkyStrength` are matched by eye and by the
     mean light on the same surfaces in saved frames; they are not values of the game.
   - The sky's light has the brightness pattern of the painted sky and the colour of the level's shade. The
     paint's own orange made every shade orange, where the game's is violet.
@@ -251,6 +257,15 @@ applies with type 1.
   - Four fixed rays a pixel in mode 7 of `native_light.hlsl`; the normals of 2x2 pixels, or small reliefs speckle.
   - Water is known by its texture: `waterd` gets header value 2 in `tools/material_maps/make_maps.py`. It keeps
     its own colour and mirrors by its angle.
+  - **Worn metal** (`water == 3`): decks, rails and other metal with a metal map and no shiny ball reflect through
+    the map's metal channel, blurred: their rays spread wider than a sharp mirror's. Where the picture before is known,
+    only one block of 8 x 8 pixels in four traces each frame and the others keep that memory (1.7 ms on Flynn's ship at
+    1440p, 2.2 with single pixels in place of blocks, 0.3 without worn metal). On a surface that stands still new rays count
+    for less than on a moving one. A ray's light is capped at 2, or a rare one that meets a small bright light stays as a
+    white dot. The sky in it has the colour of the level's shade: straight above, the ship's evening sky is a flat blue.
+  - **Pools on the ground** (`water == 4`): solid, rigid, traced surfaces with the same texture in both layers and a
+    given blend state are taken as pools. They mirror what is around them, with a faint reflection head on that grows at
+    a slant and fades out at their rim, and the sky in them has the colour of the level's shade, as for worn metal.
 - **What glows gives light.** The shader that paints the bloom's mask (30 words) has a value from 0 to 1 per
   mesh in c1.z, set by the game's artists: eyes and gems 0.4, coins 0.2, lamps 1. Its square times the texture
   is the light the mesh gives. Sprites that are added to the scene (39 words, blend 1060106 in the captures) are
@@ -341,10 +356,11 @@ and in the game. From 17 to 18 ms of GPU time at 2560x1440 to about 6:
 
 ## Shaders beside the game
 
-A new shader or pipeline is made on other threads (`Start`, `Precompile`), and its draw is left out until it is ready. Only
-the first frames of a level wait. Before, 14 new ones at once (Hot Dog's fire attack in the cave) held the picture for 3 s.
-`native_shaders/known.bin` beside the program lists the shaders met so far; the next start makes them right away. A damaged
-list is deleted and begins anew.
+A new shader or pipeline is made on other threads (`Start`, `Precompile`). A mesh whose new shaders are not ready yet keeps
+the shaders and pipeline it was last drawn with (`drawn_looks_`), so it does not vanish while it waits. Only the first
+frames of a level wait. Before, 14 new ones at once (Hot Dog's fire attack in the cave) held the picture for 3 s.
+`native_shaders/known.bin` beside the program lists the shaders met so far, and `pipelines.bin` beside it lists the
+pipelines made; at the start, the renderer makes those pipelines right away. A damaged list is deleted and begins anew.
 
 ## Settings
 
@@ -359,6 +375,13 @@ HDR changes the pipelines and pictures between two (`SwitchSize`). Rows
 that do nothing under the new renderer are left out (`LeaveOutUnused` in settings_pages.cpp). F7 (`bind_save_scene`) saves the
 picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, for tools/frame_replay. The next whole frame follows as
 `.whole.frame`, with what is out of the picture. Achievements, on F7 in the other games, are on F11 here.
+
+Two log lines explain slow pictures and jitter. A picture that takes over 250 ms logs its time and the four slowest
+parts of its CPU work (`a picture took ... ms, of it in ms until the end of`). When the camera moves, but one picture in
+between does not, the log counts that picture as the camera standing still (`the camera stood still for N single pictures
+while it moved`), which looks like a jitter on screen.
+A third one, `nothing at all has moved since the last report`, tells a frozen game from a frozen picture: two reports, 5 s
+apart, whose draws have the very same shader constants.
 
 Light of glowing things that move is remembered for a shorter time (`MovingLight`): the lamps' picture has a second row with where
 each was about eight frames ago, so the place a glowing fist has left forgets its light as well.
@@ -451,7 +474,9 @@ stops at white, and the picture is that without the setting.
 F4 > Ray tracing > "Calibrate HDR" (`src/hdr_calibration.cpp`) goes through three steps, each kept on the screen until one goes
 on, and saves at the end: `hdr_peak`, the brightest light in nits (0: what the screen reports), with a mark that vanishes in a
 square of a tenth of the picture; `hdr_white`, white in nits (0: as Windows shows other programs), with a sheet of paper over
-the game; `hdr_gamma` (220 is 2.2) for dark parts.
+the game; `hdr_gamma` (220 is 2.2) for dark parts. Its three dark test shades are now 20, 6 and 1 of 255 (they were 26, 13 and 3);
+the code's comment gives about 0.7, 0.05 and 0.001 nits at 200 nits and a gamma of 2.2. With HDR on, the brightest
+parts of the sky are drawn up to 1.7 times as bright (`far_sky`), only in the picture, not in the light the sky gives.
 
 Seen: on a screen without HDR the window matches the game's picture. With a throwaway build that took the screen for one of 1000
 nits, read back from the window: white 201 nits, brightest 989, 4.5 % of the picture above white. Not seen: a real HDR screen,

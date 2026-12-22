@@ -86,6 +86,10 @@ float3 Position(int2 pixel, float w) {
   return float3(((pixel + 0.5 - jitter) / size * 2 - 1) * float2(1, -1) / projection * w, -w);
 }
 float4 Picture(uint picture, int2 pixel) { return textures[NonUniformResourceIndex(first_slot + picture)].Load(int3(pixel, 0)); }
+// What is remembered from frame to frame must be a number: one that is not, as a network's first answer may be, would be
+// mixed into all that follows and spread until the whole picture is black. By its bits: compilers take NaN tests out.
+bool Broken(float4 v) { return any((asuint(v) & 0x7F800000) == 0x7F800000); }
+float4 Sound(float4 v) { return Broken(v) ? 0 : v; }
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 // Three random numbers from three whole ones (pcg3d by Jarzynski and Olano).
@@ -427,7 +431,7 @@ float4 Guide(uint cell) {
   return much > 1e-6 && r > 0.1 ? float4(way / much, r * (3 - r * r) / (1 - r * r)) : 0;
 }
 void AddToCell(uint cell, float3 light, float3 way) {
-  if (cell == kNoCell || !all(light >= 0)) return;
+  if (cell == kNoCell || !all(light >= 0) || Broken(float4(light, 0)) || Broken(float4(way, 0))) return;
   cell = InTable(cell);
   light *= min(1, 4 / max(Luminance(light), 1e-4));
   const uint3 whole = uint3(light * kCellScale + 0.5);
@@ -624,7 +628,7 @@ void TraceLight(uint2 pixel, float w) {
     if (Random(uint3(pixel, number * 32 + 29)).z < 1 / 400.0 && Inside(here) && Known(eye, normal, known)) Teach(here, known.rgb);
   }
   light *= min(1, 4 / max(Luminance(light), 1e-4));  // single bright paths would leave specks
-  pictures[kRaw][pixel] = float4(light, first_along);
+  pictures[kRaw][pixel] = Sound(float4(light, first_along));
 }
 
 // The cache's answers into the light of the pixels that asked.
@@ -633,7 +637,7 @@ void Answer(uint at) {
   const uint2 pixel = uint2(waiting[at].pixel & 0xFFFF, waiting[at].pixel >> 16);
   const float4 before = pictures[kRaw][pixel];
   const float3 light = before.rgb + waiting[at].through * max(answers[at], 0);
-  pictures[kRaw][pixel] = float4(light * min(1, 4 / max(Luminance(light), 1e-4)), before.a);
+  pictures[kRaw][pixel] = Sound(float4(light * min(1, 4 / max(Luminance(light), 1e-4)), before.a));
 }
 
 // What leaves a surface toward the ray that met it: with the light found for it where it is in the picture.
@@ -655,7 +659,7 @@ float3 Leaving(Surface hit, float3 at) {
   return hit.glow + hit.albedo * (light + sun_light * facing * seen);
 }
 
-// What mirrors show: those surfaces have 2 more in the alpha of their normal.
+// What mirrors show: those surfaces have 2 more in the alpha of their normal, worn metal, which blurs it, 4, pools on the ground 10.
 void Mirror(uint2 pixel, float w) {
   const float4 surface = textures[normals_slot].Load(int3(pixel, 0));
   if (surface.a < 2 || !mirror_rays) {
@@ -663,27 +667,14 @@ void Mirror(uint2 pixel, float w) {
     return;
   }
   const float3 eye = Position(pixel, w), look = normalize(eye), origin = eye - look * (0.02 + 0.002 * w);
-  float3 sum = 0;
-  for (uint i = 0; i < mirror_rays; ++i) {  // the same ones each frame, or it would flicker
-    // The normals around here too: the relief of a small coin is finer than the pixels.
-    const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(i & 1, i >> 1 & 1), 0));
-    const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
-    const float3 direction = Around(straight, Random(uint3(pixel, i)).xy, 0.03);
-    const Surface hit = Nearest(origin, direction, 0);
-    sum += Sprites(origin, direction, hit.along);
-    if (hit.along > 0) {
-      sum += Leaving(hit, origin + direction * hit.along);
-    } else {
-      sum += SkySeen(direction);
-    }
-  }
+  const bool pool = surface.a >= 8, worn = !pool && surface.a >= 4;
   // With what the same surface showed in the last frames: on a figure in motion each pixel's few rays are others every
   // time, and what they meet changes its light where it leaves the picture. That glittered.
   float4 kept = 0;
   const float4 before = mul(float4(eye, 1), old_from_view);
+  const bool moving = fmod(surface.a, 2) > 0.75;
   if (!fresh && before.z < 0) {
     float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
-    const bool moving = fmod(surface.a, 2) > 0.75;
     if (moving) place = pixel - jitter + textures[motion_slot].Load(int3(pixel, 0)).xy * size + old_jitter;
     const int2 corner = int2(floor(place));
     const float2 part = place - corner;
@@ -694,8 +685,33 @@ void Mirror(uint2 pixel, float w) {
       kept += Picture(kMirror, at) * share.x * share.y;  // its alpha is 0 where nothing mirrored
     }
   }
-  sum /= mirror_rays;
-  pictures[kNewMirror][pixel] = float4(kept.a > 0.01 ? lerp(kept.rgb / kept.a, sum, 0.2) : sum, 1);
+  kept = Sound(kept);
+  // Whole decks are of worn metal: a quarter of its pixels at a time, the others keep what they had.
+  // In blocks: the card works on those together, and one that traces holds up the rest.
+  if (worn && kept.a > 0.5 && (pixel.x / 8 + pixel.y / 8 * 2 + number & 3)) {
+    pictures[kNewMirror][pixel] = float4(kept.rgb / kept.a, 1);
+    return;
+  }
+  float3 sum = 0;
+  const uint rays = worn ? (mirror_rays + 1) / 2 : mirror_rays;
+  for (uint k = 0; k < rays; ++k) {  // the same ones each frame, or it would flicker; not where many frames make the blur
+    // The normals around here too: the relief of a small coin is finer than the pixels.
+    const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(k & 1, k >> 1 & 1), 0));
+    const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
+    const float3 direction = Around(straight, Random(uint3(pixel, worn ? number * 32 + k : k)).xy, worn ? 0.15 : 0.03);
+    const Surface hit = Nearest(origin, direction, 0);
+    float3 light = Sprites(origin, direction, hit.along);
+    if (hit.along > 0) {
+      light += Leaving(hit, origin + direction * hit.along);
+    } else {
+      // Metal and pools take the light from there, not its picture: straight above, the ship's evening sky is a flat blue.
+      light += worn || pool ? Sky(direction) : SkySeen(direction);
+    }
+    // One ray in thousands that meets a small bright light would stay as a white dot.
+    sum += worn ? min(light, 2) : light;
+  }
+  sum = Sound(float4(sum / rays, 0)).rgb;
+  pictures[kNewMirror][pixel] = float4(kept.a > 0.01 ? lerp(kept.rgb / kept.a, sum, worn && !moving ? 0.15 : 0.2) : sum, 1);
 }
 
 // The balls around what glows, those of deformed meshes from their vertices.
@@ -792,7 +808,8 @@ void Air(uint2 pixel) {
   const float3 here = float3((at * 2 - 1) * float2(1, -1) / projection * w, -w);
   float4 light = float4(Arriving(here, 0, pixel + 7919), !Blocked(here, Around(to_sun, random.yz, sun_radius)));
   light.rgb *= min(1, 4 / max(Luminance(light.rgb), 1e-4));
-  if (known) light = lerp(old_light, light, 1.0 / 32);
+  light = Sound(light);
+  if (known) light = lerp(Sound(old_light), light, 1.0 / 32);
   pictures[kNewAir][pixel] = light;
 }
 
@@ -894,6 +911,8 @@ void Remember(int2 pixel, float w) {
       weights += weight;
     }
   }
+  if (Broken(sum)) sum = weights = 0;
+  light = Sound(float4(light, 0)).rgb;
   // New in the picture: what the level's cells know of the place. It counts as one sample only: cells lag behind a
   // figure that walks away.
   if (weights <= 0.01 && !cached && !moving) {

@@ -42,7 +42,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// game_clock_log: game time and frames since the last report (the game thread only).
+// Game time and frames since the last report (the game thread only). Reported with game_clock_log, and whenever the game's
+// time all but stands still: the world froze once with the pictures going on (2026-12-22).
 double g_game_time = 0.0;
 uint32_t g_frames = 0;
 Clock::time_point g_since{};
@@ -54,16 +55,17 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
   if (!logged.exchange(true)) {
     REXLOG_INFO("Game clock {:08X}: minimum step {:.6f} s", r31.u32, f13.f64);
   }
-  if (!REXCVAR_GET(game_clock_log)) return;
   const auto now = Clock::now();
   if (g_since == Clock::time_point{}) g_since = now;
   g_game_time += f0.f64 > f13.f64 ? f0.f64 : f13.f64;
   ++g_frames;
   const double real = std::chrono::duration<double>(now - g_since).count();
   if (real >= 5.0) {
-    REXLOG_INFO("Game clock: {:.3f} s of game time in {:.3f} s ({} frames, {:.1f} FPS), "
-                "speed {:.3f}",
-                g_game_time, real, g_frames, g_frames / real, g_game_time / real);
+    if (REXCVAR_GET(game_clock_log) || g_game_time < 0.1 * real) {
+      REXLOG_INFO("Game clock: {:.3f} s of game time in {:.3f} s ({} frames, {:.1f} FPS), "
+                  "speed {:.3f}",
+                  g_game_time, real, g_frames, g_frames / real, g_game_time / real);
+    }
     g_game_time = 0.0;
     g_frames = 0;
     g_since = now;

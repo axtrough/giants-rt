@@ -26,7 +26,8 @@ from glow import GLOW, glow_map
 # frame, and the disc files store 5, 10 and 20 but hardly ever 1.
 DEFAULT_EXPONENT = 1.0
 
-# File name of the diffuse texture -> which texels are metal: all, the grey ones, the golden ones.
+# File name of the diffuse texture -> which texels are metal: all, the grey ones, the golden ones, or painted armour:
+# all but what is pale, as bone and cloth.
 METAL = {
     'cannonball': 'all', 'metaltex_smooth': 'all', 'metaltex_copper': 'all', 'darkmetal': 'all',
     'silver_rivets': 'all', 'bucket': 'all', 'iras': 'all', 'treasure_coin_a': 'all',
@@ -35,7 +36,72 @@ METAL = {
     'arkeyan_robot2b': 'all', 'arkeyan_robot_hand01': 'all',
     'barrel_top': 'grey', 'crank': 'grey', 'turntable_switch_01': 'grey',
     'treasurechestv2': 'gold',
+    # Flynn's ship: painted and worn plates, rails and pipes.
+    'ship_deck_01': 'all', 'ship_hulltile_01': 'all', 'ship_door_01': 'all', 'ship_hatch_01': 'all',
+    'ship_metaltubetile_01': 'all', 'ship_pilothouseext_01': 'all', 'ship_pipes_01': 'all',
+    'ship_propblade_01': 'all', 'ship_propcowl_01': 'all', 'ship_railing_01': 'all',
+    'ship_railinginterior_01': 'all', 'ship_railmain_01': 'all', 'ship_spotlight_01': 'all',
+    'ship_towerext_01': 'all', 'ship_towerint_floor_02': 'all', 'ship_trim_01': 'all',
+    'ship_turnbuckle_01': 'all', 'ship_ventdetail_01': 'all', 'ship_cannondeck_cannonswitch_01': 'all',
+    'iron': 'all', 'rusty_pipe2': 'all', 'pipes2': 'all', 'metal_gold': 'all',
+    'metaldistressed_08': 'all', 'metal_bridge64_01': 'grey', 'metaltex_rough': 'all',
+    'titanchain_metal': 'all', 'titanrig_metal_new': 'all', 'turret_metal': 'all',
+    'airship_parts_engine_01': 'all',
 }
+# Seen on contact sheets of all archives.
+for _kind, _names in {
+    'all': '''
+        202_arrow_wall_arrow 202_arrow_wall_cap 203_drill_block_crusher anchor anvil_c ark_rivet arkeyan_bomb_hatch
+        arkeyan_destructible_01 arkeyan_door_trigger arkeyan_hatch arkeyan_hatch_grate arkeyan_robot arkeyan_robot_hand02
+        arkeyan_robot_rusty3 arkeyan_security_key arkeyan_security_panel arkeyan_shield_base arkeyan_spear
+        arkeyanfencer_diffuse arkeyanheavy_diffuse arkeyanheavyshield_diffuse arkeyanlobber_diffuse arkeyannear_diffuse
+        arkeyannearsimple_diffuse arkeyan_sniper_diffuse arkeyan_sniper_weapon_diffuse barrel_arkeyan_large barrel_arkeyan_small
+        barrel_indestructible barrel_oil barrel_troll_intact big_bullet biggear_01 blade blade_floor bolt_01 bolt_top
+        bossdrill_arm_diffuse bossdrill_back_diffuse bossdrill_tanktread_diffuse bossdrill_torso_diffuse box_metal brass brass_rivet
+        bucket02 button_action_arkeyan button_rotation_arkeyan cannon cannon_artillery_01 cannon_artillery_shell cannon_base2
+        cannon_cap cannon_gear cannonball_big canon_texture chompybot_steam_diffuse clam_shucking_robot_dif
+        clam_shucking_robot_handle_dif copper_greenish copperbolt cyclops_barrel_parts cyclopsgiant_armorl2_diffuse
+        cyclopsgiant_armorl3_diffuse cyclopsgiant_armorl4_diffuse cynder_ring_gold darkmetal01 diamondplate distressedmetal_05
+        door_arkeyan_heavy door_arkeyan_small_descending_dm door_large_dm door_metal doorgate_new doorsteel drill drillbot_diffuse
+        drillbotcolor_new drillbotweapon02 drillbotweapon03 fan_blades2_sm_lgnd fan_blades_new2 fan_blades_sm fan_blades_sm2
+        fan_blades_sm_lgnd flameknight_armor1 flameknight_armor1_lgnd gatespike_arkeyan gatlin_new gear gear2 gear5 gear_a gear_b
+        gear_bg gear_c gear_d gear_side gearbutton gearcenter gearcorner geartooth ghost_machinegear ghosteaterchain_v2
+        ghostship_grate ghostship_metal_fixtures ghostship_metal_fixtures_b giantrobot_diffuse2 gold gold_railing goldencheat_coinbig
+        goldencheat_guns_c goldenpot grate_metal iron_gate_02_keyless iron_post jg_anvil kaosrobot_diffuse kaosrobot_face_diffuse
+        landshark_brass_knuckles lantern_ship legendary_golden_floss_gold lock02 lock_gold lock_slim_new lockcasing2 metal_base
+        metal_fixtures_tech metal_floor metal_floor_01 metal_gear_rotate metal_gears_tech metal_overlay metal_pan2 metal_pan4
+        metal_pan5 metal_post metal_post_02 metal_redb metal_sheeting_tech metal_silver metal_wallc metal_walls_tech
+        metal_with_holes metalbracer metalfirepit metaltex_copper_c metaltex_smooth_c metaly pandoran_turret_dif
+        pandoranguardshieldupgradenew1 pandoranguardshieldupgradenew2 pandoranguardshieldupgradenew pendulum_hand_weight
+        pgswordupgrades_new pipe_band_02 pipe_band_c pipe_band_new pipes_03 pipes_color pipesa pirate_cannonnew pirate_metal
+        pirate_metal_rail pirate_orange_rail platformwall_iron_01 podmetal rail railing railing_01 ride_wall_metal ring_gold rivet
+        rivet_collar rivet_tny robotgiant2_diffuse robotgiant2_diffuse_lgnd robotgiant2_fingercannon_l2
+        robotgiant2_fingercannon_l2_lgnd robotgiant2_mine robotgiant2_mine_lgnd robotgiant2_rocketfist_l1
+        robotgiant2_rocketfist_l1_lgnd rockdragonarmor rotating_arm_arkeyan rotating_gear rough_metal_01 seadogcaptaincannon
+        seamed_pipe_01 seamed_pipe_02 shield shieldblocker_diffuse shieldknight3color shieldknightcolor shieldknightcolor_grey
+        ship_anchor_01 ship_bilgepump_01 ship_boltdetail_01 ship_bracket_01 ship_caliroom_cabhandlehinge_01
+        ship_caliroom_woodstove_01 ship_cannon_01 ship_deck_01_paintb ship_dragon_enginetile_01 ship_dragon_head_01
+        ship_dragon_scales_01 ship_dragon_scales_02 ship_dragon_tail_01 ship_dragon_top_01 ship_dragon_wingribs_01
+        ship_fairyrm_lamps_01 ship_fincoupling_01 ship_flynnroom_desktop_01 ship_flynnroom_hologrambase_01
+        ship_flynnroom_hologramprojector_01 ship_gally_stove_01 ship_gameroom_barpole_01 ship_instruments_01 ship_interiorwalls_01
+        ship_interiorwalls_02 ship_lightfixture_01 ship_pilothouseext_rust ship_pilothouseext_tile ship_pipes_02 ship_pipevalve_01
+        ship_pipevalvehandle_01 ship_porthole_01 ship_propeller_bow_01 ship_propeller_masthead ship_propeller_tailprop_01
+        ship_propeller_tailpropblade_01 ship_railmainback_01 ship_rivet_01 ship_rustypipe_01 ship_stormwindow_01
+        ship_towerint_cntrlpnlbase_01 ship_towerint_floor_01 ship_towerint_floorcntr_01 ship_ventdetailred_01 stainless_metal
+        start_area_metal_post steampunk_tankl3_diffuse steampunk_turretl1_diffuse steampunk_turretl2_diffuse steel_support
+        suitofarmor_diffuse tank_02 tech_slicer_blade toy_anvil_portal_01 toy_cannon toy_shield_01 treasure_coinhole_c
+        treasure_smallcoin troll_bolt_new troll_coin_gold troll_coin_silver_new troll_pipe_stack01 trophy_silver_new
+        vfx_turret_ball_outer water_area_metal waterdragon2_tank_diffuse whale_armor_l1 whale_chain''',
+    'armor': '''
+        pandoranguard pandoranguard_diffuse pandoranguardlegendary flameknightcolor_lgnd flameknightcolor_new
+        cyclopsnear2_armor ship_propeller_wingprop_01 ship_fin_01''',
+    'grey': '''
+        barrel barrel_top_blue barrel_top_green barrel_top_yellow barrel_explo dynamitebarrel_diffuse metal_bridge_01 hammer
+        hat_minion_kight_helm giantmagic_swordl1_diffuse goldensafe metaldragon_diffuse metaldragoncolor clock_ship chest_gear
+        ship_crane_01 ship_wheel_01 rigging_block''',
+    'gold': 'crown_c rotating_platform_gear shipwheel barreltop airship_music_player',
+}.items():
+    METAL.update(dict.fromkeys(_names.split(), _kind))
 
 
 # Diffuse textures of water surfaces, and of the puddles Thumpback leaves. Not of falls, foam and glimmer, which are layers over them.
@@ -138,6 +204,9 @@ def metal_map(name, diffuse):
     c = np.asarray(blurred) / 255.0
     top, low = c.max(-1), c.min(-1)
     saturation = (top - low) / np.maximum(top, 1e-3)
+    if kind == 'armor':
+        grey = smoothstep(0.17, 0.1, saturation) * smoothstep(0.1, 0.2, top)
+        return np.maximum(smoothstep(0.42, 0.55, saturation), grey)
     if kind == 'grey':
         return smoothstep(0.32, 0.2, saturation) * smoothstep(0.1, 0.2, top)
     yellow = c[..., 1] / np.maximum(c[..., 0], 1e-3)  # brown wood has less green than gold

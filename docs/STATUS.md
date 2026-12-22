@@ -1148,3 +1148,23 @@ above and docs/roadmap.md.
   in the next ones. In log 187, 42 of the 191 reports (one every 5 s) name a slowest picture of 16 to 100 ms; whether these
   copies are the cause has not been measured.
 - The saved scenes and replay builds these numbers come from were in a temporary folder and are gone; new ones need F7.
+
+## 2026-12-22, evening: Flynn's ship, metal, new places
+
+- **Seen live in the build before this one, the faults:** no shadows on Flynn's ship, neon blue armour on Chop Chop, objects
+  missing for seconds when the shield goes up, a black picture after a debug view, puddles that do not show, the frame rate
+  switch the wrong way round, a stop of about 4 s in new places.
+- **Seen only in replays of the ship's saved scene:** shadows of rails, stairs and figures; calmer armour; decks and rails that
+  mirror a little; puddles with Flynn in them. No Direct3D errors. In HDR 6 % of that picture is brighter than white, up to
+  2.5 times. Mirrors cost 1.7 ms there in place of 0.3.
+- **Built, not run in the game yet:** all of the above, and meshes that keep their old shaders until the new ones are ready,
+  pipelines made at the start, material maps for the whole game read in the background, the guard against broken numbers, the
+  frame rate switch, darker calibration shades, log lines about slow pictures and a camera that stands still.
+- **Open, a freeze with the shield up (log 192):** from 22:12:08 to the end at 22:14:18 all 27 reports name the same draws and
+  vertices while 100 to 117 pictures a second are drawn, and the save of the figure, due every 30 s, never comes again. The
+  game's world stands still, not the renderer. The cause is unknown. The log now says when nothing has moved for 5 s, and
+  how fast the game's clock runs when it all but stops.
+- **Open:** Cali flickering in the
+  junkyard movie, an NPC sunk in the bridge, the storm level's frame rate, hard seams between stones.
+- XeSS Frame Generation 1.3.1 starts on an RX 9070 XT in a test program of its own. No picture has been shown with it, and the
+  test crashed in three of four runs when its swap chain was released.
