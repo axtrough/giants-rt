@@ -331,3 +331,14 @@ own while it runs. The name is a hash of 64 samples of 16 bytes of the texture (
 
 `native_renderer_fsr`: 0 off (the default), 1 smooths the edges at the full size, 2 to 4 draw fewer pixels. It needs AMD's
 `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` beside the program. Seen in the game (FSR 4.1.2, modes 1 and 2, Tree Rex walking): sharp, no ghosts.
+
+## FSR Ray Regeneration
+
+`native_renderer_regeneration` gives the smoothing of the traced light to AMD's network (`NativeDenoiser` in
+`native_upscaler.cpp`). At 2560x1440 it would take about 6 ms (AMD's guide, same card), so it runs at 1280x720: the light
+is traced for a quarter of the pixels anyway. Mode 13 of `native_light.hlsl` lays those side by side with their depth,
+normals and motion, mode 14 enlarges the result along the surfaces and remembers 8 frames, without which thin edges
+flicker. The network's stability bias is 0: its default of 1 is darker and further from the reference. Together 1.5 ms
+against 0.9 ms for our own smoothing. Known limits: only the camera's motion, one paint for everything.
+
+The libraries lie in `thirdparty/fidelityfx/bin` (not in git) and are copied beside the program by the build.

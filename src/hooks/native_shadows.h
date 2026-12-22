@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "native_frame_capture.h"
+#include "native_upscaler.h"
 
 // How many of the mesh's units one repeat of its texture covers. 0: the texture does not repeat, its
 // parts each belong to a place of their own.
@@ -34,7 +35,8 @@ class NativeShadows {
   // Its pictures, as in shaders/native_light.hlsl. kSun: how much of the sun's disc is seen. kLight: what
   // comes from everything else, linear. kMirror: what mirrors show, alpha 0 elsewhere.
   // kAir: the light in the air, see there.
-  enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kMirror, kAir, kNewAir, kLamps, kPictures };
+  enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kMirror, kAir, kNewAir, kLamps,
+                      kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw, kHalfLight, kPictures };
   // The descriptors it uses in the renderer's heap, from first_slot on: to read the pictures, to write
   // them, the depth.
   enum : UINT { kTargetSlots = kPictures, kDepthSlot = 2 * kPictures, kSlots };
@@ -58,6 +60,8 @@ class NativeShadows {
   void Begin();
   // For pictures of another size. The GPU must be done with the ones before.
   bool Resize(ID3D12Resource* depth, UINT width, UINT height);
+  // The light smoothed by AMD's network, not by this. False: there is none. The GPU must be done with the frames before.
+  bool Regenerate(bool on);
   // A mesh that keeps its shape. level: it stands in the level itself, in world space, with light
   // baked into it; it stays in the scene when the camera turns away from it.
   void AddRigid(const native_capture::CapturedDraw& draw, const float view_from_model[16], bool level,
@@ -83,7 +87,7 @@ class NativeShadows {
   // Builds the scene and traces it. The depth, the normals and the sky must be readable by compute
   // shaders; leaves kSun, kLight and kMirror for pixel shaders. check: see "mode" in shaders/native_light.hlsl.
   void Trace(ID3D12GraphicsCommandList4* list, const float projection[16], const float view_from_world[16],
-             const float world_from_view[16], const Light& light, D3D12_GPU_DESCRIPTOR_HANDLE samplers, bool check);
+             const float world_from_view[16], const Light& light, ID3D12DescriptorHeap* samplers, bool check);
 
   size_t level() const { return level_drawn_; }
   size_t unseen() const { return unseen_; }
@@ -151,10 +155,12 @@ class NativeShadows {
   ComPtr<ID3D12DescriptorHeap> heap_;
   UINT first_slot_ = 0, width_ = 0, height_ = 0;
   ComPtr<ID3D12RootSignature> root_signature_;
-  ComPtr<ID3D12PipelineState> pipelines_[13];  // by "mode" in shaders/native_light.hlsl
+  ComPtr<ID3D12PipelineState> pipelines_[15];  // by "mode" in shaders/native_light.hlsl
   ComPtr<ID3D12Resource> pictures_[kPictures];
   D3D12_RESOURCE_STATES states_[kPictures] = {};
-  float old_view_from_world_[16] = {}, old_jitter_[2] = {};
+  float old_view_from_world_[16] = {}, old_jitter_[2] = {}, old_eye_[3] = {};
+  NativeDenoiser denoiser_;
+  bool regenerate_ = false;
   uint32_t traced_frames_ = 0;
   uint64_t last_traced_ = 0;
   ComPtr<ID3D12Resource> triangles_;        // of the meshes that keep their shape, 16 bytes each

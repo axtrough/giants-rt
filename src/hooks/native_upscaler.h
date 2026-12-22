@@ -34,3 +34,31 @@ class NativeUpscaler {
   int phases_ = 1, phase_ = 0;
   float jitter_[2] = {};
 };
+
+// AMD's FSR Ray Regeneration: smooths traced light with a neural network. Through amd_fidelityfx_denoiser_dx12.dll; only
+// on graphics cards from the RX 9000 series on.
+class NativeDenoiser {
+ public:
+  ~NativeDenoiser() { Release(); }
+  // False if there is none here. The GPU must be done with the one before.
+  bool Initialize(ID3D12Device* device, UINT width, UINT height);
+  void Release();
+  explicit operator bool() const { return context_ != nullptr; }
+
+  struct Frame {
+    // Readable by compute shaders, the output for unordered access. As in Halve() in shaders/native_light.hlsl.
+    ID3D12Resource *depth, *motion, *normals, *paint, *light, *output;
+    const float *view_from_world, *projection;
+    float moved[3];   // the camera since the frame before: from now to then, in world space
+    float jitter[2];  // how far the picture is shifted right and down, in pixels
+    float farthest;   // what is beyond is left alone
+    uint32_t number;
+    bool reset;  // it has nothing in common with the frame before
+  };
+  // Changes the list's descriptor heaps, root signatures and pipeline.
+  bool Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame);
+
+ private:
+  void* context_ = nullptr;
+  UINT width_ = 0, height_ = 0;
+};

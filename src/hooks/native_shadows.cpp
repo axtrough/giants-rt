@@ -317,14 +317,16 @@ bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
   desc.SampleDesc.Count = 1;
   desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
   for (UINT i = 0; i < kPictures; ++i) {
-    desc.Format = view.Format = i == kOldDistance          ? DXGI_FORMAT_R32_FLOAT
+    desc.Format = view.Format = i == kOldDistance || i == kHalfDepth ? DXGI_FORMAT_R32_FLOAT
+                                : i == kHalfNormals        ? DXGI_FORMAT_R16G16B16A16_UNORM
+                                : i == kHalfPaint          ? DXGI_FORMAT_R8G8B8A8_UNORM
                                 : i == kSun                ? DXGI_FORMAT_R8G8_UNORM  // the check needs two
                                 : i == kSunRaw             ? DXGI_FORMAT_R8_UNORM
                                 : i == kLamps              ? DXGI_FORMAT_R32G32B32A32_FLOAT
                                                            : DXGI_FORMAT_R16G16B16A16_FLOAT;
     const bool air = i == kAir || i == kNewAir;  // the sizes as in the shader
-    desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : width;
-    desc.Height = i == kSkyAverage || i == kLamps ? 1 : air ? 36 * 4 : height;
+    desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : i >= kHalfDepth ? width / 2 : width;
+    desc.Height = i == kSkyAverage || i == kLamps ? 1 : air ? 36 * 4 : i >= kHalfDepth ? height / 2 : height;
     states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
                                           IID_PPV_ARGS(&pictures_[i])));
@@ -333,7 +335,15 @@ bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
   }
   view.Format = DXGI_FORMAT_R32_FLOAT;
   device->CreateShaderResourceView(depth, &view, slot(kDepthSlot));
+  if (regenerate_) Regenerate(true);
   return true;
+}
+
+bool NativeShadows::Regenerate(bool on) {
+  regenerate_ = on;
+  last_traced_ = 0;
+  denoiser_.Release();
+  return !on || denoiser_.Initialize(device_.Get(), width_ / 2, height_ / 2);
 }
 
 bool NativeShadows::Take(uint32_t bytes, uint32_t& at) {
@@ -794,7 +804,7 @@ void NativeShadows::Build(ID3D12GraphicsCommandList4* list,
 
 void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projection[16],
                           const float view_from_world[16], const float world_from_view[16], const Light& light,
-                          D3D12_GPU_DESCRIPTOR_HANDLE samplers, bool check) {
+                          ID3D12DescriptorHeap* samplers, bool check) {
   auto transition = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
     D3D12_RESOURCE_BARRIER barrier = {};
     barrier.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
@@ -945,18 +955,23 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     if (states_[picture] != state) transition(pictures_[picture].Get(), states_[picture], state);
     states_[picture] = state;
   };
-  list->SetComputeRootSignature(root_signature_.Get());
-  list->SetComputeRootConstantBufferView(0, frame);
   const bool any = !skinned_geometry_.empty();
-  for (const auto& [parameter, address] : std::initializer_list<std::pair<UINT, D3D12_GPU_VIRTUAL_ADDRESS>>{
-           {2, scene_.resource->GetGPUVirtualAddress()}, {3, casters}, {4, triangles_->GetGPUVirtualAddress()},
-           {5, skinned_triangles}, {6, any ? skinned_vertices_.resource->GetGPUVirtualAddress() : casters},
-           {7, any ? skinned_index_buffer_[turn_].resource->GetGPUVirtualAddress() : casters}}) {
-    list->SetComputeRootShaderResourceView(parameter, address);
-  }
-  list->SetComputeRootDescriptorTable(8, slot(0));
-  list->SetComputeRootDescriptorTable(9, slot(first_slot_ + kTargetSlots));
-  list->SetComputeRootDescriptorTable(10, samplers);
+  auto bind = [&] {
+    ID3D12DescriptorHeap* const heaps[] = {heap_.Get(), samplers};
+    list->SetDescriptorHeaps(2, heaps);
+    list->SetComputeRootSignature(root_signature_.Get());
+    list->SetComputeRootConstantBufferView(0, frame);
+    for (const auto& [parameter, address] : std::initializer_list<std::pair<UINT, D3D12_GPU_VIRTUAL_ADDRESS>>{
+             {2, scene_.resource->GetGPUVirtualAddress()}, {3, casters}, {4, triangles_->GetGPUVirtualAddress()},
+             {5, skinned_triangles}, {6, any ? skinned_vertices_.resource->GetGPUVirtualAddress() : casters},
+             {7, any ? skinned_index_buffer_[turn_].resource->GetGPUVirtualAddress() : casters}}) {
+      list->SetComputeRootShaderResourceView(parameter, address);
+    }
+    list->SetComputeRootDescriptorTable(8, slot(0));
+    list->SetComputeRootDescriptorTable(9, slot(first_slot_ + kTargetSlots));
+    list->SetComputeRootDescriptorTable(10, samplers->GetGPUDescriptorHandleForHeapStart());
+  };
+  bind();
   // As in the shader.
   struct Step {
     UINT mode, apart, from, to, old;
@@ -968,11 +983,12 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     for (UINT picture : writes) turn(picture, kWrite);
     list->SetPipelineState(pipelines_[step.mode].Get());
     list->SetComputeRoot32BitConstants(1, 5, &step, 0);
-    list->Dispatch(one ? 1 : lamps ? kMostLamps : air ? 64 : step.mode == 11 ? (width_ + 15) / 16 : (width_ + 7) / 8,
-                   one || lamps ? 1 : air ? 36 * 4 / 8 : step.mode == 11 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
+    list->Dispatch(one ? 1 : lamps ? kMostLamps : air ? 64 : step.mode == 11 || step.mode == 13 ? (width_ + 15) / 16 : (width_ + 7) / 8,
+                   one || lamps ? 1 : air ? 36 * 4 / 8 : step.mode == 11 || step.mode == 13 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
     static constexpr const char* kNames[] = {"rays: sun", "rays: check", "rays: smooth sun", "rays: remember", "rays: smooth",
                                              "rays: distances", "rays: sky", "rays: mirrors", "rays: lamps", "rays: air",
-                                             "rays: keep air", "rays: light", "rays: sun's edges"};
+                                             "rays: keep air", "rays: light", "rays: sun's edges",
+                                             "rays: halve", "rays: enlarge"};
     stamp(kNames[step.mode]);
   };
   if (check) {
@@ -987,13 +1003,37 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     run({0}, {}, {kSun});
     run({12}, {kSun}, {kSunRaw});
     run({2}, {kSunRaw}, {kSun});
-    run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
-    UINT from = now, to = kLight;
-    for (UINT apart = 1; apart <= 16; apart *= 2) {  // an odd number of passes: the last goes to kLight
-      run({4, apart, from, to}, {from}, {to});
-      from = to;
-      to = to == kLight ? kSmoothing : kLight;
+    bool regenerated = false;
+    if (denoiser_) {
+      run({13}, {kRaw}, {kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw});
+      for (UINT picture : {kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw}) turn(picture, kRead);
+      turn(kHalfLight, kWrite);
+      // The pixels traced lie beside the middle of each two by two, elsewhere in each frame: as TracedOne() in the shader.
+      const float one[2] = {float(0x6 >> (constants.number & 3) & 1), float(0xA >> (constants.number & 3) & 1)};
+      NativeDenoiser::Frame what = {pictures_[kHalfDepth].Get(), pictures_[kHalfMotion].Get(), pictures_[kHalfNormals].Get(),
+                                    pictures_[kHalfPaint].Get(), pictures_[kHalfRaw].Get(), pictures_[kHalfLight].Get(),
+                                    view_from_world, projection};
+      for (int k = 0; k < 3; ++k) what.moved[k] = fresh ? 0 : old_eye_[k] - world_from_view[12 + k];
+      for (int k = 0; k < 2; ++k) what.jitter[k] = light.jitter[k] / 2 + 0.25f - one[k] / 2;
+      what.farthest = 1e6f;
+      what.number = constants.number;
+      what.reset = fresh;
+      regenerated = denoiser_.Dispatch(list, what);
+      bind();
+      written();
+      stamp("rays: regenerate");
+      if (regenerated) run({14, 0, 0, now, before}, {kHalfLight, before, kOldDistance}, {now, kLight});
     }
+    if (!regenerated) {
+      run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
+      UINT from = now, to = kLight;
+      for (UINT apart = 1; apart <= 16; apart *= 2) {  // an odd number of passes: the last goes to kLight
+        run({4, apart, from, to}, {from}, {to});
+        from = to;
+        to = to == kLight ? kSmoothing : kLight;
+      }
+    }
+    std::copy_n(world_from_view + 12, 3, old_eye_);
     run({7, 0, 0, kMirror}, {kSun, kLight}, {kMirror});
     run({5}, {}, {kOldDistance});
   }

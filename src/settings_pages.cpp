@@ -312,6 +312,41 @@ SettingsPage GraphicsPage() {
 // The SDK's DXR ray tracing (rexglue-sdk-dxr, the rt_* settings): every row applies at once.
 SettingsPage RayTracingPage() {
   SettingsPage page{"Ray tracing", "Raytracing", {}};
+  // src/hooks/native_renderer.cpp. It replaces the picture the SDK's ray tracing would be blended into.
+  Setting renderer;
+  renderer.en = "New renderer";
+  renderer.de = "Neuer Renderer";
+  renderer.help_en =
+      "Draws the whole picture anew at 2560x1440, with ray traced light, shadows and reflections.\n"
+      "It replaces the ray tracing further down. Needs D3D12 and a graphics card with ray tracing.";
+  renderer.help_de =
+      "Zeichnet das ganze Bild neu in 2560x1440, mit geraytractem Licht, Schatten und Spiegelungen.\n"
+      "Er ersetzt das Raytracing weiter unten. Braucht D3D12 und eine Grafikkarte mit Raytracing.";
+  renderer.options = {{"off", "Off", "Aus"}, {"on", "On", "An"}};
+  renderer.restart = true;
+  renderer.current = [] { return std::string(rex::cvar::GetFlagByName("native_renderer") == "true" ? "on" : "off"); };
+  renderer.preset = [](const std::string& value) -> std::vector<std::pair<std::string, std::string>> {
+    if (value == "on") return {{"native_renderer", "true"}, {"rt_accel", "false"}};
+    return {{"native_renderer", "false"}};
+  };
+  page.settings.push_back(renderer);
+  Setting regeneration{"native_renderer_regeneration", "FSR Ray Regeneration", "FSR Ray Regeneration",
+                       "For the new renderer: AMD's neural network smooths the ray traced light. Closer to the true "
+                       "light, but costs frames. Needs a Radeon RX 9000.",
+                       "F\xC3\xBCr den neuen Renderer: AMDs neuronales Netz gl\xC3\xA4ttet das geraytracte Licht. N\xC3\xA4her am "
+                       "echten Licht, kostet aber Bilder. Braucht eine Radeon RX 9000."};
+  regeneration.enabled_by = "native_renderer";
+  page.settings.push_back(regeneration);
+  Setting fsr{"native_renderer_fsr", "FSR 4", "FSR 4",
+              "For the new renderer: smooths edges, or draws the scene smaller and makes it bigger, for more frames.",
+              "F\xC3\xBCr den neuen Renderer: gl\xC3\xA4ttet Kanten, oder zeichnet die Szene kleiner und vergr\xC3\xB6\xC3\x9F" "ert sie, f\xC3\xBCr mehr Bilder.",
+              {{"0", "Off", "Aus"},
+               {"1", "Native size, smoother edges", "Volle Gr\xC3\xB6\xC3\x9F" "e, glattere Kanten"},
+               {"2", "Quality", "Qualit\xC3\xA4t"},
+               {"3", "Balanced", "Ausgewogen"},
+               {"4", "Performance", "Leistung"}}};
+  fsr.enabled_by = "native_renderer";
+  page.settings.push_back(fsr);
   page.settings.push_back({"rt_accel", "Ray tracing", "Raytracing",
                            "Ray traced shadows, ambient occlusion, bounce light and reflections. "
                            "Needs a DirectX 12 GPU with ray tracing.",

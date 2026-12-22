@@ -146,6 +146,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("upscaled=")) FLAG_native_renderer_upscaled = value == "1";  // texture_packs in the current folder
     if (text.starts_with("debug=")) debugged = value == "1";
     if (text.starts_with("fsr=")) FLAG_native_renderer_fsr = std::stoi(value);  // its libraries beside replay.exe
+    if (text.starts_with("regeneration=")) FLAG_native_renderer_regeneration = value == "1";  // the same
     if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
     if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
     if (text.starts_with("only=")) only = std::stoi(value);

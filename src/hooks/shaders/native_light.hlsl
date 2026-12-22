@@ -49,11 +49,12 @@ StructuredBuffer<Caster> casters : register(t1);  // by instance ID + geometry
 ByteAddressBuffer kept_triangles : register(t2), deformed_triangles : register(t3);
 ByteAddressBuffer deformed_vertices : register(t4), deformed_indices : register(t5);
 Texture2D textures[4096] : register(t0, space1);
-RWTexture2D<float4> pictures[13] : register(u0, space2);
+RWTexture2D<float4> pictures[19] : register(u0, space2);
 SamplerState samplers[9] : register(s0);
 
 static const uint mode = MODE;  // see main
-static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12;  // as in NativeShadows
+static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12, kHalfDepth = 13, kHalfMotion = 14,
+                  kHalfNormals = 15, kHalfPaint = 16, kHalfRaw = 17, kHalfLight = 18;  // as in NativeShadows
 static const float kLongestMemory = 16, kMovingMemory = 6;  // samples, one every four frames
 
 float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
@@ -294,6 +295,7 @@ bool Known(float3 at, float3 normal, out float4 light) {
   return true;
 }
 
+static float first_along = 0;  // how far the first ray of Arriving() went
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
   float3 sum = 0, through = 1;
   for (uint bounce = 0; bounce < 12; ++bounce) {
@@ -317,6 +319,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
       direction = Around(normal, random.xy, 1);
     }
     const Surface hit = Nearest(origin, direction, 3);
+    if (bounce == 0) first_along = hit.along > 0 ? hit.along : 60000;
     sum += through * (Sprites(origin, direction, hit.along) + hit.glow);
     if (hit.along <= 0) return sum + through * Sky(direction);
     through *= hit.albedo;
@@ -376,7 +379,7 @@ void TraceLight(uint2 pixel, float w) {
   const float3 normal = normalize(textures[normals_slot].Load(int3(pixel, 0)).xyz + float3(0, 0, 1e-6));
   float3 light = Arriving(Off(Position(pixel, w), w), normal, pixel);
   light *= min(1, 4 / max(Luminance(light), 1e-4));  // single bright paths would leave specks
-  pictures[kRaw][pixel] = float4(light, 1);
+  pictures[kRaw][pixel] = float4(light, first_along);
 }
 
 // What leaves a surface toward the ray that met it: with the light found for it where it is in the picture.
@@ -518,10 +521,67 @@ void SmoothSun(int2 pixel, float w) {
 uint2 TracedOne() { return uint2(0x6u >> (number & 3) & 1, 0xAu >> (number & 3) & 1); }
 bool Traced(uint2 pixel) { return all((pixel & 1) == TracedOne()); }
 
+// For AMD's denoiser (NativeDenoiser): the pixels whose light was traced, side by side in pictures of half the size.
+uint2 HalfPixel(uint2 at) { return min(at * 2 + TracedOne(), size - 1); }
+float2 Octahedron(float3 n) {
+  n.xy /= abs(n.x) + abs(n.y) + abs(n.z);
+  if (n.z < 0) n.xy = (1 - abs(n.yx)) * float2(n.x < 0 ? -1 : 1, n.y < 0 ? -1 : 1);
+  return n.xy * 0.5 + 0.5;
+}
+void Halve(uint2 at) {
+  const uint2 pixel = HalfPixel(at);
+  const float w = Distance(pixel);
+  pictures[kHalfPaint][at] = 0.7;  // shortcut: the paint is not known before the picture is drawn; the same for all
+  if (w <= 0) {
+    pictures[kHalfDepth][at] = -1e7;  // beyond linearDepthBounds
+    pictures[kHalfMotion][at] = pictures[kHalfRaw][at] = 0;
+    pictures[kHalfNormals][at] = float4(0.5, 0.5, 1, 0);
+    return;
+  }
+  const float4 surface = textures[normals_slot].Load(int3(pixel, 0)), before = mul(float4(Position(pixel, w), 1), old_from_view);
+  // shortcut: the camera's motion alone, as in Remember(); moving things have a material of their own instead.
+  float3 motion = 0;
+  if (!fresh && before.z < 0) {
+    motion.xy = before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5 - (pixel + 0.5 - jitter) / size;
+    motion.z = before.z + w;
+  }
+  pictures[kHalfDepth][at] = -w;
+  pictures[kHalfMotion][at] = float4(motion, 0);
+  pictures[kHalfNormals][at] = float4(Octahedron(normalize(mul(surface.xyz + float3(0, 0, 1e-6), (float3x3)world_from_view))), 1,
+                                      fmod(surface.a, 2) > 0.75 ? 1 / 3.0 : 0);
+  pictures[kHalfRaw][at] = Picture(kRaw, pixel);
+}
+
+// Back to the full size: from those around on the same surface. a: 0 if there are none.
+float4 Enlarged(int2 pixel, float w) {
+  const float3 normal = textures[normals_slot].Load(int3(pixel, 0)).xyz, here = Position(pixel, w);
+  float3 sum = 0, nearest = 0;
+  float weights = 0, least = 1e30;
+  for (int i = 0; i < 9; ++i) {
+    const int2 half_at = pixel / 2 + int2(i % 3, i / 3) - 1;
+    if (any(half_at < 0) || any(half_at >= int2(size / 2))) continue;
+    const int2 at = HalfPixel(half_at), away = at - pixel;
+    const float there = Distance(at);
+    if (there <= 0) continue;
+    const float3 light = Picture(kHalfLight, half_at).rgb;
+    const float off = abs(dot(normal, Position(at, there) - here)) / (0.003 * w);
+    const float weight = exp(-off - dot(away, away) * 0.35) * pow(saturate(dot(normal, textures[normals_slot].Load(int3(at, 0)).xyz)), 8);
+    sum += light * weight;
+    weights += weight;
+    if (abs(there - w) < least) {
+      least = abs(there - w);
+      nearest = light;
+    }
+  }
+  return weights > 0.02 ? float4(sum / weights, 1) : float4(nearest, 0);
+}
+
 // Mixes in what was found there in the frames before. a: how many samples that is.
 void Remember(int2 pixel, float w) {
-  const bool traced = Traced(pixel);
-  float3 light = Picture(from, pixel).rgb;
+  // The pixels AMD's denoiser gets are others in each frame: at thin edges its light would flicker with them.
+  const float4 enlarged = mode == 14 ? Enlarged(pixel, w) : 0;
+  const bool traced = mode == 14 ? enlarged.a > 0 : Traced(pixel);
+  float3 light = mode == 14 ? enlarged.rgb : Picture(from, pixel).rgb;
   const float4 before = mul(float4(Position(pixel, w), 1), old_from_view);
   float4 sum = 0;
   float weights = 0;
@@ -543,11 +603,12 @@ void Remember(int2 pixel, float w) {
   if (!traced) {
     if (weights > 0.01) {
       pictures[to][pixel] = sum / weights;
+      if (mode == 14) pictures[kLight][pixel] = sum / weights;
       return;
     }
     // Nothing yet: what its neighbours found.
-    float4 near = 0;
-    for (int i = 0; i < 9; ++i) {
+    float4 near = mode == 14 ? float4(light, 1) : 0;
+    for (int i = 0; mode != 14 && i < 9; ++i) {
       const int2 at = pixel + int2(i % 3, i / 3) - 1;
       if (!Traced(at) || any(at < 0) || any(at >= int2(size)) || abs(Distance(at) - w) > 0.02 * w) continue;
       near += float4(Picture(from, at).rgb, 1);
@@ -559,8 +620,9 @@ void Remember(int2 pixel, float w) {
   if (weights > 0.01 && sum.a > 4 * weights) {
     light *= min(1, (4 * Luminance(sum.rgb / weights) + 0.02) / max(Luminance(light), 0.0001));
   }
-  const float frames = weights > 0.01 ? min(sum.a / weights + 1, moving ? kMovingMemory : kLongestMemory) : 1;
+  const float frames = weights > 0.01 ? min(sum.a / weights + 1, moving ? kMovingMemory : mode == 14 ? 8 : kLongestMemory) : 1;
   pictures[to][pixel] = float4(lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames), frames);
+  if (mode == 14) pictures[kLight][pixel] = float4(lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames), frames);
 }
 
 // Over the same surface, wider with each pass.
@@ -587,7 +649,7 @@ void Smooth(int2 pixel, float w) {
 
 // mode 0: trace the sun, 12: once more at the edges of shadows, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
 // 6: the average of the sky, 7: what mirrors show, 8: where what glows is, 9: the light in the air, 10: keeps it,
-// 11: trace the light but the sun's, for a quarter of the pixels
+// 11: trace the light but the sun's, for a quarter of the pixels, 13: for AMD's denoiser, 14: from it, and remember
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : SV_GroupIndex) {
   if (mode == 8) {
@@ -596,6 +658,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : 
   }
   if (mode == 11) id.xy = id.xy * 2 + TracedOne();
   if (any(id.xy >= size)) return;
+  if (mode == 13) {
+    if (all(id.xy < size / 2)) Halve(id.xy);
+    return;
+  }
   if (mode == 6) {
     if (!any(id)) pictures[kSkyAverage][id.xy] = SkyAverage();
     return;
@@ -613,6 +679,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : 
     if (mode < 3) pictures[kSun][id.xy] = mode != 1;
     else if (mode == 12) pictures[kSunRaw][id.xy] = 1;
     else pictures[mode == 11 ? kRaw : to][id.xy] = 0;
+    if (mode == 14) pictures[kLight][id.xy] = 0;
   } else if (mode == 11) {
     TraceLight(id.xy, w);
   } else if (mode < 2) {
@@ -623,7 +690,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : 
     SmoothSun(id.xy, w);
   } else if (mode == 7) {
     Mirror(id.xy, w);
-  } else if (mode == 3) {
+  } else if (mode == 3 || mode == 14) {
     Remember(id.xy, w);
   } else {
     Smooth(id.xy, w);

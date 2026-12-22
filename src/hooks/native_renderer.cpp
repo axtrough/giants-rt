@@ -64,6 +64,9 @@ REXCVAR_DEFINE_INT32(native_renderer_fsr, 0, "Graphics",
                      "AMD FSR in the native renderer: 0 off, 1 only smoother edges, else the scene is drawn smaller and "
                      "made bigger: 2 quality (1.5 times), 3 balanced (1.7), 4 performance (2)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(native_renderer_regeneration, false, "Graphics",
+                    "AMD FSR Ray Regeneration smooths the traced light in the native renderer (RX 9000 series)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(native_renderer_shot, "", "Graphics",
                       "Save the native window's next frame to this .bmp file (once per name), and its "
                       "captured draws next to it as .frame, those without indices as .passes, the gamma "
@@ -1122,6 +1125,7 @@ class Renderer {
   std::map<std::array<uint32_t, 4>, Placed> old_meshes_;
   float old_view_from_world_[16] = {};
   bool old_known_ = false;  // the last frame had a scene
+  bool regeneration_ = false;  // as native_renderer_regeneration says
   ComPtr<ID3D12Resource> old_skinned_;  // the vertices the GPU deformed for it, in its view space
   std::chrono::steady_clock::time_point last_scene_{};
   ComPtr<ID3D12PipelineState> stretch_, far_;
@@ -1453,6 +1457,11 @@ void Renderer::MakeSamplers() {
 }
 
 void Renderer::SwitchSize() {
+  if (const bool on = REXCVAR_GET(native_renderer_regeneration); has_shadows_ && on != regeneration_) {
+    Finish();
+    regeneration_ = on;
+    shadows_.Regenerate(on);
+  }
   const int wanted = std::clamp(REXCVAR_GET(native_renderer_fsr), 0, 4);
   if (wanted == fsr_) return;
   Finish();
@@ -3112,7 +3121,7 @@ void Renderer::Render(CapturedFrame& frame) {
     std::copy_n(sky_light, 3, light.sky);
     shadows_.stamp = stamp;
     shadows_.Trace(list_.Get(), to_depth, view_from_world, world_from_view, light,
-                   sampler_heap_->GetGPUDescriptorHandleForHeapStart(), REXCVAR_GET(native_renderer_view) == 5);
+                   sampler_heap_.Get(), REXCVAR_GET(native_renderer_view) == 5);
     Barrier(depth_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     Barrier(solid_depth_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list_->CopyResource(depth_.Get(), solid_depth_.Get());

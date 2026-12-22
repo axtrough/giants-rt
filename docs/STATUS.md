@@ -120,6 +120,13 @@ Updated at the end of every session. Only record what a build actually did.
 - **Run 173: the cracks in the boulders are green as in the game** (blue a fifth of the green before, now 7 to 10 %, the
   game's 8 to 9 %). **FSR 4.1.2 works**, at the full size and from 1706x960; three pictures, two of them while walking. Its
   speed is not measured: the texture pack was being made on the same card.
+- **Run 174: FSR Ray Regeneration works** (`native_renderer_regeneration`, off by default): about 126 pictures a second
+  with it, 144 without. In two saved frames it is closer to the light of 2000 frames without smoothing than our own
+  smoothing (mean error of the light alone 2.7 and 2.9 of 255 against 3.2 and 3.5). Switching it on stops the game for
+  3 s. One picture just after walking; not looked at in fast motion.
+- Run 174: the **4x textures** (5543 files, 15 GB) switch on and off in the game, 140 pictures a second with them. The F4
+  menu shows over the new picture and has rows for the new renderer, Ray Regeneration and FSR on "Ray tracing";
+  changing them there was not tried. Hot Dog is about as bright as in the game.
 
 ## 2026-10-20: session log
 

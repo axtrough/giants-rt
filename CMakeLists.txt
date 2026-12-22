@@ -133,3 +133,14 @@ skylanders_game_icon(giantsrecompiled "${CMAKE_CURRENT_SOURCE_DIR}/rom")
 # with their tests.
 skylanders_game_xex(TARGET giantsrecompiled PREFIX giantsrecomp TITLE "Skylanders: Giants"
                     HASH_FILE "${CMAKE_CURRENT_SOURCE_DIR}/docs/game/default.xex.sha256")
+
+# AMD's FSR libraries for the new renderer (src/hooks/native_upscaler.cpp), if they are in thirdparty/fidelityfx/bin
+# (signedbin of the FidelityFX SDK 2.4; not in git).
+if(WIN32)
+    file(GLOB FIDELITYFX_LIBRARIES "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/fidelityfx/bin/*.dll")
+    if(FIDELITYFX_LIBRARIES)
+        add_custom_command(TARGET giantsrecompiled POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FIDELITYFX_LIBRARIES} "$<TARGET_FILE_DIR:giantsrecompiled>"
+            VERBATIM)
+    endif()
+endif()
