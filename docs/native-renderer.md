@@ -223,6 +223,8 @@ applies with type 1.
   - The shade goes in before the shader's own fog, or the fog darkens too.
   - `native_renderer_view=4` shows the light on white, `5` where rays meet the surfaces drawn (yellow: right).
   - Skinned meshes have an identity model matrix; they count as moving things by their bone weights.
+    Their matrix is therefore the level's: they had the ground's motion until `level` asked for `!skinned` as well.
+    tools/frame_replay moves figures by their matrix (`walk=`), which hid that.
   - What never was in the picture: every 900 frames (`native_renderer_whole`), and when asked
     (`AskWhole`: a new level, a sun that changed), the game draws one frame without
     leaving out what is out of sight, see `NativeCullingHook` in config/default.toml. In Level_213 that is some 870
@@ -346,12 +348,24 @@ list is deleted and begins anew.
 
 ## Settings
 
-F4 > "Ray tracing": `native_renderer_rays` (paths of light for each traced pixel, 1 to 8),
-`native_renderer_shadow_softness` (the sun's size, 0 to 4), `native_renderer_glow` (light from glowing things, 0 to 2). On
-"Graphics": `native_renderer_sharpness` (FSR's own sharpening of the scene, 0 to 1, in place of the SDK's, which takes in the texts). Rows
+F4 > "Graphics": "Quality" sets the ones below together, from Low to Extreme (`Qualities()` in settings_pages.cpp);
+`native_renderer_fsr`, `native_renderer_sharpness` (FSR's own sharpening of the scene, 0 to 1, in place of the SDK's, which takes
+in the texts), `native_renderer_upscaled`, `native_renderer_parallax`. "Ray tracing": `native_renderer_rays` (paths of light for
+each traced pixel, 1 to 16), `native_renderer_mirrors` (rays for each pixel that mirrors, 0 to 16),
+`native_renderer_shadow_softness` (the sun's size, 0 to 4), `native_renderer_glow` (light from glowing things, 0 to 2),
+`native_renderer_view` (one part of what it works with in place of the picture) and `native_renderer_numbers` (frame rate and
+costs at the right edge). All of them apply at once, `native_renderer` and `hdr` too: capture starts and stops between two frames,
+HDR changes the pipelines and pictures between two (`SwitchSize`). Rows
 that do nothing under the new renderer are left out (`LeaveOutUnused` in settings_pages.cpp). F7 (`bind_save_scene`) saves the
 picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, for tools/frame_replay. The next whole frame follows as
 `.whole.frame`, with what is out of the picture. Achievements, on F7 in the other games, are on F11 here.
+
+Light of glowing things that move is remembered for a shorter time (`MovingLight`): the lamps' picture has a second row with where
+each was about eight frames ago, so the place a glowing fist has left forgets its light as well.
+
+The puddles Thumpback leaves are the game's footprints with a water map (kind 2): `Puddle` darkens the ground and mirrors.
+A shiny ball whose picture is skin or fur has kind 7 (`SKIN` in make_maps.py): by contrast alone it counts as metal. Known metal
+mirrors at least half of what comes, however dark its paint.
 
 What glows may get brighter only over 3 s, and a flash counts a third: collecting something lit up the whole surroundings.
 

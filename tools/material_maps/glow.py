@@ -42,7 +42,7 @@ GLOW = {
     'giantfire_dragon_diffuse': [(ALL, 'lava', .6)],
     'giantfire_squid_diffuse': [(ALL, 'lava', .6)],
     'firegiant_attbracerl1_diffuse': [(ALL, 'lava', .6)],
-    'whale_diffusenew': [((.01, .39, .15, .55), 'blue', .6), ((.83, .39, .98, .55), 'blue', .6)],
+    'whale_diffusenew': [((.01, .39, .15, .55), 'blue', .35), ((.83, .39, .98, .55), 'blue', .35)],
     'robotgiant2_diffuse': [((.87, 0, 1, .12), 'hot', .8), ((0, .69, .075, .8), 'hot', .5)],
     'robotgiant2_diffuse_lgnd': [((.87, 0, 1, .12), 'hot', .8), ((0, .69, .075, .8), 'bright', .5)],
     'robotgiant2_rocketfist_l1': [((0, 0, .1, 1), 'hot', .7)],

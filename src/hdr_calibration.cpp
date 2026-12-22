@@ -120,8 +120,8 @@ class HdrCalibrationDialog final : public rex::ui::ImGuiDialog {
                                        "System, Display. This page goes on by itself then.",
                                        "Laut Windows zeigt dieser Bildschirm kein HDR. Windows-Taste + Alt + B schaltet es ein, "
                                        "oder Einstellungen, System, Anzeige. Danach geht es hier von selbst weiter.")
-                                  : Tr("Turn HDR on in the settings (F4) and restart the game first.",
-                                       "Erst HDR in den Einstellungen (F4) einschalten und das Spiel neu starten."),
+                                  : Tr("Turn HDR on in the settings (F4) first.",
+                                       "Erst HDR in den Einstellungen (F4) einschalten."),
             p1.x - p0.x - S(100));
     } else {
       centered(TitleFont(), S(36), p0.y + S(24), kGold,

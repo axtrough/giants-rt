@@ -95,8 +95,66 @@ Setting PresetSetting() {
   return s;
 }
 
+// Those of the new renderer. What costs frames, or needs a strong card.
+struct Quality {
+  const char *value, *en, *de;
+  std::vector<std::pair<std::string, std::string>> settings;
+};
+const std::vector<Quality>& Qualities() {
+  static const std::vector<Quality> all = [] {
+    auto make = [](const char* fsr, const char* textures, const char* rays, const char* mirrors, const char* regeneration, const char* parallax) {
+      return std::vector<std::pair<std::string, std::string>>{
+          {"native_renderer_fsr", fsr}, {"native_renderer_upscaled", textures}, {"native_renderer_rays", rays},
+          {"native_renderer_mirrors", mirrors}, {"native_renderer_regeneration", regeneration}, {"native_renderer_parallax", parallax}};
+    };
+    return std::vector<Quality>{{"low", "Low", "Niedrig", make("4", "0", "1", "1", "false", "false")},
+                                {"medium", "Medium", "Mittel", make("3", "1", "1", "2", "false", "true")},
+                                {"high", "High", "Hoch", make("2", "1", "1", "4", "true", "true")},
+                                {"ultra", "Ultra", "Ultra", make("1", "1", "2", "4", "true", "true")},
+                                {"extreme", "Extreme", "Extrem", make("1", "1", "4", "8", "true", "true")}};
+  }();
+  return all;
+}
+Setting QualitySetting() {
+  Setting s;
+  s.en = "Quality";
+  s.de = "Qualit\xC3\xA4t";
+  s.help_en =
+      "Sets upscaling, textures, light rays, reflections, Ray Regeneration and relief together. Applies at once.\n"
+      "Low: the most frames. The game's own textures.\n"
+      "Medium: HD textures.\n"
+      "High (recommended): FSR 4 quality and Ray Regeneration.\n"
+      "Ultra: the scene in full size, calmer light.\n"
+      "Extreme: for screenshots.";
+  s.help_de =
+      "Stellt Hochskalieren, Texturen, Lichtstrahlen, Spiegelungen, Ray Regeneration und Relief zusammen ein. Gilt sofort.\n"
+      "Niedrig: die meisten Bilder. Texturen des Spiels.\n"
+      "Mittel: HD-Texturen.\n"
+      "Hoch (empfohlen): FSR 4 Qualit\xC3\xA4t und Ray Regeneration.\n"
+      "Ultra: die Szene in voller Gr\xC3\xB6\xC3\x9F" "e, ruhigeres Licht.\n"
+      "Extrem: f\xC3\xBCr Bildschirmfotos.";
+  for (const Quality& quality : Qualities()) s.options.push_back({quality.value, quality.en, quality.de});
+  s.current = [] {
+    for (const Quality& quality : Qualities()) {
+      bool same = true;
+      for (const auto& [cvar, value] : quality.settings) same = same && rex::cvar::GetFlagByName(cvar) == value;
+      if (same) return std::string(quality.value);
+    }
+    return std::string();
+  };
+  s.preset = [](const std::string& value) {
+    for (const Quality& quality : Qualities()) {
+      if (quality.value == value) return quality.settings;
+    }
+    return std::vector<std::pair<std::string, std::string>>{};
+  };
+  s.enabled_by = "native_renderer";
+  return s;
+}
+
 SettingsPage GraphicsPage() {
   SettingsPage page{"Graphics", "Grafik", {}};
+  page.settings.push_back(QualitySetting());
   page.settings.push_back(PresetSetting());
   page.settings.push_back(
       {"resolution_scale", "Internal resolution", "Interne Aufl\xC3\xB6sung",
@@ -155,12 +213,22 @@ SettingsPage GraphicsPage() {
        {{"bilinear", "Soft", "Weich"},
         {"cas", "Sharpened (CAS)", "Gesch\xC3\xA4rft (CAS)"},
         {"fsr", "Automatic (FSR 1 when enlarging)", "Automatisch (FSR 1 beim Vergr\xC3\xB6\xC3\x9F" "ern)"}}});
+  Setting fsr{"native_renderer_fsr", "Upscaling (FSR 4)", "Hochskalieren (FSR 4)",
+              "Smooths edges, or draws the scene smaller and makes it bigger, for more frames.",
+              "Gl\xC3\xA4ttet Kanten, oder zeichnet die Szene kleiner und vergr\xC3\xB6\xC3\x9F" "ert sie, f\xC3\xBCr mehr Bilder.",
+              {{"0", "Off", "Aus"},
+               {"1", "Native size, smoother edges", "Volle Gr\xC3\xB6\xC3\x9F" "e, glattere Kanten"},
+               {"2", "Quality", "Qualit\xC3\xA4t"},
+               {"3", "Balanced", "Ausgewogen"},
+               {"4", "Performance", "Leistung"}}};
+  fsr.enabled_by = "native_renderer";
+  page.settings.push_back(fsr);
   page.settings.push_back(
       {"native_renderer_sharpness", "Sharpness", "Sch\xC3\xA4rfe",
        "How much FSR 4 sharpens the scene. Texts and the health bar stay as they are.\n"
-       "Needs FSR 4 on the Ray tracing page.",
+       "Needs the row above.",
        "Wie stark FSR 4 die Szene sch\xC3\xA4rft. Texte und die Lebensleiste bleiben, wie sie sind.\n"
-       "Braucht FSR 4 auf der Seite Raytracing.",
+       "Braucht die Zeile dar\xC3\xBC" "ber.",
        {{"0", "Off", "Aus"}, {"0.3", "Weak", "Schwach"}, {"0.6", "Medium", "Mittel"}, {"1", "Strong", "Stark"}}});
   // Two of the SDK's presenter settings the menu didn't offer (presenter.cpp): CAS's strength and
   // dithering the 10-bit picture down to the window's 8 bits.
@@ -276,6 +344,11 @@ SettingsPage GraphicsPage() {
        "Erstes Paket: das \xC3\xA4ltere, weicher, zum Vergleichen.\n"
        "F1 schaltet auch um.",
        {{"0", "The game's", "Die des Spiels"}, {"1", "HD pack", "HD-Paket"}, {"2", "First pack", "Erstes Paket"}}});
+  Setting relief{"native_renderer_parallax", "Surface relief", "Oberfl\xC3\xA4" "chenrelief",
+                 "Stone and wood get depth that shifts as the camera moves.",
+                 "Stein und Holz erhalten Tiefe, die sich mit der Kamera verschiebt."};
+  relief.enabled_by = "native_renderer";
+  page.settings.push_back(relief);
   // For the few who need them: how the game is drawn, and on what.
   page.settings.push_back(
       {"render_target_path_d3d12", "Render path", "Renderpfad",
@@ -333,7 +406,9 @@ SettingsPage RayTracingPage() {
       "Zeichnet das ganze Bild neu in 2560x1440, mit geraytractem Licht, Schatten und Spiegelungen.\n"
       "Er ersetzt das Raytracing weiter unten. Braucht D3D12 und eine Grafikkarte mit Raytracing.";
   renderer.options = {{"off", "Off", "Aus"}, {"on", "On", "An"}};
-  renderer.restart = true;
+  // At once, if the game was started as the new renderer needs it.
+  renderer.restart = rex::cvar::GetFlagByName("scene_size") != "1280x720" ||
+                     (rex::cvar::GetFlagByName("gpu_backend") != "any" && rex::cvar::GetFlagByName("gpu_backend") != "d3d12");
   renderer.current = [] { return std::string(rex::cvar::GetFlagByName("native_renderer") == "true" ? "on" : "off"); };
   renderer.preset = [](const std::string& value) -> std::vector<std::pair<std::string, std::string>> {
     if (value == "on") return {{"native_renderer", "true"}, {"rt_accel", "false"}, {"scene_size", "1280x720"}, {"gpu_backend", "any"}};
@@ -347,16 +422,6 @@ SettingsPage RayTracingPage() {
                        "echten Licht, kostet aber Bilder. Braucht eine Radeon RX 9000."};
   regeneration.enabled_by = "native_renderer";
   page.settings.push_back(regeneration);
-  Setting fsr{"native_renderer_fsr", "FSR 4", "FSR 4",
-              "For the new renderer: smooths edges, or draws the scene smaller and makes it bigger, for more frames.",
-              "F\xC3\xBCr den neuen Renderer: gl\xC3\xA4ttet Kanten, oder zeichnet die Szene kleiner und vergr\xC3\xB6\xC3\x9F" "ert sie, f\xC3\xBCr mehr Bilder.",
-              {{"0", "Off", "Aus"},
-               {"1", "Native size, smoother edges", "Volle Gr\xC3\xB6\xC3\x9F" "e, glattere Kanten"},
-               {"2", "Quality", "Qualit\xC3\xA4t"},
-               {"3", "Balanced", "Ausgewogen"},
-               {"4", "Performance", "Leistung"}}};
-  fsr.enabled_by = "native_renderer";
-  page.settings.push_back(fsr);
   Setting rays{"native_renderer_rays", "Light rays per pixel", "Lichtstrahlen pro Pixel",
                "For the new renderer. More: calmer light, most of all in caves, and fewer frames: 2 costs about "
                "2 ms of each frame on a Radeon RX 9070 XT, 4 about 4 ms.",
@@ -365,6 +430,12 @@ SettingsPage RayTracingPage() {
                {{"1", "1 (recommended)", "1 (empfohlen)"}, {"2", "2", "2"}, {"4", "4", "4"}, {"8", "8", "8"}}};
   rays.enabled_by = "native_renderer";
   page.settings.push_back(rays);
+  Setting mirrors{"native_renderer_mirrors", "Reflections", "Spiegelungen",
+                  "Rays for each pixel of water, metal, gems and eyes. More: calmer reflections, fewer frames.",
+                  "Strahlen pro Pixel von Wasser, Metall, Edelsteinen und Augen. Mehr: ruhigere Spiegelungen, weniger Bilder.",
+                  {{"0", "Off", "Aus"}, {"1", "Low", "Niedrig"}, {"2", "Medium", "Mittel"}, {"4", "High", "Hoch"}, {"8", "Ultra", "Ultra"}}};
+  mirrors.enabled_by = "native_renderer";
+  page.settings.push_back(mirrors);
   Setting softness{"native_renderer_shadow_softness", "Shadow softness", "Schattenweichheit",
                    "For the new renderer: how soft the edges of the sun's shadows get with the distance from what casts them.",
                    "F\xC3\xBCr den neuen Renderer: wie weich die Kanten der Sonnenschatten mit dem Abstand zum Werfer werden.",
@@ -390,6 +461,27 @@ SettingsPage RayTracingPage() {
   calibration.enabled_by = "hdr";
   calibration.action = OpenHdrCalibration;
   page.settings.push_back(calibration);
+  Setting view{"native_renderer_view", "Debug view", "Debug-Ansicht",
+               "Shows one part of what the new renderer works with in place of the picture.",
+               "Zeigt statt des Bildes einen Teil dessen, womit der neue Renderer arbeitet.",
+               {{"0", "Off", "Aus"},
+                {"4", "Light", "Licht"},
+                {"8", "Sun and its shadows", "Sonne und Schatten"},
+                {"9", "Reflections", "Spiegelungen"},
+                {"6", "Textures without light", "Texturen ohne Licht"},
+                {"7", "Normals", "Normalen"},
+                {"1", "Height", "H\xC3\xB6he"},
+                {"2", "Roughness", "Rauheit"},
+                {"3", "Metal", "Metall"},
+                {"10", "Motion", "Bewegung"},
+                {"5", "Do rays meet the surfaces", "Treffen Strahlen die Fl\xC3\xA4" "chen"}}};
+  view.enabled_by = "native_renderer";
+  page.settings.push_back(view);
+  Setting numbers{"native_renderer_numbers", "Debug numbers", "Debug-Zahlen",
+                  "Frame rate, sizes and what each part of a picture costs, at the right edge.",
+                  "Bildrate, Gr\xC3\xB6\xC3\x9F" "en und was jeder Teil eines Bildes kostet, am rechten Rand."};
+  numbers.enabled_by = "native_renderer";
+  page.settings.push_back(numbers);
   page.settings.push_back({"rt_accel", "Old ray tracing", "Altes Raytracing",
                            "The effect from before the new renderer, over the game's own picture. The new renderer "
                            "always ray traces and does not use this or the rows below. Ray traced shadows, ambient occlusion, bounce light and reflections. "

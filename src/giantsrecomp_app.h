@@ -51,6 +51,7 @@
 #include "portal_rex/title_music.h"
 #include "settings_pages.h"
 #include "hdr_calibration.h"
+#include "render_numbers.h"
 #include "portal_rex/portal_rex.h"
 #include "xex/xex_verify.h"
 
@@ -110,6 +111,7 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::ShutdownPlayerMenu();
     skylanders::ShutdownSettingsMenu();
     giantsrecomp::ShutdownHdrCalibration();
+    giantsrecomp::ShutdownRenderNumbers();
   }
 
   // The title screen's music: of the two tracks the game streams from the title level's archive
@@ -365,6 +367,7 @@ class GiantsrecompApp : public rex::ReXApp {
         }),
         settings_path_);
     giantsrecomp::RegisterHdrCalibration(drawer, settings_path_);
+    giantsrecomp::RegisterRenderNumbers(drawer);
     // The controls page shows the menu buttons on the game's own controller picture.
     skylanders::SetControllerPicture(giantsrecomp::ControllerPictureLayout());
     skylanders::RegisterPortalOverlay(drawer);

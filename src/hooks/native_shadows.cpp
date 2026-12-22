@@ -14,6 +14,9 @@
 
 #include "shaders/native_light_cs.h"
 
+REXCVAR_DEFINE_INT32(native_renderer_mirrors, 4, "Graphics",
+                     "How many rays the native renderer traces for each pixel that mirrors, 0 to 16; 0: nothing mirrors")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_INT32(native_renderer_rays, 1, "Graphics",
                      "Rays of light in the native renderer for each pixel that is traced, a quarter of them in each frame")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -343,7 +346,7 @@ bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
                                                            : DXGI_FORMAT_R16G16B16A16_FLOAT;
     const bool air = i == kAir || i == kNewAir;  // the sizes as in the shader
     desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : i >= kHalfDepth ? width / 2 : width;
-    desc.Height = i == kSkyAverage || i == kLamps ? 1 : air ? 36 * 4 : i >= kHalfDepth ? height / 2 : height;
+    desc.Height = i == kSkyAverage ? 1 : i == kLamps ? 2 : air ? 36 * 4 : i >= kHalfDepth ? height / 2 : height;
     states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
                                           IID_PPV_ARGS(&pictures_[i])));
@@ -952,6 +955,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     UINT paths;
     UINT motion_slot;
     float cache_corner[3], cache_size;
+    UINT mirror_rays;
   } constants = {{}, {}, {projection[0], projection[5]}, {projection[10], projection[14]},
                  {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius * std::clamp(float(REXCVAR_GET(native_renderer_shadow_softness)), 0.0f, 8.0f),
                  {light.sun[0], light.sun[1], light.sun[2]}, !sprite_geometry_.empty(),
@@ -989,6 +993,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   for (int k = 0; k < 3; ++k) constants.cache_corner[k] = cache_middle_[k] - kCacheSize / 2;
   constants.cache_size = kCacheSize;
   constants.paths = std::clamp(REXCVAR_GET(native_renderer_rays), 1, 16);
+  constants.mirror_rays = std::clamp(REXCVAR_GET(native_renderer_mirrors), 0, 16);
   const D3D12_GPU_VIRTUAL_ADDRESS frame = Put(constant_buffer_, &constants, sizeof(constants));
   if (!frame) return;
   auto slot = [&](UINT index) {

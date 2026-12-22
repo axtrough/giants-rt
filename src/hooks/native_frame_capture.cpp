@@ -32,7 +32,9 @@ namespace native_capture {
 
 namespace {
 
-bool Enabled() { return REXCVAR_GET(native_capture) || REXCVAR_GET(native_renderer); }
+// Changes only between two frames: half a frame would be shown.
+std::atomic<bool> enabled = false;
+bool Enabled() { return enabled; }
 
 // The ramp the game gave the display, which the SDK applies as it shows the picture. Its reader is
 // protected.
@@ -325,6 +327,15 @@ bool FrameCapture::WantsWhole(bool perspective) {
 }
 
 void FrameCapture::EndFrame() {
+  if (const bool wanted = REXCVAR_GET(native_capture) || REXCVAR_GET(native_renderer); wanted != enabled) {
+    enabled = wanted;
+    std::lock_guard lock(mutex_);
+    building_.Clear();
+    frame_ready_ = false;
+    whole_asked_ = true;
+    last_end_ = std::chrono::steady_clock::now();
+    return;
+  }
   if (!Enabled()) return;
   last_vertex_shader_ = 0;
   std::unique_lock lock(mutex_);

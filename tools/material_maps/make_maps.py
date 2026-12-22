@@ -38,14 +38,17 @@ METAL = {
 }
 
 
-# Diffuse textures of water surfaces. Not of falls, foam and glimmer, which are layers over them.
-WATER = {'waterd'}
+# Diffuse textures of water surfaces, and of the puddles Thumpback leaves. Not of falls, foam and glimmer, which are layers over them.
+WATER = {'waterd', 'watersplash_footprint'}
 # Of what shines through the cracks of the texture over it, where that one is clear.
 GLOWS = {'greenplasma'}
 # The pictures of shiny balls that stand for what surfaces mirror, by how their names begin: those of eyes, glass and
 # gems, whose coat is clear, and those of metals.
 CLEAR = ('specrim_eye', 'specrim_bigeye', 'cyclopseye', 'glassesspec', 'glassenv', 'gem_env', 'lightmap3_spec_gem', 'rimcrystal', 'gel')
 METALLIC = ('rim_metal', 'rimmetal', 'metalenv', 'metal_env', 'metalbot_rims', 'metalrim', 'metaldull_env', 'metal_blue_pocky_env')
+
+# Those of wet or furry skin, whose contrast is that of metal.
+SKIN = {'whale_reflection', 'rimsoft3', 'spyro1', 'longgray'}
 
 
 def smoothstep(low, high, x):
@@ -171,7 +174,7 @@ def make(source, target):
     report.write('key\tname\texponent\theight texels\tangle error\tinside out\troughness\tmetal\n')
     count, seen = 0, set()
     for key, name in names.items():
-        kind = 4 if name.startswith(CLEAR) else 5 if name.startswith(METALLIC) else 0
+        kind = 7 if name in SKIN else 4 if name.startswith(CLEAR) else 5 if name.startswith(METALLIC) else 0
         if kind:
             with open(os.path.join(target, key + '.gmat'), 'wb') as file:
                 file.write(struct.pack('<4sIIfI4B', b'GMAT', 1, 1, 0, kind, 255, 255, 255, 255))
@@ -222,7 +225,7 @@ def make(source, target):
         packed = np.round(packed * 255).astype('u1')
         with open(os.path.join(target, key + '.gmat'), 'wb') as file:
             # "GMAT", width, height, texels from the lowest (0) to the highest (255) height, 1 if the
-            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC), then RGBA8 rows: height, roughness, metal,
+            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC, 7: SKIN), then RGBA8 rows: height, roughness, metal,
             # 255 less how much it glows.
             file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, 2 if name in WATER else turned))
             file.write(packed.tobytes())

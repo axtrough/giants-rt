@@ -31,6 +31,7 @@ cbuffer Frame : register(b0) {
   uint motion_slot;
   float3 cache_corner;  // of the box the cache knows, in world space
   float cache_size;
+  uint mirror_rays;  // for each pixel that mirrors; 0: none does
 };
 cbuffer Pass : register(b1) {
   uint unused_mode;
@@ -657,16 +658,15 @@ float3 Leaving(Surface hit, float3 at) {
 // What mirrors show: those surfaces have 2 more in the alpha of their normal.
 void Mirror(uint2 pixel, float w) {
   const float4 surface = textures[normals_slot].Load(int3(pixel, 0));
-  if (surface.a < 2) {
+  if (surface.a < 2 || !mirror_rays) {
     pictures[kMirror][pixel] = 0;
     return;
   }
   const float3 eye = Position(pixel, w), look = normalize(eye), origin = eye - look * (0.02 + 0.002 * w);
-  static const int kRays = 4;
   float3 sum = 0;
-  for (int i = 0; i < kRays; ++i) {  // the same ones each frame, or it would flicker
+  for (uint i = 0; i < mirror_rays; ++i) {  // the same ones each frame, or it would flicker
     // The normals around here too: the relief of a small coin is finer than the pixels.
-    const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(i & 1, i >> 1), 0));
+    const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(i & 1, i >> 1 & 1), 0));
     const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
     const float3 direction = Around(straight, Random(uint3(pixel, i)).xy, 0.03);
     const Surface hit = Nearest(origin, direction, 0);
@@ -677,7 +677,7 @@ void Mirror(uint2 pixel, float w) {
       sum += SkySeen(direction);
     }
   }
-  pictures[kMirror][pixel] = float4(sum / kRays, 1);
+  pictures[kMirror][pixel] = float4(sum / mirror_rays, 1);
 }
 
 // The balls around what glows, those of deformed meshes from their vertices.
@@ -712,6 +712,27 @@ void FindLamp(uint index, uint part) {  // a group for each lamp
     ball = float4((low + high) / 2, length(high - low) / 2);
   }
   pictures[kLamps][uint2(index, 0)] = ball;
+  // Where it was: that follows it, about eight frames behind. In world space.
+  const float3 place = mul(float4(ball.xyz, 1), world_from_view).xyz;
+  const float4 before = pictures[kLamps][uint2(index, 1)];
+  const bool known = !fresh && before.w > 0 && length(before.xyz - place) < 20 * ball.w;
+  pictures[kLamps][uint2(index, 1)] = float4(known ? lerp(before.xyz, place, 1.0 / 8) : place, ball.w);
+}
+// The light that comes from lamps that move, or did a moment ago: that must not be remembered for long, or it trails.
+float MovingLight(float3 origin, float3 normal) {
+  float sum = 0;
+  for (uint i = 0; i < glowing_count; ++i) {
+    const float4 ball = Picture(kLamps, int2(i, 0)), world = Picture(kLamps, int2(i, 1));
+    const float3 was = mul((float3x3)world_from_view, world.xyz - world_from_view[3].xyz);
+    const float moves = saturate(length(was - ball.xyz) / max(0.5 * ball.w, 0.05) - 0.1);
+    if (moves <= 0) continue;
+    float4 unused;
+    const float3 off = was - origin;
+    const float square = max(dot(off, off), 1e-6), sine = min(ball.w * ball.w / square, 0.9);
+    const float there = brightness[i].x * sine * saturate(dot(off / sqrt(square), normal) + sqrt(sine));
+    sum += moves * (LampWeight(i, origin, normal, false, unused) + there);
+  }
+  return sum;
 }
 
 // The light in the air, for what is see-through: 64 x 36 columns of the picture, each cut into 32 pieces, longer
@@ -886,11 +907,8 @@ void Remember(int2 pixel, float w) {
   }
   float longest = moving ? kMovingMemory : mode == 14 ? 12 : kLongestMemory;
   // Where the light is that of a figure's glowing parts, it moves with them: long remembered it would leave a trail.
-  if (mode == 3 && !moving) {
-    const float3 normal = textures[normals_slot].Load(int3(pixel, 0)).xyz, here = Position(pixel, w);
-    float lit = 0;
-    float4 unused;
-    for (uint i = 0; i < glowing_count; ++i) lit += glowing[i].w < 0 ? LampWeight(i, here, normal, false, unused) : 0;
+  if (!moving) {
+    const float lit = MovingLight(Position(pixel, w), textures[normals_slot].Load(int3(pixel, 0)).xyz);
     longest = lerp(longest, 3, saturate(lit / (lit + 0.5 * Luminance(sum.rgb / max(weights, 0.01)) + 1e-4) * 2));
   }
   const float frames = weights > 0.01 ? min(sum.a / weights + 1, longest) : 1;
