@@ -263,6 +263,9 @@ applies with type 1.
   While ours is shown the emulated GPU leaves out its draws and resolves; draws that write memory stay. A frame
   without meshes shows the emulated picture, from the next frame on. shortcut: what the game draws into a texture
   only once while ours is shown is missing in the emulated picture after; none seen so far.
+- **Looking around in a saved scene:** a whole frame (`native_renderer_whole`, F7 after one) holds the level around it.
+  `camera=x,y,z,around,up` puts the camera anywhere, `pan=` and `walk=` slide the camera or the figures with each frame,
+  `again=first-last` hides draws, `rays=`, `softness=` and `glow=` are the settings.
 - **Measuring with tools/frame_replay:** `frames=N` draws the frame N times, each from a fresh copy.
   `FillGrass` adds layers to the frame it is given; drawing one copy again and again showed 37 ms of grass
   that the game does not have.
@@ -344,6 +347,11 @@ What glows may get brighter only over 3 s, and a flash counts a third: collectin
 Sun rays pass thin sheets that lie on a surface (`kSheet`, back faces within 2 units and nearly parallel): dirt and grass
 patches over the ground shaded it with a hard edge.
 
+The game hides things that are yet to come but keeps them in its shadow map: as solids in the ray scene they were black spots
+on the cave's ground. `AddUnseenMoving` takes from the shadow map only what the game has drawn before (`looks_`), and with the
+textures it had then; a leaf out of the picture threw the shadow of its whole square. A whole frame (`AskWhole`) settles
+whether something new is hidden or only out of sight.
+
 ## Texture packs
 
 `texture_packs/upscaled/` beside the program holds the textures four times as large in each direction, `textures/<name>.dds`
@@ -362,9 +370,18 @@ the default) and the first pack (2) while it runs. The name is a hash of 64 samp
 `native_renderer_regeneration` gives the smoothing of the traced light to AMD's network (`NativeDenoiser` in
 `native_upscaler.cpp`). At 2560x1440 it would take about 6 ms (AMD's guide, same card), so it runs at 1280x720: the light
 is traced for a quarter of the pixels anyway. Mode 13 of `native_light.hlsl` lays those side by side with their depth,
-normals and motion, mode 14 enlarges the result along the surfaces and remembers 8 frames, without which thin edges
-flicker. The network's stability bias is 0: its default of 1 is darker and further from the reference. Together 1.5 ms
-against 0.9 ms for our own smoothing. Known limits: only the camera's motion, one paint for everything.
+normals and motion, mode 14 enlarges the result along the surfaces and remembers 12 frames, without which thin edges
+flicker. After it the five passes of our own smoothing (mode 4) run where the light is dim beside the sky's (`kDim`): the
+network leaves blotches in caves, where few rays find the light, and gets no calmer after some 30 frames. The network's
+stability bias is 0: its default of 1 is darker and further from the reference. Known limit: one paint for everything.
+
+Both ways follow what moves by itself: `kMotionSlot` holds each figure's own motion, drawn with FSR off too. Where lamps a
+figure carries give much of its light (`glowing[i].w < 0`), the memory is short, or Tree Rex's glove trails green.
+
+Measured in replays of the cave (error of the light against 3000 frames, before and after): camera sliding with Ray
+Regeneration 5.09 to 3.62, figure walking 6.09 to 3.79, with our own smoothing 5.67 to 5.02. Outdoors slightly worse, 3.39 to
+3.64. The ground just in front of a walking figure still lags: one ray in four frames. More `native_renderer_rays` help:
+error 3.6, 3.0 and 2.4 with 1, 2 and 4, the light takes 2.5, 4.7 and 6.3 ms.
 
 The libraries lie in `thirdparty/fidelityfx/bin` (not in git) and are copied beside the program by the build.
 
@@ -382,13 +399,17 @@ one. It wants the counts of questions and lessons in that order, and normals as 
 ## HDR
 
 `hdr` (menu, restart) shows light above white: fire, foam, sunlit stone, glowing cracks. All pictures are then floats with the
-colours as shown, 1 being white; the SDK's last pass (`d3d12_hdr.cpp`) makes scRGB of them. `hdr_white` is the brightness of
-white in nits, `hdr_peak` that of the brightest light (0: what the screen reports); a test picture shows for 10 seconds
-after either changes. On a screen without HDR light stops at white, and the picture is that without the setting.
+colours as shown, 1 being white; the SDK's last pass (`d3d12_hdr.cpp`) makes scRGB of them. On a screen without HDR light
+stops at white, and the picture is that without the setting.
+
+F4 > Ray tracing > "Calibrate HDR" (`src/hdr_calibration.cpp`) goes through three steps, each kept on the screen until one goes
+on, and saves at the end: `hdr_peak`, the brightest light in nits (0: what the screen reports), with a mark that vanishes in a
+square of a tenth of the picture; `hdr_white`, white in nits (0: as Windows shows other programs), with a sheet of paper over
+the game; `hdr_gamma` (220 is 2.2) for dark parts.
 
 Seen: on a screen without HDR the window matches the game's picture. With a throwaway build that took the screen for one of 1000
-nits, read back from the window: white 201 nits, brightest 989, 4.5 % of the picture above white, the test squares right.
-Not seen: a real HDR screen. shortcut: programs that take the frame through the SDK's share get a float picture.
+nits, read back from the window: white 201 nits, brightest 989, 4.5 % of the picture above white. Not seen: a real HDR screen,
+and the calibration in the game. shortcut: programs that take the frame through the SDK's share get a float picture.
 
 ## Normal maps
 

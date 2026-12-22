@@ -64,6 +64,7 @@ set(GIANTSRECOMP_SOURCES
     src/game/toy_hats.cpp
     src/game/toy_portraits.cpp
     src/game/toy_upgrades.cpp
+    src/hdr_calibration.cpp
     src/localization.cpp
     src/settings_pages.cpp
     src/hooks/attribute_cheats_hook.cpp

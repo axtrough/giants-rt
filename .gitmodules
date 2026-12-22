@@ -1,7 +1,7 @@
 [submodule "thirdparty/rexglue-sdk"]
 	path = thirdparty/rexglue-sdk
-	url = https://github.com/tsapZ/rexglue-sdk.git
-	branch = skylanders
+	url = https://github.com/axtrough/giants-raytracing.git
+	branch = dxr-prototype
 [submodule "thirdparty/skylanders-portal"]
 	path = thirdparty/skylanders-portal
 	url = https://github.com/tsapZ/skylanders-portal.git

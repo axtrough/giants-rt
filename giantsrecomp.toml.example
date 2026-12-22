@@ -11,6 +11,9 @@ resolution = "1920x1080"                  # startup window size
 resolution_scale = 2                      # 1-8 supersample multiplier, 1 = off
 frame_rate_limit = 60                     # frame rate: 60, or 30 as on the console; 144, 200, ...
 gpu_allow_invalid_fetch_constants = true  # works around a GPU quirk, on by default
+native_renderer = true                    # the ray traced renderer; false: the game's own picture
+native_renderer_fsr = 1                   # 1 smooth edges at full size, 2-4 draw fewer pixels, 0 off
+native_renderer_regeneration = true       # AMD's network calms the light, where the card can
 render_target_path_d3d12 = "rtv"          # fast render target emulation; "rov" is bit-exact but much slower
 # vulkan_device = -1                      # GPU index for multi-GPU systems, -1 = auto-pick
 

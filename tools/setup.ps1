@@ -1,0 +1,95 @@
+# Gets everything ready and builds the game: tools, libraries, disc, game code. Safe to run again: it does only what is
+# missing. Usage: setup.bat [disc.iso or folder]
+param([string]$Disc)
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot)
+
+function Step($text) { Write-Host "`n== $text" -ForegroundColor Yellow }
+function Stop-Setup($text) { Write-Host "`n$text" -ForegroundColor Red; exit 1 }
+function Invoke-Native($what, [scriptblock]$run) {
+    & $run
+    if ($LASTEXITCODE) { Stop-Setup "$what failed (code $LASTEXITCODE). What went wrong is above." }
+}
+
+Step '1/5 Tools'
+$missing = @()
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
+if (-not $vs) { $missing += 'Visual Studio with "Desktop development with C++": winget install Microsoft.VisualStudio.2022.Community, then tick it in the installer' }
+if ($vs) { $env:PATH += ";$vs\VC\Tools\Llvm\x64\bin" }
+$env:PATH += ";$env:ProgramFiles\LLVM\bin"
+foreach ($tool in @(@('git', 'Git.Git'), @('cmake', 'Kitware.CMake'), @('ninja', 'Ninja-build.Ninja'), @('clang', 'LLVM.LLVM'), @('python', 'Python.Python.3.13'))) {
+    if (-not (Get-Command $tool[0] -ErrorAction SilentlyContinue)) { $missing += "$($tool[0]): winget install $($tool[1])" }
+}
+$developer = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
+if ($developer -ne 1) { $missing += 'Developer Mode (one library uses symbolic links): Settings > System > For developers' }
+if ($missing) { Stop-Setup ("Missing, install these and open setup.bat again:`n - " + ($missing -join "`n - ")) }
+# The compiler's own settings, as in Visual Studio's command prompt.
+cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+    if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
+}
+Write-Host 'All there.'
+
+Step '2/5 Libraries (a while the first time)'
+if (Test-Path .git) {
+    Invoke-Native 'Getting the libraries' { git -c core.symlinks=true -c core.longpaths=true submodule update --init --recursive --jobs 8 }
+}
+
+Step '3/5 Your disc'
+if ($Disc -or -not (Test-Path rom\default.xex)) {
+    if (-not $Disc) { $Disc = Read-Host 'Drop your disc here (the .iso, or the folder with default.xex) and press Enter' }
+    $Disc = $Disc.Trim().Trim('"')
+    if (-not $Disc -or -not (Test-Path -LiteralPath $Disc)) { Stop-Setup "Not found: $Disc" }
+    if ((Get-Item -LiteralPath $Disc).PSIsContainer) {
+        if (-not (Test-Path -LiteralPath "$Disc\default.xex") -and (Test-Path -LiteralPath "$Disc\rom\default.xex")) { $Disc = "$Disc\rom" }
+        if (-not (Test-Path -LiteralPath "$Disc\default.xex")) { Stop-Setup "No default.xex in $Disc" }
+        robocopy $Disc rom /E /NFL /NDL /NJH /NJS /NP
+        if ($LASTEXITCODE -ge 8) { Stop-Setup 'Copying the disc failed.' }
+    } else {
+        Invoke-Native 'Unpacking the disc' { & installer\extract-xiso.exe -d rom $Disc }
+    }
+}
+$known = Get-Content docs\game\default.xex.sha256 | Where-Object { $_ -match '^[0-9a-f]{64}' } | ForEach-Object { $_.Substring(0, 64) }
+if ((Get-FileHash rom\default.xex -Algorithm SHA256).Hash.ToLower() -notin $known) {
+    Stop-Setup 'This is another version of the game: only the North American Xbox 360 disc (region-free) works.'
+}
+Write-Host 'The right version.'
+
+Step "4/5 AMD's FSR libraries (optional: smoother edges, calmer light)"
+$fsr = 'thirdparty\fidelityfx\bin'
+$libraries = @{
+    'amd_fidelityfx_loader_dx12.dll'         = 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'
+    'amd_fidelityfx_upscaler_dx12.dll'       = 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'
+    'amd_fidelityfx_denoiser_dx12.dll'       = '4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c'
+    'amd_fidelityfx_radiancecache_dx12.dll'  = 'c87394ebf928e681cd66bea3a3a90e9ce43d0b8682fc8a404ba4512b38d88f50'
+}
+$wanted = @($libraries.Keys | Where-Object { -not (Test-Path "$fsr\$_") })
+if (-not $wanted) {
+    Write-Host 'All there.'
+} elseif ((Read-Host 'Download them from AMD on GitHub (67 MB, FidelityFX SDK 2.4.0)? y/n') -eq 'y') {
+    New-Item -ItemType Directory -Force $fsr | Out-Null
+    [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+    $ProgressPreference = 'SilentlyContinue'  # its bar makes downloads many times slower
+    foreach ($name in $wanted) {
+        Invoke-WebRequest "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/v2.4.0/Kits/FidelityFX/signedbin/$name" -OutFile "$fsr\$name.part" -UseBasicParsing
+        if ((Get-FileHash "$fsr\$name.part" -Algorithm SHA256).Hash -ne $libraries[$name]) {
+            Remove-Item "$fsr\$name.part"
+            Stop-Setup "$name came damaged. Run setup.bat again."
+        }
+        Move-Item "$fsr\$name.part" "$fsr\$name"
+        Write-Host "  $name"
+    }
+}
+
+Step '5/5 Building (long the first time)'
+$preset = 'win-amd64-release'
+$env:PATH += ";$PWD\bin"
+Invoke-Native 'Preparing the build' { cmake --preset $preset }
+if (-not (Test-Path generated\default\codegen.stamp)) {
+    # The tool that turns the game's code into C++ needs this library beside it.
+    Invoke-Native 'Building the recompiler' { cmake --build --preset $preset --target amd_fidelityfx_dx12 }
+    Invoke-Native "Turning the game's code into C++" { cmake --build --preset $preset --target giantsrecomp_codegen }
+    Invoke-Native 'Preparing the build' { cmake --preset $preset }
+}
+Invoke-Native 'Building' { cmake --build --preset $preset }
+Write-Host "`nDone. Start the game with play.bat. Settings: F4 in the game." -ForegroundColor Green

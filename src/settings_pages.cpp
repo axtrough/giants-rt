@@ -1,5 +1,6 @@
 #include "portal_rex/movie_skip.h"
 #include "settings_pages.h"
+#include "hdr_calibration.h"
 
 #include <set>
 #include <string>
@@ -374,25 +375,14 @@ SettingsPage RayTracingPage() {
                            "things get brighter than white.",
                            "F\xC3\xBCr den neuen Renderer, an einem HDR-Bildschirm mit HDR in Windows an: Sonnenlicht, Feuer "
                            "und Leuchtendes werden heller als Wei\xC3\x9F."});
-  Setting white{"hdr_white", "HDR: brightness of white", "HDR: Helligkeit von Wei\xC3\x9F",
-                "How bright the picture is, in nits. The right square below is plain white: set it as bright as a sheet of "
-                "paper in your room. It shows for 10 seconds after a change.",
-                "Wie hell das Bild ist, in Nits. Das rechte Quadrat unten ist reines Wei\xC3\x9F: so hell einstellen wie ein "
-                "Blatt Papier in deinem Zimmer. Es ist nach einer \xC3\x84nderung 10 Sekunden da."};
-  for (const char* nits : {"100", "120", "140", "160", "180", "200", "220", "250", "300", "350", "400"}) white.options.push_back({nits, nits, nits});
-  white.enabled_by = "hdr";
-  page.settings.push_back(white);
-  Setting peak{"hdr_peak", "HDR: brightest light", "HDR: hellstes Licht",
-               "The brightest your screen can show, in nits. Raise it until the mark in the left square below is just gone. "
-               "It shows for 10 seconds after a change.",
-               "Das Hellste, was dein Bildschirm zeigen kann, in Nits. So weit erh\xC3\xB6hen, bis die Raute im linken Quadrat "
-               "unten gerade verschwindet. Es ist nach einer \xC3\x84nderung 10 Sekunden da."};
-  peak.options = {{"0", "As the screen says", "Wie der Bildschirm sagt"}};
-  for (const char* nits : {"250", "300", "350", "400", "450", "500", "600", "700", "800", "900", "1000", "1200", "1400", "1600", "2000", "3000", "4000"}) {
-    peak.options.push_back({nits, nits, nits});
-  }
-  peak.enabled_by = "hdr";
-  page.settings.push_back(peak);
+  Setting calibration;
+  calibration.en = "Calibrate HDR";
+  calibration.de = "HDR einrichten";
+  calibration.help_en = "Sets the picture up for your screen in three steps: its brightest light, white and dark parts.";
+  calibration.help_de = "Stellt das Bild in drei Schritten auf deinen Bildschirm ein: hellstes Licht, Wei\xC3\x9F und dunkle Stellen.";
+  calibration.enabled_by = "hdr";
+  calibration.action = OpenHdrCalibration;
+  page.settings.push_back(calibration);
   page.settings.push_back({"rt_accel", "Old ray tracing", "Altes Raytracing",
                            "The effect from before the new renderer, over the game's own picture. The new renderer "
                            "always ray traces and does not use this or the rows below. Ray traced shadows, ambient occlusion, bounce light and reflections. "

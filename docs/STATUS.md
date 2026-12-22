@@ -1124,3 +1124,13 @@ above and docs/roadmap.md.
 ## 2026-12-18: shared libraries
 
 - Settings tidied up: the everyday rows first, a new run asks first; Trap Team shows a trap's villain bigger; Imaginators shows 18 more variants with their own picture
+
+## 2026-12-22: the cave, HDR calibration, one-click setup
+
+- **Seen live (log 186):** the cave no longer stops for about 400 ms every other second; slowest frames 3.5 to 22 ms where it
+  stopped before, about 73 pictures a second there with four rays a pixel.
+- **Seen only in replays of the cave's saved scene:** calmer light and less trailing on walking figures (numbers in
+  native-renderer.md), no black spots on the ground from things the game still hides, no dark band inside the grass edge, the
+  torn ring under the green rock sits on the ground. One ray a pixel is the default now: 2.5 ms of light in place of 6.3.
+- **Built, not run in the game yet:** all of the above together, and "Calibrate HDR". A real HDR screen has not been seen.
+- `setup.bat` and `play.bat`, a new README; the one from tsapZ's GiantsRecomp is docs/GiantsRecomp.md.
