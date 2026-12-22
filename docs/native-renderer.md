@@ -205,6 +205,18 @@ applies with type 1.
     frames, and its long shadow blinked. What is remembered goes once a corner of its box is in the
     picture and the game does not draw it, like a gate that opened: of 1905 level meshes drawn in 17
     saved frames none had its box outside.
+  - The shadow picture has four parts: x the sun past the level, y past moving things, z how much of the
+    baked sun the moving things hide, w how much of the sky's light the moving things nearby leave. w is
+    the shade right under a thing: 4 rays a pixel, up to 16 units long, against moving things only.
+  - A moving thing casts its shadow only where it is the first thing the sun meets, so none through a
+    wall or a floor. The ray goes from the sun to the surface for that and takes its nearest hit. An
+    earlier version took any hit of a moving thing and asked whether the sun reached that one. With
+    several things in a row the answer hung on which was found.
+  - Surfaces turned away from the sun take no shadow of moving things.
+  - A see-through surface takes the shadows only near the solid surface behind it (`Behind`). Sheets of
+    mist in front of rocks took the rocks' shadows before.
+  - The shade goes in before the shader's own fog (`ShadeBeforeFog`): the game ends its shaders with up to
+    two mixes toward the fog's colour, and shading the result darkened the fog too.
   - `native_renderer_view=4` shows the shadows, `5` where rays meet the surfaces drawn (yellow: right).
     In three saved frames 99.7 to 99.97% of the picture is right.
   - Cost at 2560x1440, two times two rays a pixel: a replayed frame takes 13.7 ms instead of 5.2 ms.
@@ -227,6 +239,18 @@ applies with type 1.
   picture. It is captured with each frame. In run 147 the medians of red, green and blue of a cliff in
   three pictures are within 1 of 255 of the game's; the means of the whole pictures are up to 5 lower,
   with our shadows in them.
+- **Grass:** `FillGrass` adds layers between the game's few, so that it does not look like separate sheets.
+- **Footprints and leaves on the ground:** the prints are pressed in, with their shade from a relief, and keep
+  the game's brown (`Stamp`). Leaves are cut out solid, with a small shade of their own.
+- **Which target a pass belongs to:** a texture slot a pass does not use keeps what an earlier pass put
+  there, so a pass can seem to read a picture it does not. Unblended passes right before the first one that
+  reads the scene and the glow go to the glow (the cannon's blast was a black blob in the scene). The
+  search for that pass must start at the first one and stop at its first match; when it did not, the title
+  screen went white.
+- **Menus and movies:** the finished picture is 1920x1080 there and a menu draws its figure over its own
+  background. Between them the window was black for a moment.
+  For their glow they paint everything once more in black over a mask, with the same vertices and another
+  shader; the portal's scene uses two shaders for that.
 - The glowing arrow over the level's goal gets a little darker in the shade. Leaving out everything with
   vertex colours but no lights is no cure: Tree Rex's footprints are such, and would glow in shadows.
 - Known gaps: rectangle lists and 3D textures are not drawn (none seen in the level); textures have only

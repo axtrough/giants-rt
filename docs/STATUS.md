@@ -59,9 +59,16 @@ Updated at the end of every session. Only record what a build actually did.
   the blur by distance, the interface and the display's gamma ramp are drawn with the game's own
   shaders. In 16 pictures of the intro and Level_213 only our ray traced shadows tell it from the
   game's picture. 58.7 and 59.8 FPS over 6 s, longest frame 35 ms, native frame 10 to 15 ms.
-- **Runs 149 and 150:** the logo movies and the title screen are drawn too. A colour plane of a movie was
-  late (a yellow hand); fixed, not yet seen. On the title screen a blue creature at the right edge is
-  missing.
+- **Runs 149 and 150:** the logo movies and the title screen are drawn too.
+- **Runs 151 to 156 (exit 0):** seen right in the game: the movies' colours, the title with its creature, menus
+  and the opening without a black picture between them (145 pictures), denser grass, pressed-in brown
+  footprints, solid leaves, shade right under things, no shadow through walls and floors, rocks in fog. A
+  first fix for the cannon's blast made the title screen white; the second did not.
+- **Run 157:** walked from the start past the second bridge, the cannon and the pushed turtle. The cannon's
+  blast has no black blob any more. Shadows by the stone after the first bridge flickered in run 156's
+  build; standing there, 0.1% of that grass or less changes for a single frame now. On the portal the
+  figure's name, its symbols and dust are black: the fix is checked on the draws of 17 saved frames, not
+  yet seen.
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals
   are a median 1.3 degrees from the game's. Metal is chosen by eye, 20 names in a list.

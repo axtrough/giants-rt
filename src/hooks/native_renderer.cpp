@@ -57,7 +57,7 @@ REXCVAR_DEFINE_STRING(native_renderer_shaders, "native_shaders", "Graphics",
                       "Folder the compiled shaders of the native renderer are kept in; empty: nowhere");
 REXCVAR_DEFINE_INT32(native_renderer_view, 0, "Graphics",
                      "What the native window shows: 0 the picture, 1 height, 2 roughness, 3 metal, "
-                     "4 shadows (red: sun past the level, green: past moving things), 5 where rays "
+                     "4 shadows (red: sun past the level, green: past moving things, blue: sky past them), 5 where rays "
                      "meet the surfaces drawn (yellow: right, green: elsewhere, black: nothing)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
@@ -94,6 +94,10 @@ cbuffer Draw : register(b0) {
   uint shadow_slot;
   uint vertex_count, skinned_at;
   int baked_offset;  // of the colour that holds the level's light, -1: none
+  float layer_share;  // as in CapturedDraw
+  uint kind;  // 1: stamped into the ground, 2: solid bits lying or flying about
+  float far_depth;  // the scene's depth at no end
+  uint scene_depth;  // the slot
 };
 // Direct3D 9 rules: zero times anything is zero.
 float4 Mul(float4 a, float4 b) { return a == 0 || b == 0 ? 0 : a * b; }
@@ -201,13 +205,15 @@ float Highlight(int layer, float exponent, float cosine) {
   float k = clamp(pow(layers[layer].roughness / max(roughness, 0.05), 2), 0.25, 4);
   return exp2(exponent * k) * min(k, 1);
 }
+static float3 shade = 1;  // what our shadows leave of the light; ShadeBeforeFog multiplies it in
+static bool shaded = false;
 #include "shader"
 // What is left of baked light where the sun is hidden: the share of the other lights, by the
 // strengths the game lights its characters with.
-float3 WithoutSun(float3 n) {
+float3 WithoutSun(float3 n, float sun_before = 1) {
   float3 rest = ambient.rgb;
   for (int i = 1; i < 3; ++i) rest += light[i].rgb * max(dot(n, to_light[i].xyz), 0);
-  return rest / max(rest + light[0].rgb * max(dot(n, to_light[0].xyz), 0), 1e-4);
+  return rest / max(rest + sun_before * light[0].rgb * max(dot(n, to_light[0].xyz), 0), 1e-4);
 }
 // The same for a surface of the level, from its own baked light: how much of the sun's colour is
 // mixed into it. guess serves where that cannot be told, for a sun of about the other lights' colour.
@@ -222,6 +228,34 @@ float3 WithoutSun(float3 baked, float3 guess) {
   const float rest_part = max((br * ss - bs * sr) * scale, max(sun_part, 1e-3));
   return lerp(guess, rest * rest_part / (rest * rest_part + s * sun_part), smoothstep(0.02, 0.1, apart));
 }
+float3 LightOn(float3 n, float sun_seen) {
+  float3 sum = ambient.rgb;
+  for (int i = 0; i < 3; ++i) sum += light[i].rgb * max(dot(n, to_light[i].xyz), 0) * (i ? 1 : sun_seen);
+  return sum;
+}
+// A footprint. The game lays a flat brown picture of one over the ground; this keeps its earth and
+// presses its shape into the ground: its alpha channel, the deeper the denser, shades both.
+float4 Stamp(float4 color, float2 uv, float3 n, float3 t, float3 b, float sun_seen) {
+  static const float kDepth = 0.05;  // of the picture's width
+  static const float kStep = 1.5 / 128;
+  Texture2D picture = heap[textures[0].x];
+  SamplerState by = samplers[textures[0].y];
+  const float deep = picture.Sample(by, uv).a, age = saturate(color.a / max(deep, 0.01));
+  const float2 slope = float2(picture.Sample(by, uv + float2(kStep, 0)).a - picture.Sample(by, uv - float2(kStep, 0)).a,
+                              picture.Sample(by, uv + float2(0, kStep)).a - picture.Sample(by, uv - float2(0, kStep)).a) *
+                       (kDepth / (2 * kStep));
+  const float3 weights = float3(0.3, 0.6, 0.1);
+  const float lit = dot(LightOn(normalize(n + t * slope.x + b * slope.y), sun_seen), weights) /
+                    max(dot(LightOn(n, sun_seen), weights), 1e-4) * (1 - 0.15 * deep);
+  const float shade = saturate(1 - lit) * age, shine = saturate(lit - 1) * 0.5 * age, dirt = color.a;
+  // The dirt, then black or light over it.
+  const float over = max(shade, shine), alpha = 1 - (1 - dirt) * (1 - over);
+  return float4((color.rgb * dirt * (1 - over) + (shine > shade ? color.rgb * 2 : 0) * over) / max(alpha, 1e-4), alpha);
+}
+// How far behind this the solid surface is.
+float Behind(V v) {
+  return (far_depth - v.position.z) * -v.eye.z / max(far_depth - heap[scene_depth].Load(int3(v.position.xy, 0)).x, 1e-7) + v.eye.z;
+}
 #ifdef WRITES_DEPTH
 float4 main(V v, out float depth : SV_Depth) : SV_Target {
 #else
@@ -235,25 +269,46 @@ float4 main(V v) : SV_Target {
   float4 o[16], more;
   layer_uv[0] = layer_uv[1] = 0;
   const float3 face = cross(ddy(v.eye), ddx(v.eye));  // toward the camera
-  const float3 seen = shadow ? heap[shadow_slot].Load(int3(v.position.xy, 0)).rgb : float3(1, 1, 0);
+  float4 seen = shadow ? heap[shadow_slot].Load(int3(v.position.xy, 0)) : float4(1, 1, 0, 1);
+  // The shadows are those of the solid surface: on something see-through only close to it, as a decal
+  // or grass is. A sheet of mist hangs far in front.
+  if (shadow && scene_depth) seen = lerp(float4(1, 1, 0, 1), seen, saturate(2 - Behind(v)));
   if (shadow == 1) sun = seen.x * seen.y;
+  // Baked light has the level's own shadows in it already: only those of moving things are missing,
+  // where it holds any sun for them to hide.
+  const float3 around = any(v.normal != 0) ? n : normalize(face + float3(0, 0, 1e-12));
+  if (shadow == 2) {
+    // Nor on the side turned away from the sun, such as under a floor someone stands on, whatever its
+    // colours say. Leaves let light through.
+    if (alpha_cut < 0) seen.yz = lerp(float2(1, 0), seen.yz, smoothstep(-0.1, 0.1, dot(normalize(face + float3(0, 0, 1e-12)), to_light[0].xyz)));
+    const float3 guess = lerp(1, WithoutSun(around), seen.z);
+    const float3 rest = any(v.baked) && min(seen.y, seen.w) < 1 ? WithoutSun(v.baked, guess) : guess;
+    shade = lerp(rest, 1, any(v.baked) ? seen.y : 0) - rest * (1 - seen.w);
+  }
+  // The rest of the light is the sky's, which things close by hide.
+  if (shadow == 1) shade = 1 - WithoutSun(around, sun) * (1 - seen.w);
   Shader(v.values, o, more);
+  if (!shaded) o[0].rgb *= shade;
 #ifdef WRITES_DEPTH
   depth = more.x;
 #endif
   clip(o[0].a - alpha_cut);
-  if (view > 3) return float4(heap[shadow_slot].Load(int3(v.position.xy, 0)).rg, 0, 1);
+  if (view > 3) return float4(heap[shadow_slot].Load(int3(v.position.xy, 0)).rga * float3(1, 1, view == 4), 1);
   if (view) {
     float3 maps = layers[0].slot ? heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0).rgb : 0;
     return float4(maps[view - 1].xxx, 1);
   }
-  // Baked light has the level's own shadows in it already: only those of moving things are missing,
-  // where it holds any sun for them to hide.
-  if (shadow == 2) {
-    const float3 around = any(v.normal != 0) ? n : normalize(face + float3(0, 0, 1e-12));
-    const float3 guess = lerp(1, WithoutSun(around), seen.z);
-    o[0].rgb *= any(v.baked) && seen.y < 1 ? lerp(1, WithoutSun(v.baked, guess), 1 - seen.y) : guess;
+  if (kind == 1) return Stamp(o[0], v.values[0].xy, n, t, b, seen.x * seen.y);
+  if (kind == 2) {
+    // The game fades leaves away for half their life, like ghosts. Whole until shortly before the end.
+    const float whole = heap[textures[0].x].Sample(samplers[textures[0].y], v.values[0].xy).a;
+    o[0].a = whole * saturate(3 * o[0].a / max(whole, 0.01));
+    // The game gives them no light: the ground's, near it. Not all of it, they are painted dim.
+    const float4 there = heap[shadow_slot].Load(int3(v.position.xy, 0));
+    const float close = saturate(2 - Behind(v)), dark = 0.6 * close * (1 - there.x * there.y);
+    o[0].rgb *= lerp(1, WithoutSun(to_light[0].xyz), dark) * lerp(1, there.w, close);
   }
+  if (layer_share < 1) o[0].a = 1 - pow(saturate(1 - o[0].a), layer_share);
   return o[0];
 }
 )";
@@ -289,6 +344,10 @@ struct Constants {
   float to_light[3][4], light[3][4], ambient[4];
   uint32_t shadow, shadow_slot, vertex_count, skinned_at;
   int32_t baked_offset;
+  float layer_share = 1;
+  uint32_t kind = 0;
+  float far_depth = 0;
+  uint32_t scene_depth = 0;
 };
 
 constexpr float kDeepestRelief = 0.25f;  // in the game's units, a barrel is 6 high
@@ -305,6 +364,7 @@ struct Texture {
   ComPtr<ID3D12Resource> resource;
   UINT slot = 0;
   uint64_t content = 0;
+  bool solid = false;  // its alpha channel is a shape with a hard edge
 };
 
 uint32_t Load32(const uint8_t* big_endian) {
@@ -507,6 +567,45 @@ std::array<uint32_t, 8> Words(const uint32_t booleans[8]) {
   return words;
 }
 
+// Fog must not get darker in a shadow. The game's shaders mix it in at their end, up to twice (one for
+// the object, one by distance), as colour + (fog - colour) * share with the channels in any order. This
+// puts our shade on the colour right before. Shaders without fog get it on their result, see main.
+std::string ShadeBeforeFog(const std::string& code) {
+  std::vector<std::string> lines;
+  for (size_t at = 0, end; at < code.size(); at = end + 1) {
+    end = std::min(code.find('\n', at), code.size());
+    lines.push_back(code.substr(at, end - at));
+  }
+  size_t last = lines.size();
+  while (last && lines[last - 1].rfind("  o[0].xyz", 0) != 0) --last;
+  size_t fog = 0;
+  std::string shade;
+  for (size_t i = last, limit = last; i-- > 0 && limit - i <= 24;) {
+    int color = 0, constant = 0;
+    char from[5] = {}, to[5] = {};
+    if (std::sscanf(lines[i].c_str(), "  v = ((-r%d.%4[xyzw]) + C[%d].%4[xyzw]);", &color, from, &constant, to) != 4) continue;
+    const std::string name = "r" + std::to_string(color) + ".";
+    // Which part of the register holds red, green and blue: the fog's are in order.
+    std::string parts;
+    for (const char channel : {'x', 'y', 'z'}) {
+      const char* const found = std::strrchr(to, channel);
+      if (found && parts.find(from[found - to]) == std::string::npos) parts += from[found - to];
+    }
+    bool added = false;
+    for (size_t k = i + 1; k < std::min(i + 20, last); ++k) {
+      added |= lines[k].find("+ " + name) != std::string::npos || lines[k].find("(" + name) != std::string::npos && lines[k].find(" + ") != std::string::npos;
+    }
+    if (parts.size() != 3 || !added) continue;
+    fog = limit = i;
+    shade = "  " + name + parts + " *= shade;\n  shaded = true;";
+  }
+  if (shade.empty()) return code;
+  lines.insert(lines.begin() + fog, shade);
+  std::string result;
+  for (const std::string& line : lines) result += line + "\n";
+  return result;
+}
+
 // On any thread.
 Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std::array<uint32_t, 8>& booleans) {
   const bool pixel = stage == kPixel;
@@ -528,6 +627,7 @@ Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std:
         }
       }
     }
+    if (pixel) code = ShadeBeforeFog(code);
     source.replace(source.find(mark), mark.size(), code);
     const char* const target = stage == kSkin ? "cs_5_1" : pixel ? "ps_5_1" : "vs_5_1";
     const std::filesystem::path file = SavedShader(source + target);
@@ -547,7 +647,7 @@ Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std:
 class Renderer {
  public:
   bool Initialize();
-  void Render(const CapturedFrame& frame);
+  void Render(CapturedFrame& frame);
   // Waits for the GPU. If it hangs on the frame, names the draw and saves the frame.
   void Wait(const CapturedFrame& frame);
 
@@ -555,7 +655,7 @@ class Renderer {
   ComPtr<ID3D12Resource> Buffer(UINT64 size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state);
   void Barrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
   // The descriptor of a texture, 0 if there is none, and the hash its maps are found by.
-  UINT TextureSlot(const uint32_t fetch[6], uint64_t* content_out = nullptr);
+  UINT TextureSlot(const uint32_t fetch[6], uint64_t* content_out = nullptr, bool* solid_out = nullptr);
   // A shader of the game with the values of its booleans.
   struct Shader {
     ComPtr<ID3DBlob> code;  // none if it can't be translated
@@ -587,6 +687,8 @@ class Renderer {
                        const AddSkinnedMesh& add_skinned);
   // Copies what is drawn there so far to where shaders read it; of the scene its depth too.
   void Copy(UINT place);
+  void CopyDepth() { CopyResource(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, scene_depth_.Get()); }
+  void CopyResource(ID3D12Resource* from, D3D12_RESOURCE_STATES state, ID3D12Resource* to);
   D3D12_CPU_DESCRIPTOR_HANDLE TargetView(UINT number);  // the window's buffers, then the places
   bool Upload(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
               const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
@@ -628,6 +730,7 @@ class Renderer {
   UINT next_slot_ = kFirstFreeSlot;
   std::vector<ComPtr<ID3D12Resource>> uploads_;  // until the frame that uses them is done
   std::set<uint32_t> unknown_formats_;
+  uint32_t scene_surface_ = 0;  // the last seen
   std::set<uint64_t> glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
   ComPtr<ID3D12Resource> no_shadow_;
   NativeShadows shadows_;
@@ -917,7 +1020,7 @@ const Maps& Renderer::MapsOf(uint64_t content) {
   return maps;
 }
 
-UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out) {
+UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool* solid_out) {
   if (!fetch[0]) return 0;
   const TextureInfo info(fetch);
   if (info.format == DXGI_FORMAT_UNKNOWN) {
@@ -932,7 +1035,10 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out) {
   // Xenos and D3D12 number the sources of a swizzle alike.
   const uint32_t swizzle = (fetch[3] >> 1) & 0xFFF;
   Texture& texture = textures_[{fetch[0], fetch[1], fetch[2], swizzle}];
-  if (texture.resource && texture.content == content) return texture.slot;
+  if (texture.resource && texture.content == content) {
+    if (solid_out) *solid_out = texture.solid;
+    return texture.slot;
+  }
   // The game may change a texture while this frame's draws are recorded: the ones before use the old.
   if (texture.resource) uploads_.push_back(std::move(texture.resource));
   if (!texture.slot) texture.slot = next_slot_++;
@@ -943,6 +1049,31 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out) {
     return 0;
   }
   texture.content = content;
+  texture.solid = false;
+  if (info.format == DXGI_FORMAT_BC3_UNORM && info.width <= 256 && info.height <= 256) {
+    std::vector<uint8_t> row(size_t(info.columns) * 16);
+    uint32_t soft = 0, full = 0;
+    for (uint32_t y = 0; y < info.rows; ++y) {
+      info.CopyRow(y, row.data());
+      for (uint32_t x = 0; x < info.columns; ++x) {
+        // Two alphas, then 3 bits a pixel: one of them or a mix.
+        uint64_t bits;
+        std::memcpy(&bits, &row[x * 16], 8);
+        const uint32_t first = bits & 0xFF, second = bits >> 8 & 0xFF, mixes = first > second ? 7 : 5;
+        for (int pixel = 0; pixel < 16; ++pixel) {
+          const uint32_t code = bits >> (16 + pixel * 3) & 7;
+          const uint32_t alpha = code == 0   ? first
+                                 : code == 1 ? second
+                                 : code > mixes ? (code == 6 ? 0 : 255)
+                                             : ((mixes + 1 - code) * first + (code - 1) * second) / mixes;
+          soft += alpha > 40 && alpha < 215;
+          full += alpha >= 215;
+        }
+      }
+    }
+    texture.solid = full * 5 > info.rows * info.columns * 16 && soft * 4 < full;
+  }
+  if (solid_out) *solid_out = texture.solid;
   MakeView(texture.resource.Get(), info.format, texture.slot,
            swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES);
   return texture.slot;
@@ -1189,17 +1320,18 @@ void Renderer::Wait(const CapturedFrame& frame) {
   }
 }
 
-void Renderer::Copy(UINT place) {
+void Renderer::CopyResource(ID3D12Resource* from, D3D12_RESOURCE_STATES state, ID3D12Resource* to) {
   const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  auto copy = [&](ID3D12Resource* from, D3D12_RESOURCE_STATES state, ID3D12Resource* to) {
-    Barrier(from, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    Barrier(to, read, D3D12_RESOURCE_STATE_COPY_DEST);
-    list_->CopyResource(to, from);
-    Barrier(to, D3D12_RESOURCE_STATE_COPY_DEST, read);
-    Barrier(from, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
-  };
-  copy(places_[place].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, copies_[place].Get());
-  if (place == kScene) copy(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, scene_depth_.Get());
+  Barrier(from, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  Barrier(to, read, D3D12_RESOURCE_STATE_COPY_DEST);
+  list_->CopyResource(to, from);
+  Barrier(to, D3D12_RESOURCE_STATE_COPY_DEST, read);
+  Barrier(from, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+}
+
+void Renderer::Copy(UINT place) {
+  CopyResource(places_[place].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, copies_[place].Get());
+  if (place == kScene) CopyDepth();
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE Renderer::TargetView(UINT number) {
@@ -1336,8 +1468,96 @@ void Renderer::AddUnseenMoving(const CapturedFrame& frame, const CapturedDraw& s
   }
 }
 
-void Renderer::Render(const CapturedFrame& frame) {
+// The game's grass is one mesh drawn up to five times, each time a little higher and with the next
+// layer number in one constant of both shaders: up close its few layers show as torn steps. This puts
+// more between them, where the shaders' own formula makes thinner and thinner blades of them.
+void FillGrass(CapturedFrame& frame) {
+  constexpr int kParts = 4;
+  constexpr size_t kReach = 16;  // draws from one layer to the next
+  auto number = [](uint32_t word) {
+    float value;
+    word = _byteswap_ulong(word);
+    std::memcpy(&value, &word, 4);
+    return value;
+  };
+  auto word_of = [](float value) {
+    uint32_t word;
+    std::memcpy(&word, &value, 4);
+    return _byteswap_ulong(word);
+  };
+  // Where the layer number is in the constants of both shaders; false: b is not the layer above a.
+  auto above = [&](const CapturedDraw& a, const CapturedDraw& b, size_t at[2]) {
+    if (a.vertex_count != b.vertex_count || a.index_count != b.index_count || a.first_index != b.first_index ||
+        a.vertex_data.size() != b.vertex_data.size() || a.constants.size() != b.constants.size() ||
+        a.index_data != b.index_data || a.vertex_shader != b.vertex_shader || a.pixel_shader != b.pixel_shader ||
+        std::memcmp(a.texture_fetch, b.texture_fetch, sizeof(a.texture_fetch))) {
+      return false;
+    }
+    size_t found = 0;
+    for (size_t k = 0; k < a.constants.size(); ++k) {
+      if (a.constants[k] == b.constants[k]) continue;
+      if (found == 2 || number(b.constants[k]) != number(a.constants[k]) + 1) return false;
+      at[found++] = k;
+    }
+    return found == 2 && at[0] < 1024 && at[1] >= 1024;
+  };
+
+  std::vector<CapturedDraw> draws;
+  std::vector<uint32_t> added(frame.draws.size() + 1);  // before each of the frame's
+  for (size_t i = 0; i < frame.draws.size(); ++i) {
+    added[i] = uint32_t(draws.size() - i);
+    CapturedDraw& layer = frame.draws[i];
+    const native_capture::VertexElement* position = nullptr;
+    for (const auto& element : layer.format.elements) {
+      if (element.usage == 0 && element.type == 2) position = &element;
+    }
+    const CapturedDraw* next = nullptr;
+    size_t at[2];
+    // Blended, and without writing depth.
+    if (position && (layer.blend_control & 0x1FFF) == 0x0706 && !(layer.depth_control & 4)) {
+      for (size_t k = i + 1; k < std::min(i + kReach, frame.draws.size()) && !next; ++k) {
+        if (above(layer, frame.draws[k], at)) next = &frame.draws[k];
+      }
+    }
+    if (!next) {
+      draws.push_back(std::move(layer));
+      continue;
+    }
+    layer.layer_share = 1.0f / kParts;
+    const size_t first = draws.size();
+    draws.insert(draws.end(), kParts, layer);
+    for (int part = 1; part < kParts; ++part) {
+      CapturedDraw& between = draws[first + part];
+      const float t = float(part) / kParts;
+      for (size_t word : at) between.constants[word] = word_of(number(layer.constants[word]) + t);
+      const size_t start = layer.format.Offset(*position, layer.vertex_count),
+                   stride = layer.format.Stride(*position);
+      for (size_t v = 0; v < layer.vertex_count; ++v) {
+        for (size_t k = 0; k < 3; ++k) {
+          const size_t byte = start + v * stride + k * 4;
+          if (byte + 4 > layer.vertex_data.size()) break;
+          uint32_t low, high;
+          std::memcpy(&low, &layer.vertex_data[byte], 4);
+          std::memcpy(&high, &next->vertex_data[byte], 4);
+          const uint32_t word = word_of(number(low) + (number(high) - number(low)) * t);
+          std::memcpy(&between.vertex_data[byte], &word, 4);
+        }
+      }
+    }
+  }
+  added.back() = uint32_t(draws.size() - frame.draws.size());
+  for (CapturedDraw& pass : frame.passes) {
+    pass.primitive_count += added[std::min<size_t>(pass.primitive_count, frame.draws.size())];
+  }
+  frame.draws = std::move(draws);
+}
+
+void Renderer::Render(CapturedFrame& frame) {
   const auto start = std::chrono::steady_clock::now();
+  const std::string shot = REXCVAR_GET(native_renderer_shot);
+  CapturedFrame captured;  // for the shot: the frame as the game drew it
+  if (!shot.empty() && shot != last_shot_) captured = frame;
+  FillGrass(frame);
   if (next_slot_ > kMaxTextures - 1024) {
     textures_.clear();
     maps_.clear();
@@ -1365,11 +1585,16 @@ void Renderer::Render(const CapturedFrame& frame) {
     ++it->draws;
     it->vertices += draw.vertex_count;
   }
+  // The surface of the finished picture: the interface comes last. Menus draw their figure right onto
+  // it, with a camera of its own.
+  const uint32_t final_surface = frame.passes.empty() ? 0 : frame.passes.back().surface_info;
   const Camera* scene = nullptr;
   for (const Camera& camera : cameras) {
     if (camera.first->projection[11] == 0.0f) continue;  // orthographic
+    if (scene_surface_ && scene_surface_ != final_surface && camera.first->surface_info == final_surface) continue;
     if (!scene || camera.vertices > scene->vertices) scene = &camera;
   }
+  if (scene) scene_surface_ = scene->first->surface_info;
 
   // After the scene the game draws its glowing objects into a mask for the bloom, with a shader of its
   // own, the only one that writes alpha without blending or depth.
@@ -1411,9 +1636,9 @@ void Renderer::Render(const CapturedFrame& frame) {
     list_->ClearRenderTargetView(TargetView(kBuffers + place), place == kScene ? background : nothing, 0, nullptr);
   }
   list_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
-  auto draw_into = [&](UINT place) {
+  auto draw_into = [&](UINT place, bool figure = false) {
     const D3D12_CPU_DESCRIPTOR_HANDLE view = TargetView(kBuffers + place);
-    list_->OMSetRenderTargets(1, &view, FALSE, place == kScene || place == kGlow ? &dsv : nullptr);
+    list_->OMSetRenderTargets(1, &view, FALSE, place == kScene || place == kGlow || figure ? &dsv : nullptr);
     const D3D12_RECT scissor = {0, 0, LONG(WidthOf(place)), LONG(HeightOf(place))};
     list_->RSSetScissorRects(1, &scissor);
   };
@@ -1465,16 +1690,51 @@ void Renderer::Render(const CapturedFrame& frame) {
     return !view && scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
            glow_shaders_.contains(Hash(draw.pixel_shader));
   };
-  // Where a draw without indices goes, by its surface: the interface comes last. kPlaces: nowhere, it
-  // writes no colour or belongs to a picture of its own (the shadow map).
+  auto figure = [&](const CapturedDraw& draw) {
+    return !view && draw.surface_info == final_surface && draw.projection[11] != 0 &&
+           !(scene && same(*scene->first, draw)) && !draw.vertex_data.empty() && !draw.index_data.empty();
+  };
+  // Where a draw without indices goes, by its surface. kPlaces: nowhere, it writes no colour or belongs
+  // to a picture of its own (the shadow map).
   auto place_of = [&](const CapturedDraw& pass) -> UINT {
-    const uint32_t surface = scene ? scene->first->surface_info : 0;
+    const uint32_t surface = scene_surface_;
     if (view || !(pass.color_mask & 15) || pass.vertex_data.empty()) return kPlaces;
     if (pass.surface_info == surface) return kScene;
     if ((pass.surface_info & 0x3FFF) * 2 == (surface & 0x3FFF)) return kHalf;
-    return pass.surface_info == frame.passes.back().surface_info ? kFinal : kPlaces;
+    return pass.surface_info == final_surface ? kFinal : kPlaces;
   };
-  Precompile(frame.draws, [&](const CapturedDraw& draw) { return in_scene(draw) || glows(draw); });
+  // For their glow menus paint everything once more, black, over the figure's mask, right before the pass
+  // that reads the finished picture and the mask: the same vertices with another shader.
+  auto painted_before = [&](size_t i) {
+    const CapturedDraw& again = frame.passes[i];
+    return std::any_of(frame.passes.begin(), frame.passes.begin() + i, [&](const CapturedDraw& pass) {
+      return pass.pixel_shader != again.pixel_shader && pass.vertex_data == again.vertex_data;
+    });
+  };
+  size_t masks = 0, masks_end = 0;
+  for (size_t i = 0; i < frame.passes.size(); ++i) {
+    const auto& fetch = frame.passes[i].texture_fetch;
+    auto finished_picture = [&](size_t k) { return (fetch[k][1] & 0x3F) == 6 && fetch[k][2] == ((1079u << 13) | 1919u); };
+    if (!finished_picture(0) || !finished_picture(1) || (fetch[0][1] ^ fetch[1][1]) >> 12 == 0) continue;
+    masks = masks_end = i;
+    while (masks && painted_before(masks - 1)) --masks;
+    break;  // later passes can match by what is left in a slot they do not read
+  }
+  // The scene's particles too are painted once more, into the mask of its glowing things, before the pass
+  // that reads the scene and that mask: without blending, unlike any that belong in the scene.
+  size_t scene_masks = 0, scene_masks_end = 0;
+  for (size_t i = 0; i < frame.passes.size(); ++i) {
+    const auto& fetch = frame.passes[i].texture_fetch;
+    auto scene_picture = [&](size_t k) { return (fetch[k][1] & 0x3F) == 6 && fetch[k][2] == ((703u << 13) | 1263u); };
+    if (!scene_picture(0) || !scene_picture(1) || (fetch[0][1] ^ fetch[1][1]) >> 12 == 0) continue;
+    scene_masks = scene_masks_end = i;
+    while (scene_masks && frame.passes[scene_masks - 1].surface_info == scene_surface_ &&
+           (frame.passes[scene_masks - 1].blend_control & 0x1FFF1FFF) == 0x00010001) {
+      --scene_masks;
+    }
+    break;
+  }
+  Precompile(frame.draws, [&](const CapturedDraw& draw) { return in_scene(draw) || glows(draw) || figure(draw); });
   Precompile(frame.passes, [&](const CapturedDraw& pass) { return place_of(pass) != kPlaces; });
   const Lights lights = has_shadows_ && scene ? FindLights(frame, in_scene) : Lights{};
   // The camera: the level's meshes are in world space, all others have matrices of their own.
@@ -1505,6 +1765,7 @@ void Renderer::Render(const CapturedFrame& frame) {
     uint32_t number;  // in the frame; the draws without indices follow the others
     UINT place;
     uint32_t reads;  // a bit for each place
+    bool over = false;  // a menu's figure, on top of the finished picture
   };
   std::vector<Ready> ready;
   const CapturedDraw* surface = nullptr;  // the first one shadows fall on
@@ -1556,6 +1817,13 @@ void Renderer::Render(const CapturedFrame& frame) {
         if (place == kScene) scene_address = address;
         reads |= 1 << place;
         slot = kPlaceSlots + place;
+      } else if (format == 6 && width == 1920 && height == 1080) {
+        // The same two of the finished picture: menus glow too.
+        const uint32_t address = fetch[1] >> 12;
+        const UINT place = scene_address && address != scene_address ? kGlow : kFinal;
+        if (place == kFinal) scene_address = address;
+        reads |= 1 << place;
+        slot = kPlaceSlots + place;
       } else {
         slot = TextureSlot(fetch, i < 2 ? &contents[i] : nullptr);
         no_texture += slot == 0;
@@ -1563,9 +1831,17 @@ void Renderer::Render(const CapturedFrame& frame) {
     }
     return reads;
   };
+  auto set_depth = [&](Constants& constants) {
+    const CapturedDraw& any = surface ? *surface : *scene->first;
+    constants.far_depth = any.depth_offset - any.projection[10] * any.depth_scale;
+    constants.scene_depth = kSceneDepthSlot;
+  };
   auto add_pass = [&](const CapturedDraw& pass) {
-    const UINT place = place_of(pass);
+    UINT place = place_of(pass);
     if (place == kPlaces) return;
+    const size_t number = &pass - frame.passes.data();
+    const bool mask = place == kFinal && number >= masks && number < masks_end;
+    if (mask || (place == kScene && number >= scene_masks && number < scene_masks_end)) place = kGlow;
     const Shader& vertex = ShaderOf(pass.vertex_shader, kVertex, pass.booleans);
     const Shader& pixel = ShaderOf(pass.pixel_shader, kPixel, pass.booleans);
     // Only its stream 0 is captured, which is fetch constant 95.
@@ -1597,7 +1873,20 @@ void Renderer::Render(const CapturedFrame& frame) {
     constants.normal_offset = constants.tangent_offset = constants.baked_offset = -1;
     set_streams(pass, vertex, constants);
     uint64_t contents[2] = {};
-    const uint32_t reads = set_textures(pass, pixel, constants, contents);
+    uint32_t reads = set_textures(pass, pixel, constants, contents);
+    if (place == kScene && lights.found && pixel.textures == 1 && (pass.blend_control & 0x1FFF) == 0x0706) {
+      bool solid = false;
+      TextureSlot(pass.texture_fetch[0], nullptr, &solid);
+      if (solid) {
+        constants.kind = 2;
+        std::memcpy(constants.to_light, lights.to_light, sizeof(lights.to_light));
+        std::memcpy(constants.light, lights.light, sizeof(lights.light));
+        std::memcpy(constants.ambient, lights.ambient, sizeof(lights.ambient));
+        constants.shadow_slot = UINT(kShadowSlots) + NativeShadows::kResultSlot;
+        set_depth(constants);
+        reads |= 1 << kScene;
+      }
+    }
     Ready mesh = {pipeline, nullptr, put(&constants, sizeof(constants)), 0,
                   {put_floats(pass, 0), put_floats(pass, 1)},
                   put(pass.vertex_data.data(), pass.vertex_data.size())};
@@ -1608,6 +1897,7 @@ void Renderer::Render(const CapturedFrame& frame) {
     mesh.count = UINT(indices.size());
     mesh.number = uint32_t(frame.draws.size() + (&pass - frame.passes.data()));
     mesh.place = place;
+    mesh.over = mask;
     mesh.reads = reads;
     ready.push_back(mesh);
   };
@@ -1618,8 +1908,8 @@ void Renderer::Render(const CapturedFrame& frame) {
     }
   };
   for (const CapturedDraw& draw : frame.draws) {
-    const bool glow = glows(draw);
-    if (!in_scene(draw) && !glow) continue;
+    const bool over = figure(draw), glow = over ? glow_shaders_.contains(Hash(draw.pixel_shader)) : glows(draw);
+    if (!in_scene(draw) && !glow && !over) continue;
     add_passes_before(&draw - frame.draws.data());
     const Shader& vertex = ShaderOf(draw.vertex_shader, kVertex, draw.booleans);
     const Shader& pixel = ShaderOf(draw.pixel_shader, kPixel, draw.booleans);
@@ -1640,6 +1930,7 @@ void Renderer::Render(const CapturedFrame& frame) {
 
     set_streams(draw, vertex, constants);
     constants.normal_offset = constants.tangent_offset = constants.baked_offset = -1;
+    constants.layer_share = draw.layer_share;
     bool skinned = false, colored = false;
     for (const auto& element : draw.format.elements) {
       if (element.usage == 1 && element.type == 0x28) constants.normal_offset = element.offset;
@@ -1660,7 +1951,7 @@ void Renderer::Render(const CapturedFrame& frame) {
 
     const uint32_t blend = draw.blend_control & 0x1FFF1FFF;
     const bool opaque = blend == 0x00010001;
-    if (lights.found && !glow) {
+    if (lights.found && !glow && !over) {
       std::memcpy(constants.to_light, lights.to_light, sizeof(lights.to_light));
       std::memcpy(constants.light, lights.light, sizeof(lights.light));
       std::memcpy(constants.ambient, lights.ambient, sizeof(lights.ambient));
@@ -1668,6 +1959,7 @@ void Renderer::Render(const CapturedFrame& frame) {
       // Not on what adds or multiplies light, nor on what glows: neither lights nor baked light.
       if (opaque || (blend & 0x1FFF) == 0x0706) {
         constants.shadow = pixel.lit ? 1 : pixel.lights >= 0 || colored ? 2 : 0;
+        if (!opaque) set_depth(constants);
       }
       // An object with a sun of its own.
       if (pixel.lights >= 0) {
@@ -1679,6 +1971,15 @@ void Renderer::Render(const CapturedFrame& frame) {
           along -= value * lights.to_light[0][k];
         }
         if (!(along > 0.99f)) constants.shadow = 0;
+      }
+    }
+
+    // Footprints: painted on the ground, with the sun's shadow and one texture, but not deep in it.
+    if (constants.shadow == 2 && pixel.textures == 0x1001 && has_normals && !(draw.depth_control & 4) &&
+        (blend & 0x1FFF) == 0x0706) {
+      constants.kind = 1;
+      for (const auto& element : draw.format.elements) {
+        if (element.usage == 2 && element.type == 3) constants.tangent_offset = element.offset;
       }
     }
 
@@ -1708,7 +2009,7 @@ void Renderer::Render(const CapturedFrame& frame) {
     const D3D12_VIEWPORT viewport = {0, 0, float(kWidth), float(kHeight), nearest, farthest};
     // The surfaces shadows fall on and come from. Not effects, which have no normals (mist can write
     // depth), nor what is drawn for its depth alone.
-    const bool solid = lights.found && (draw.depth_control & 6) == 6 && has_normals && (draw.color_mask & 7);
+    const bool solid = lights.found && !over && (draw.depth_control & 6) == 6 && has_normals && (draw.color_mask & 7);
     if (solid && !surface) surface = &draw;
     Ready mesh = {pipeline, solid ? Pipeline(draw, vertex, pixel, false) : nullptr,
                   put(&constants, sizeof(constants)), 0, {put_floats(draw, 0), put_floats(draw, 1)},
@@ -1727,7 +2028,8 @@ void Renderer::Render(const CapturedFrame& frame) {
     mesh.first = std::min(draw.first_index, available);
     mesh.count = std::min(draw.index_count, available - mesh.first);
     mesh.number = uint32_t(&draw - frame.draws.data());
-    mesh.place = glow ? kGlow : kScene;
+    mesh.place = glow ? kGlow : over ? kFinal : kScene;
+    mesh.over = over;
     mesh.reads = reads;
     ready.push_back(mesh);
 
@@ -1794,6 +2096,7 @@ void Renderer::Render(const CapturedFrame& frame) {
         list_->Dispatch((skinning.count + 63) / 64, 1, 1);
       }
     }
+    CopyDepth();  // for what is see-through; Copy(kScene) renews it
     Barrier(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // The projection with the depth range in it: the game leaves the last hundredth to the sky.
     float to_depth[16];
@@ -1810,6 +2113,7 @@ void Renderer::Render(const CapturedFrame& frame) {
 
   bool scene_copied = false, finished = false;
   UINT place = kScene;
+  bool over = false, over_begun = false, over_glows = false;
   for (const Ready& mesh : ready) {
     // The game takes one copy of the scene for the meshes, and a new one for each step after it.
     const bool pass = mesh.number >= frame.draws.size();
@@ -1819,7 +2123,15 @@ void Renderer::Render(const CapturedFrame& frame) {
         scene_copied |= from == kScene;
       }
     }
-    if (mesh.place != place) draw_into(place = mesh.place);
+    if (mesh.over && !over_begun) {  // the scene is done with these
+      list_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+      over_begun = true;
+    }
+    if (mesh.over && mesh.place == kGlow && !over_glows) {
+      list_->ClearRenderTargetView(TargetView(kBuffers + kGlow), nothing, 0, nullptr);
+      over_glows = true;
+    }
+    if (mesh.place != place || mesh.over != over) draw_into(place = mesh.place, over = mesh.over);
     finished |= place == kFinal;
     draw_mesh(mesh, false);
     ++drawn;
@@ -1863,7 +2175,6 @@ void Renderer::Render(const CapturedFrame& frame) {
     list_->DrawInstanced(3, 1, 0, 0);
   }
 
-  const std::string shot = REXCVAR_GET(native_renderer_shot);
   ComPtr<ID3D12Resource> readback;
   const UINT row_pitch = kWidth * 4;  // a multiple of 256
   if (!shot.empty() && shot != last_shot_ && drawn) {
@@ -1891,9 +2202,9 @@ void Renderer::Render(const CapturedFrame& frame) {
   Wait(frame);
   if (readback) {
     SaveShot(shot, readback.Get(), row_pitch);
-    SaveFrame(shot + ".frame", frame);
+    SaveFrame(shot + ".frame", captured);
     CapturedFrame passes;
-    passes.draws = frame.passes;
+    passes.draws = captured.passes;
     SaveFrame(shot + ".passes", passes);
     if (FILE* file = std::fopen((shot + ".ramp").c_str(), "wb")) {
       std::fwrite(frame.ramp.data(), 4, frame.ramp.size(), file);

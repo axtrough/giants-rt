@@ -77,6 +77,9 @@ struct CapturedDraw {
   std::vector<uint32_t> fetch_constants, vertex_shader, pixel_shader;
   // The boolean shader constants, a bit each: they switch parts of the shaders on.
   uint32_t booleans[8];
+  // Set by the renderer: the part of its opacity that is left to a layer of grass with others put
+  // between it and the next.
+  float layer_share = 1;
 };
 
 struct CapturedFrame {

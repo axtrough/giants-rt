@@ -301,6 +301,7 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
   }
   instance.InstanceID = AddCaster(mesh.cut_out, mesh.coordinates);
   instance.InstanceMask = mask;
+  instance.InstanceContributionToHitGroupIndex = mask;  // for the shader to tell a hit's
   instance.AccelerationStructure = mesh.structure->GetGPUVirtualAddress();
   instances_.push_back(instance);
 }
