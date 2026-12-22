@@ -1,0 +1,129 @@
+#pragma once
+
+// Captures the engine's draw calls each frame for the native D3D12 renderer.
+//
+// The hook at igGeometryAttr::draw fills a CapturedFrame
+// with every draw's vertex data, index data, matrices and texture info. NativeFrameEndHook, at the
+// game's VdSwap call, completes the frame for the renderer to take.
+
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <vector>
+
+namespace native_capture {
+
+inline constexpr uint32_t kSamplers = 16;
+
+// Vertex format element, decoded from igVertexFormat.
+struct VertexElement {
+  uint8_t type;        // 0x02 float3, 0x03 float4, 0x05 D3DCOLOR, 0x28 DEC3N, 0x2A half2
+  uint8_t usage;       // 0 position, 1 normal, 2 tangent, 4 colour, 5 texcoord,
+                       // 6 bone weights, 8 bone indices
+  uint8_t usage_index; // 0 or 1 (lightmap UV)
+  uint16_t offset;     // byte offset in the vertex
+};
+
+struct VertexFormat {
+  uint32_t stride;
+  // Skinned meshes hold two arrays: this many bytes per vertex of everything else, then, from the
+  // next multiple of 16, the texture coordinates and colours. 0: one interleaved array.
+  uint32_t first_stream_stride;
+  std::vector<VertexElement> elements;
+
+  // Where a vertex array of this format holds an element of vertex 0, and its distance to the next.
+  size_t Offset(const VertexElement& element, uint32_t vertex_count) const {
+    const bool second = first_stream_stride && (element.usage == 4 || element.usage == 5);
+    return element.offset + (second ? (size_t(first_stream_stride) * vertex_count + 15) & ~size_t(15) : 0);
+  }
+  uint32_t Stride(const VertexElement& element) const {
+    if (!first_stream_stride) return stride;
+    return element.usage == 4 || element.usage == 5 ? stride - first_stream_stride : first_stream_stride;
+  }
+};
+
+// A single draw call captured from the engine.
+struct CapturedDraw {
+  // Geometry: the vertex data as the game holds it (big-endian), the indices host-endian.
+  std::vector<uint8_t> vertex_data;
+  std::vector<uint16_t> index_data;  // empty when not indexed
+  VertexFormat format;
+  uint32_t vertex_count;
+  uint32_t primitive_count;
+  uint32_t first_index;
+  uint32_t index_count;     // of the D3D draw
+  uint32_t primitive_type;  // 3 triangle list, 4 triangle strip
+
+  // Matrices from the visual context, row-major, row vectors.
+  float projection[16];
+  float view[16];
+  float model[16];
+
+  // The Xenos texture fetch constants of the first samplers (address, format, size), as the D3D
+  // device holds them; all zero where nothing is bound. On characters 0 is the diffuse texture,
+  // 3 environment, 4 normal, 6 specular.
+  uint32_t texture_fetch[kSamplers][6];
+
+  // The D3D device's copies of the render state registers at the draw.
+  uint32_t depth_control, blend_control, color_control, mode_control, color_mask;
+  float alpha_ref;
+  uint32_t surface_info, color_info;
+  float depth_scale, depth_offset;  // of the viewport: the sky is moved to the far end
+  // Shader constants, 256 float4 each, still big-endian: the vertex shader's, then the pixel
+  // shader's.
+  std::vector<uint32_t> constants;
+  // All fetch constants (textures from the start, vertex buffers from the end) and the microcode of
+  // both shaders, big-endian.
+  std::vector<uint32_t> fetch_constants, vertex_shader, pixel_shader;
+  // The boolean shader constants, a bit each: they switch parts of the shaders on.
+  uint32_t booleans[8];
+};
+
+struct CapturedFrame {
+  std::vector<CapturedDraw> draws;
+  uint64_t frame_number;
+  void Clear() {
+    draws.clear();
+    frame_number = 0;
+  }
+};
+
+// Thread-safe frame capture state.
+class FrameCapture {
+ public:
+  static FrameCapture& Get();
+
+  // Called by the geometry draw hook: captures one draw call.
+  void CaptureGeometryDraw(uint32_t attr_guest, uint32_t ctx_guest);
+
+  // Called at the D3D draw the last captured geometry leads to: adds the device's state, complete
+  // only then, and puts the draw into the frame.
+  void CaptureDeviceDraw(uint32_t device_guest, uint32_t first_index, uint32_t index_count);
+
+  // Called where the D3D device sets up a vertex shader for a draw: with no arguments it takes the
+  // shader object's own microcode, else a copy patched for the vertex layout in the command buffer.
+  void SetVertexShaderCopy(uint32_t address = 0, uint32_t bytes = 0);
+
+  // Called at frame boundaries to swap the captured frame to the renderer.
+  void EndFrame();
+
+  // The renderer reads this. Lock, copy, unlock.
+  bool TakeFrame(CapturedFrame& out);
+
+ private:
+  void RefreshVertexShader();
+
+  std::mutex mutex_;
+  CapturedFrame building_;     // the frame being built (game thread)
+  CapturedFrame completed_;    // the last complete frame (renderer reads)
+  bool frame_ready_ = false;
+  uint64_t frame_counter_ = 0;
+
+  CapturedDraw pending_;  // the geometry whose D3D draw comes next (game thread)
+  bool has_pending_ = false;
+  uint32_t last_vertex_shader_ = 0;  // physical address of the last captured draw's
+  std::vector<uint32_t> vertex_shader_copy_;  // empty: the shader object's own is in use
+  std::chrono::steady_clock::time_point last_report_{};
+};
+
+}  // namespace native_capture

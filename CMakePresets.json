@@ -1,0 +1,5 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+    "include": ["thirdparty/skylanders-portal/cmake/GamePresets.json"]
+}

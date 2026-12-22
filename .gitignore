@@ -1,0 +1,35 @@
+/rom/*
+!/rom/README.md
+/generated/*
+!/generated/rexglue.cmake
+/out/
+/logs/
+/scratch/
+/.worktrees/
+/dist
+/installer/staging/
+/installer/Output/
+/tools/__pycache__
+/tools/renderdoc/__pycache__
+/docs/superpowers/
+/.superpowers/
+.mcp.json
+/bin/
+
+# Game data and figure dumps: never commit
+*.iso
+*.xex
+*.sky
+*.dump
+**/figures/**/*.bin
+
+# Python caches (they keep the source file's full path)
+__pycache__/
+*.py[cod]
+
+# A local preset for the developer kit build (SKYLANDERS_DEVKIT_DIR), never committed
+CMakeUserPresets.json
+
+# Profile-guided builds: counts of instrumented runs, merged profiles (made from the owner's saves)
+*.profraw
+*.profdata

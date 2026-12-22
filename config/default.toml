@@ -1,0 +1,427 @@
+# Codegen fixes for default.xex (Skylanders: Giants, Xbox 360).
+# Keys use the same schema as the manifest's [entrypoint] table.
+# Every entry (or group of same-reason entries) needs a comment: what's at the address, how it was
+# found, and why the fix is safe. Addresses from SwapForceRecomp, SSARecomp or GiantsRecomp by
+# TheBiemGamer apply to their own executables only and are checked against this one first.
+#
+# Entries are added as codegen and the runtime report them.
+
+# The CRT's setjmp (0x82608880: stores f14-f31, r13-r31, v64-v127, LR and CR into the buffer in r3)
+# and longjmp (0x825DD6A0: loads them back from it), found by their shape (the same CRT code as
+# SSARecomp's). Recompiled as is, longjmp only sets the guest registers and returns to its caller,
+# so whatever setjmp guards (in SSARecomp the game's Lua errors inside a pcall) ran on into exit(1)
+# and crashed in the exit handlers (SSARecomp #42). With the addresses set, codegen turns the calls
+# into the host setjmp/longjmp of the generated header (ppc_setjmp/ppc_longjmp), which also restore
+# the guest registers. Safe: setjmp and longjmp have no other job, and every register lives in ctx.
+setjmp_address = 0x82608880
+longjmp_address = 0x825DD6A0
+
+# Four jump tables in the Bink bit-stream decoder whose index is built from masked bits with no
+# bounds check, so codegen guessed too few entries (4, 8, 4, 8) and the generated switch trapped:
+# the first boot ended with 0xC000001D right after the Activision logo. Each table has exactly 11
+# code addresses, read from guest memory with the input script's `dump` (the 12th word is an
+# instruction); the registers are the ones the generated switches use. Found first by
+# TheBiemGamer (GiantsRecomp, MIT, same default.xex), checked here.
+# sub_821658B8: index r7 = bits & 7 for 0..6, (bits & 3) + 7 for 7..10; table at 0x821659A8.
+[[switch_tables]]
+address = 0x821659A4
+register = 7
+labels = [0x821659D4, 0x821659F4, 0x82165B90, 0x82165D2C, 0x82165EC8, 0x82166064, 0x82166200, 0x8216639C, 0x82166538, 0x82166720, 0x82166908]
+
+# sub_82166B30, table at 0x82166BEC.
+[[switch_tables]]
+address = 0x82166BE8
+register = 19
+labels = [0x82166C18, 0x82166C40, 0x82166E24, 0x82167008, 0x821671EC, 0x821673D0, 0x821675B4, 0x82167798, 0x8216797C, 0x82167BAC, 0x82167DDC]
+
+# sub_8216A958, table at 0x8216AA08.
+[[switch_tables]]
+address = 0x8216AA04
+register = 10
+labels = [0x8216AA34, 0x8216AA48, 0x8216AA98, 0x8216AAE8, 0x8216AB38, 0x8216AB88, 0x8216ABD0, 0x8216AC20, 0x8216AC70, 0x8216ACEC, 0x8216AD68]
+
+# sub_82169318, table at 0x821693D4.
+[[switch_tables]]
+address = 0x821693D0
+register = 20
+labels = [0x82169400, 0x82169410, 0x82169598, 0x82169720, 0x821698A8, 0x82169A30, 0x82169BB8, 0x82169D40, 0x82169EC8, 0x8216A074, 0x8216A220]
+
+# 0x821C8990 is mr r4,r30 in sub_821C8930, a script's OpMacroParameter being bound to its
+# macro's parameter, on the path for a value (a ValueRHSVariant): r3 is the value the next call
+# (bl 0x821E42D8) evaluates, r31 the parameter. Found from the front end's new-game script ("Difficulty
+# UI - Show Difficulty Menu" called with "allow nightmare" = system flag 3) to the ops' execute
+# functions. src/hooks/nightmare_hook.cpp swaps r3 for the call's literal 1 for that one parameter
+# when nightmare_from_start is on (off by default); r3 is only that call's argument.
+[[midasm_hook]]
+address = 0x821C8990
+name = "NightmareParamHook"
+registers = ["r3", "r31"]
+
+# sub_821E4C18 is the scripts' subtraction: it evaluates the expression in r3 (kept in r30; its left
+# value into the result at r31, its right value onto the stack at r1+80) and stores left - right on
+# one of three paths picked by the two values' types: 0x821E4C8C subf r8,r9,r11 (two ints, r9 the
+# right), 0x821E4CCC fsubs f12,f0,f13 (two floats, f13 the right) and 0x821E4CF8 fsubs f10,f0,f11
+# (a float minus an int, f11 the int made a float). Found 2026-11-02 from the player's "On Hurt"
+# script (decoded from a Level_214 snapshot: "creature info temp.hp - damage") to the function its
+# expression points to, the same function as Trap Team's sub_822880B0. src/hooks/health_hook.cpp
+# sets the right value to 0 for exactly that expression with cheat_no_health_loss on (off by
+# default). The registers aren't read after the instruction.
+[[midasm_hook]]
+address = 0x821E4C8C
+name = "ScriptSubtractIntsHook"
+registers = ["r30", "r9"]
+
+[[midasm_hook]]
+address = 0x821E4CCC
+name = "ScriptSubtractFloatHook"
+registers = ["r30", "f13"]
+
+[[midasm_hook]]
+address = 0x821E4CF8
+name = "ScriptSubtractIntRightHook"
+registers = ["r30", "f11"]
+
+# sub_821E4908 and sub_821E4F20 are the scripts' addition and multiplication, built as the
+# subtraction above: the expression in r30, the left value into the result at r31, the right value
+# from r1+80, and three paths picked by the values' types: two ints (0x821E497C add r8,r10,r11 and
+# 0x821E4F94 mullw r8,r11,r9: r11 / r9 the right), two floats or an int made a float plus a float
+# (0x821E49C0 fadds f12,f0,f13 and 0x821E4FD4 fmuls f12,f0,f13: f13 the right) and a float with an
+# int (0x821E49EC fadds f10,f11,f0 and 0x821E5000 fmuls f10,f11,f0: f11 the int made a float).
+# Found 2026-11-06 from "Game - Award Money" (amount = val + amount) and "Game - Award
+# Experience" (amount = Difficulty XP Multiplier * amount), decoded from a Level_214 snapshot.
+# src/hooks/multiplier_cheats_hook.cpp scales the right value of exactly those two expressions by
+# cheat_gold_multiplier / cheat_xp_multiplier (1, off, by default). The registers aren't read after
+# the instruction.
+[[midasm_hook]]
+address = 0x821E497C
+name = "ScriptAddIntsHook"
+registers = ["r30", "r11"]
+
+[[midasm_hook]]
+address = 0x821E49C0
+name = "ScriptAddFloatHook"
+registers = ["r30", "f13"]
+
+[[midasm_hook]]
+address = 0x821E49EC
+name = "ScriptAddIntRightHook"
+registers = ["r30", "f11"]
+
+[[midasm_hook]]
+address = 0x821E4F94
+name = "ScriptMultiplyIntsHook"
+registers = ["r30", "r9"]
+
+[[midasm_hook]]
+address = 0x821E4FD4
+name = "ScriptMultiplyFloatHook"
+registers = ["r30", "f13"]
+
+[[midasm_hook]]
+address = 0x821E5000
+name = "ScriptMultiplyIntRightHook"
+registers = ["r30", "f11"]
+
+# Telling the players' creatures (health_hook.cpp): 0x821D84B4 is in sub_821D8408, the
+# set-reference op's execute (vtable 820DF988 slot 27), right before it calls the target variable's
+# setter: r3 = where the reference is kept, r28 = the resolved source, r31 = the op. For "joined
+# scratch.hp -> joined scratch.creature info.hp" (a Skylander joining) the source is the player's hp
+# variable. sub_821E42D8 is called by the set-value op's execute (sub_821E1168) with r3 = the
+# expression and r4 = its target variable: for "Combat - Hurt Creature" the hurt creature's hp. Found
+# 2026-11-02 (runs\health\giants_v5_long). Both hooks only read.
+[[midasm_hook]]
+address = 0x821D84B4
+name = "ScriptSetReferenceHook"
+registers = ["r3", "r28", "r31"]
+
+[[midasm_hook]]
+address = 0x821E42D8
+name = "ScriptAssignEntryHook"
+registers = ["r3", "r4"]
+
+# 0x821E2490 is cmpwi cr6,r3,1 in sub_821E2438, the check value op's execute (vtable 820E1448 slot
+# 27), right after its compare (bl 0x821E4410): r3 is the result (below 1 skips the op's next +0x1A
+# ops), r31 the op. Found 2026-11-06 from "Combat - Hurt Creature"'s crit and elemental zone checks
+# (decoded from a Level_214 snapshot) to their ops' vtable, as Trap Team's 0x82285CE0.
+# src/hooks/attribute_cheats_hook.cpp sets r3 for those checks only, with cheat_always_crit or
+# cheat_elemental_power on, and for the portal's arrival sequence's waits ("UI Update - 4. Loading
+# Tag Complete Seq") once it ran figure_intro_seconds (src/hooks/figure_intro_hook.cpp), all off by
+# default; r3 is read only by the compare right after.
+[[midasm_hook]]
+address = 0x821E2490
+name = "AttributeCheckHook"
+registers = ["r3", "r31"]
+
+# 0x82153DB0 is in BinkOpen (sub_82153BE8, Bink 2), right after it reads the 44-byte header into
+# r1+96 and just before the "KB2e" signature compare; the file and the in-memory header path both
+# branch here. Found by TheBiemGamer (GiantsRecomp, MIT, same default.xex), checked in this
+# project's generated code. src/hooks/intro_skip_hook.cpp cuts the logo movies (skip_intro, on)
+# and optionally the opening movie (skip_opening_movie, off) by setting their frame count to 1;
+# other movies pass unchanged.
+[[midasm_hook]]
+address = 0x82153DB0
+name = "BinkHeaderLoaded"
+registers = ["r1"]
+
+# 0x82155B08 is the start of BinkClose (the Bink 2 SDK's, the same code in all four later games):
+# found as the one Bink call in the game's movie close (sub_82334CB0), which clears the movie's
+# handle right after it; that close is its only caller. With ultrawide active,
+# src/hooks/ultrawide_hook.cpp turns the presenter's side bars it put up for the movie (at
+# BinkOpen, see BinkHeaderLoaded) off again; it reads and changes no guest state.
+[[midasm_hook]]
+address = 0x82155B08
+name = "BinkCloseHook"
+registers = []
+
+# 0x8217F350 is in the tfbXenonApplication setup (sub_8217F2D8), the compare of XGetGameRegion's
+# result (r3) that picks the European or the North American language set; the disc has the text of
+# both. src/hooks/language_region_hook.cpp reports the European region there when German or
+# Italian is chosen, so the game loads GERMAN.pak / ITALIAN.pak instead of falling back to English.
+# Found in the generated code; only this call site sees the changed value.
+[[midasm_hook]]
+address = 0x8217F350
+name = "GameRegionForLanguage"
+registers = ["r3"]
+
+# 0x822F197C is in the game clock's step (sub_822F18D8, called once per frame from sub_8223C4B8):
+# the compare of this frame's time step (f0) with the clock's minimum step (f13, loaded from +0x10
+# of the clock, r31) that would raise shorter steps to the minimum (the Cemu packs for the Wii U
+# version patch out such a clamp against a speed-up above 120 FPS). Here the minimum is 0, so it
+# never does: src/hooks/game_clock_hook.cpp only logs the minimum and, with game_clock_log, the game
+# time against real time (speed 1.000 measured at 230-240 FPS). It changes nothing. Found
+# 2026-10-20 in the Ghidra listing and checked in the generated code.
+[[midasm_hook]]
+address = 0x822F197C
+name = "GameClockMinStepHook"
+registers = ["f0", "f13", "r31"]
+
+# 0x8223C70C is in sub_8223C6C0, which hands out this frame's time step to the physics (sub_822420A0
+# passes it to the Havok world's step, sub_824C1350, once per frame) and to six other per-frame
+# callers. It keeps the frame's time (+100 of the time object, f0) between half and three times the
+# nominal step (+96, 1/60 s, f11); this address is the store that raises a shorter step to the half
+# (f13). So above 120 FPS every frame still stepped 1/120 s and the physics ran FPS/120 times as fast
+# (Core of Light #226: a 3 s walk at about 160 FPS went 7 % further than at 60). Found 2026-12-14 in
+# the dev kit by counting the calls of the Havok simulation's functions (vtable 8204E3BC) per second:
+# one step per frame, never shorter than 1/120 s. PhysicsStepMinimumHook (src/hooks/game_clock_hook.cpp)
+# makes the minimum half of the shortest frame the frame rate limit allows (at least 1/600 s) and
+# jumps over the store when the step is above it; the walk then goes as far at 120-160 FPS as at 110
+# without the change. Safe: with a limit up to 120 nothing changes, also for a step the game slows or
+# stops (code reviews 2026-12-14); above, a slowed step still gets half of real time as at 60 FPS,
+# and no step gets shorter than 1/600 s (the frame rate stops at 600). The six other callers only add
+# up or multiply the step (no division in them, checked in the generated code).
+[[midasm_hook]]
+address = 0x8223C70C
+name = "PhysicsStepMinimumHook"
+registers = ["f0", "f13"]
+jump_address_on_true = 0x8223C720
+
+# 0x82198530, 0x82198580, 0x82199988 and 0x821999B0 are the calls of the scene camera's set-up
+# (every frame with the camera's FOV; every frame 40 degrees wider; every third frame) to the
+# perspective builder sub_822D0240(r3 = projection matrix, f1 = horizontal FOV, f2 = vertical FOV,
+# f3 = aspect, f4 = near, f5 = far; radians), as in SwapForceRecomp (hook UltrawideFovHook): the
+# builder found by Swap Force's instructions, the call by a probe on all its callers (every frame,
+# 16:9, the camera's FOV). src/hooks/ultrawide_hook.cpp widens f3 (and f1, keeping the vertical FOV)
+# for a window wider than 16:9 with ultrawide_fov on; it only changes these calls' arguments.
+# r3 (the matrix it fills) and the unchanged FOVs also go to src/hooks/rt_camera_hook.cpp.
+[[midasm_hook]]
+address = 0x82198530
+name = "UltrawideFovHook"
+registers = ["r3", "f1", "f2", "f3"]
+
+[[midasm_hook]]
+address = 0x82198580
+name = "UltrawideFovHook"
+registers = ["r3", "f1", "f2", "f3"]
+
+[[midasm_hook]]
+address = 0x82199988
+name = "UltrawideFovHook"
+registers = ["r3", "f1", "f2", "f3"]
+
+[[midasm_hook]]
+address = 0x821999B0
+name = "UltrawideFovHook"
+registers = ["r3", "f1", "f2", "f3"]
+
+# 0x821910E8 is lfs f0,184(r11) in sub_821910A8, the UI camera's set-up: r11 is the screen object
+# the UI is laid out on (+180 width, +184 height, 1280 x 720), which the set-up then reads into
+# the camera and its orthographic projection (bl sub_822D0100 at 0x82191188, the ortho builder:
+# f1 / f2 left / right, f3 / f4 bottom / top). Found from that call; the approach is
+# GiantsRecomp's by TheBiemGamer. src/hooks/ultrawide_hook.cpp sets the width to the height x the
+# window's aspect with ultrawide_hud and ultrawide_fov on a wider window, so the game lays the UI
+# out to the window's edges; otherwise it puts the game's own width back.
+[[midasm_hook]]
+address = 0x821910E8
+name = "UltrawideHudHook"
+registers = ["r11"]
+
+# The scene size hooks (src/hooks/scene_size_hook.cpp; on by default with scene_size =
+# 1280x720, off when it is empty). sub_821939E0 makes the scene's render target at the screen's size, at most 1000x600 (a
+# RenderDoc capture in the first level shows the scene resolved into a 1000x600 texture; this is the
+# only code with that limit). 0x82193A38 is where both paths of the width's limit meet, r29 = the
+# width; 0x82193A60 the same for the height, r5. The hooks put scene_size there when the game chose
+# its own 1000 / 600, before sub_82196150 makes the target with them; r29 and r5 are only that size.
+[[midasm_hook]]
+address = 0x82193A38
+name = "SceneWidthHook"
+registers = ["r29"]
+
+[[midasm_hook]]
+address = 0x82193A60
+name = "SceneHeightHook"
+registers = ["r5"]
+
+# The same limit as two small functions for the other code that sizes things after the scene (the
+# texture it is resolved into, its post effects): sub_8218ED90 returns the screen's width but at
+# most 1000, sub_8218EDD8 its height but at most 600; 0x8218EDC8 and 0x8218EE10 are where both of
+# their paths meet, r3 the value returned. The same hooks put scene_size there.
+[[midasm_hook]]
+address = 0x8218EDC8
+name = "SceneWidthResultHook"
+registers = ["r3"]
+
+[[midasm_hook]]
+address = 0x8218EE10
+name = "SceneHeightResultHook"
+registers = ["r3"]
+
+# The EDRAM plan for a scene larger than the 360's (GiantsRecomp #30), as Swap Force's two hooks of
+# the same name. Giants allocates EDRAM per render pass only (Swap Force's frame planner heap isn't
+# in this game: no lis r5,0x20 anywhere, and the surfaces' _overrideBase is never set), so two are
+# enough. Found 2026-10-25 by comparing the recompiled code with Swap Force's sub_825138F8 /
+# sub_82514448: sub_822F9B20 and sub_822FA6E8 are the same code instruction for instruction.
+# 0x822F9C30 is cmpwi cr6,r5,0x800 in sub_822F9B20, the tiling decision: r5 = the pass's tiles
+# (mullw at 0x822F9C20), above 2048 it is cut into predicated-tiling strips, which the SDK can't
+# resolve (scenes from 1120x640 on drew black outside). src/hooks/scene_size_hook.cpp lowers r5 to
+# 2048 when the pass fits into the 4096-tile EDRAM the SDK runs; r5 isn't read on that path.
+[[midasm_hook]]
+address = 0x822F9C30
+name = "EdramTilingHook"
+registers = ["r5"]
+
+# 0x822FA8A8 follows subfic r9,r11,0x800 in sub_822FA6E8, the per-pass EDRAM allocation: the depth
+# surface goes to the top of a 2048-tile EDRAM, 2048 minus its tiles (r11), stored by stw
+# r9,0x80(r23) one instruction on (_edramBase). With the 4096-tile EDRAM the hook puts it at the top
+# of that instead, so a larger scene's colours and depth don't overlap; r9 is only read by that store.
+[[midasm_hook]]
+address = 0x822FA8A8
+name = "EdramDepthBaseHook"
+registers = ["r9", "r11"]
+
+# 0x8219C9E8 is the first of three stores of the bloom intensity (f8, just loaded from +52 of
+# Toys for Bob's bloom effect object, _bloomIntensity) into the colour vector of the bloom combine
+# pass's shader constants in sub_8219C730 (its stack +80 / +84 / +88). Found from the combine
+# shader's handle (global 0x826ECF70, loaded with "tfb_bloom_combine_PS" by sub_822308F0) and its
+# only drawing user. src/hooks/post_effects_hook.cpp scales f8 by bloom_strength; f8 is not used
+# after the three stores, and the object's field stays as it is.
+[[midasm_hook]]
+address = 0x8219C9E8
+name = "BloomStrengthHook"
+registers = ["f8"]
+
+[functions]
+# Function starts the analyzer put one instruction late (SSARecomp #33 / GiantsRecomp #23), found in
+# the whole code (a dump of guest memory with the input script's `save`): right after a `blr`, an
+# instruction that is no known start, followed by one that is. A function the analyzer reached
+# through a branch to its second instruction while its real start is only in a pointer table; such a
+# function, when called, ends the game with "Call to invalid or unregistered function". The same
+# search found the ones SuperChargersRecomp and ImaginatorsRecomp crashed on at boot, and their
+# entries fixed it. A start that was in fact the second half of the function before only splits it,
+# which the generated code handles as a tail call. No size given, the analyzer finds the end.
+0x821D73AC = {}
+0x8245C178 = {}
+0x8248111C = {}
+0x824AE338 = {}
+0x824F7F10 = {}
+0x82508A58 = {}
+0x82580810 = {}
+0x82598FF4 = {}
+0x825990D4 = {}
+
+# 0x823350DC is in the game's movie update (sub_82334F00): after BinkDoFrame and the frame's
+# present call it compares the HBINK's (r31) FrameNum (+12) with its Frames (+8); equal ends the
+# movie, else BinkNextFrame. Found with debug/bink_frame_check.py (the FrameNum and Frames loads
+# and their compare, next to Bink calls; the other match is inside Bink's own BinkNextFrame).
+# src/hooks/intro_skip_hook.cpp sets Frames to FrameNum when a movie_skip_buttons button was
+# pressed while this movie plays (skylanders-portal movie_skip.h), so the game ends the movie its
+# own way, as if it had played out; without a press it changes nothing.
+[[midasm_hook]]
+address = 0x823350DC
+name = "MovieEndCheckHook"
+registers = ["r31"]
+
+# sub_82246390 asks the object in the global 0x82673738 (lwz r10,14136(r8)) a question: it copies ten doubles from
+# the buffer its +120 points to, calls an entry of its table and returns a float in f1, or the default f31 (the float at 0x820D0124) when
+# nothing was found. Found 2026-12-03 in the night test round's first sweep of the Heroic Challenges: in 9 of 9 runs a
+# challenge level crashed within a second of being asked for, reading guest 0x78 (the global was 0: sub_822433F8 makes
+# the object, sub_82244120 tears it down around a level change). Safe: the hook returns only while the global is 0,
+# and then with the function's own "nothing found" answer in f1; with the object there it changes nothing
+# (src/hooks/world_query_hook.cpp).
+[[midasm_hook]]
+address = 0x82246390
+name = "NullWorldQueryHook"
+registers = ["f1"]
+return_on_true = true
+
+# 0x8232E5E0 is igGeometryAttr::draw (vtable 0x82114550, slot 16; the class's meta object is
+# registered by sub_8232AF90 with the name "igGeometryAttr"): it binds the attribute's vertex
+# array (+16, its handle +32) and index array (+20, handle +36) on the visual context (r4) and
+# calls igVisualContext::draw. Found 2026-12-21 from the class name string in the dumped image
+# (dump_xex_image) and the generated code. src/hooks/native_draw_probe.cpp logs its fields with
+# native_draw_log; it changes nothing.
+[[midasm_hook]]
+address = 0x8232E5E0
+name = "NativeGeometryAttrDrawHook"
+registers = ["r3", "r4"]
+
+# 0x822FC560 is igVisualContext::draw (r4 primitive type, r5 primitive count, r6 first index):
+# called by igGeometryAttr::draw, it ends in the XDK's D3DDevice_DrawIndexedVertices
+# (sub_823E07F8) or D3DDevice_DrawVertices (sub_823E03E0). src/hooks/native_draw_probe.cpp counts
+# its draws with native_draw_log; it changes nothing.
+[[midasm_hook]]
+address = 0x822FC560
+name = "NativeVisualContextDrawHook"
+registers = ["r4", "r5", "r6"]
+
+# 0x82324AD8 is igTextureBindAttr2::apply (vtable 0x820EBD70, slot 16): it resolves the attribute's
+# igTextureAttr2 (+16) to a texture handle, sets its filter and wrap modes and binds it to the unit
+# at +8 (sub_822FEFA8, which keeps the handle at ctx + 2936 + 4 * unit). Found 2026-12-21 from the
+# class name string. src/hooks/native_draw_probe.cpp logs the texture objects with
+# native_draw_log; it changes nothing.
+[[midasm_hook]]
+address = 0x82324AD8
+name = "NativeTextureBindHook"
+registers = ["r3", "r4"]
+
+# 0x823DAA1C is the game's only call of the kernel's VdSwap (bl 0x8261BFF0, in the XDK's swap): the
+# frame's draws have all been issued. Found 2026-12-22 in the generated code.
+# src/hooks/native_frame_capture.cpp completes the captured frame there; it reads and changes no
+# guest state.
+[[midasm_hook]]
+address = 0x823DAA1C
+name = "NativeFrameEndHook"
+registers = []
+
+# 0x823E07F8 is the XDK's D3DDevice_DrawIndexedVertices, called by igVisualContext::draw
+# (sub_822FC560) with r3 the device, r5 the first index, r6 the index count. Found 2026-12-22 in the
+# generated code. src/hooks/native_frame_capture.cpp reads the device's render state, textures and
+# shader constants there, once the engine has set them all; it changes no guest state.
+[[midasm_hook]]
+address = 0x823E07F8
+name = "NativeDeviceDrawHook"
+registers = ["r3", "r5", "r6"]
+
+# The draw's vertex shader. 0x823EF0B4 (in sub_823EECA8, before bl 0x823EEAB8) is where the
+# device starts to set one up. It patches the microcode for the vertex layout in the shader object, or,
+# if that serves another layout, in a copy in the command buffer: 0x823EEA94 is the end of
+# sub_823EE958, r26 the copy's address, r27 its size in bytes. Found 2026-12-22 in the generated code.
+# src/hooks/native_frame_capture.cpp reads the copy; both change no guest state.
+[[midasm_hook]]
+address = 0x823EF0B4
+name = "NativeVertexShaderHook"
+registers = []
+
+[[midasm_hook]]
+address = 0x823EEA94
+name = "NativeVertexShaderCopyHook"
+registers = ["r26", "r27"]

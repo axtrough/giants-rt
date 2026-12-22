@@ -1,0 +1,158 @@
+// Draws a frame saved by the native renderer (native_renderer_shot writes it next to the picture)
+// without the game, with the renderer's own code:
+//   replay <frame> <picture.bmp> [setting=value ...] [only=<draw>] [skip=<draw>]
+//     [again=<first>-<last>]
+// Settings: maps (folder), shaders (folder), view (see native_renderer_view), booleans (all words, for "GNF2" frames,
+// which don't have them). again: draws the frame three times, then once more without those draws, as
+// if they were out of sight; the picture is the last one.
+//
+// Build, in this folder:
+//   clang++ -std=c++20 -O2 -D_CRT_SECURE_NO_WARNINGS -I. replay.cpp ../../src/hooks/shader_translator.cpp
+//     ../../src/hooks/native_shadows.cpp
+//     -o replay.exe -ld3d12 -ldxgi -ld3dcompiler -luser32
+
+#define NOMINMAX
+#include <windows.h>
+
+// The window stays hidden.
+#define ShowWindow(window, how) ShowWindow(window, SW_HIDE)
+#include "../../src/hooks/native_renderer.cpp"
+
+namespace native_capture {
+FrameCapture& FrameCapture::Get() {
+  static FrameCapture capture;
+  return capture;
+}
+bool FrameCapture::TakeFrame(CapturedFrame&) { return false; }
+}  // namespace native_capture
+
+namespace {
+
+std::vector<uint8_t> file_data;
+size_t file_at = 0;
+
+void Read(void* out, size_t bytes) {
+  if (file_at + bytes > file_data.size()) {
+    std::puts("the frame is cut short");
+    std::exit(1);
+  }
+  std::memcpy(out, &file_data[file_at], bytes);
+  file_at += bytes;
+}
+
+template <typename T>
+void Read(std::vector<T>& out, size_t count) {
+  out.resize(count);
+  Read(out.data(), count * sizeof(T));
+}
+
+}  // namespace
+
+int main(int count, char** arguments) {
+  if (count < 3) return std::puts("replay <frame> <picture.bmp> [setting=value ...]"), 1;
+  uint32_t booleans = ~0u;
+  int only = -1, skip = -1, hide_first = -1, hide_last = -1;
+  FLAG_native_renderer_shot = arguments[2];
+  for (int i = 3; i < count; ++i) {
+    const std::string text = arguments[i], value = text.substr(text.find('=') + 1);
+    if (text.starts_with("maps=")) FLAG_native_renderer_maps = value;
+    if (text.starts_with("shaders=")) FLAG_native_renderer_shaders = value;
+    if (text.starts_with("view=")) FLAG_native_renderer_view = std::stoi(value);
+    if (text.starts_with("booleans=")) booleans = uint32_t(std::stoul(value, nullptr, 16));
+    if (text.starts_with("only=")) only = std::stoi(value);
+    if (text.starts_with("skip=")) skip = std::stoi(value);
+    if (text.starts_with("again=")) {
+      hide_first = std::stoi(value);
+      hide_last = std::stoi(value.substr(value.find('-') + 1));
+    }
+  }
+  FILE* file = std::fopen(arguments[1], "rb");
+  if (!file) return std::puts("no such frame"), 1;
+  std::fseek(file, 0, SEEK_END);
+  file_data.resize(std::ftell(file));
+  std::fseek(file, 0, SEEK_SET);
+  if (std::fread(file_data.data(), 1, file_data.size(), file) != file_data.size()) return 1;
+  std::fclose(file);
+
+  uint32_t head[2];
+  Read(head, sizeof(head));
+  const bool with_depth_range = head[0] == 0x34464E47;
+  const bool with_booleans = with_depth_range || head[0] == 0x33464E47;
+  if (!with_booleans && head[0] != 0x32464E47) return std::puts("not a frame"), 1;
+  CapturedFrame frame = {};
+  for (uint32_t n = 0; n < head[1]; ++n) {
+    CapturedDraw draw = {};
+    uint32_t words[19];
+    Read(words, sizeof(words));
+    draw.format.stride = words[0];
+    draw.vertex_count = words[4];
+    draw.primitive_count = words[5];
+    draw.first_index = words[6];
+    draw.index_count = words[7];
+    draw.primitive_type = words[8];
+    draw.depth_control = words[9];
+    draw.blend_control = words[10];
+    draw.color_control = words[11];
+    draw.mode_control = words[12];
+    draw.color_mask = words[13];
+    draw.surface_info = words[14];
+    draw.color_info = words[15];
+    draw.format.first_stream_stride = words[16];
+    Read(&draw.alpha_ref, 4);
+    Read(draw.projection, 64);
+    Read(draw.view, 64);
+    Read(draw.model, 64);
+    Read(draw.fetch_constants, 192);
+    std::fill(std::begin(draw.booleans), std::end(draw.booleans), booleans);
+    if (with_booleans) Read(draw.booleans, sizeof(draw.booleans));
+    draw.depth_scale = 1;
+    if (with_depth_range) {
+      Read(&draw.depth_scale, 4);
+      Read(&draw.depth_offset, 4);
+    }
+    for (uint32_t i = 0; i < words[1]; ++i) {
+      uint32_t e[4];
+      Read(e, sizeof(e));
+      draw.format.elements.push_back({uint8_t(e[0]), uint8_t(e[1]), uint8_t(e[2]), uint16_t(e[3])});
+    }
+    Read(draw.constants, 2048);
+    Read(draw.vertex_shader, words[17]);
+    Read(draw.pixel_shader, words[18]);
+    Read(draw.vertex_data, words[2]);
+    Read(draw.index_data, words[3]);
+    const size_t address = _byteswap_ulong(draw.fetch_constants[95 * 2]) & 0x1FFFFFFC;
+    if (address + draw.vertex_data.size() <= 0x20000000) {
+      std::memcpy(rex::system::kernel_state()->memory()->physical_membase() + address, draw.vertex_data.data(),
+                  draw.vertex_data.size());
+    }
+    for (uint32_t i = 0; i < native_capture::kSamplers; ++i) {
+      if ((_byteswap_ulong(draw.fetch_constants[i * 6]) & 3) != 2) continue;
+      for (int k = 0; k < 6; ++k) {
+        draw.texture_fetch[i][k] = _byteswap_ulong(draw.fetch_constants[i * 6 + k]);
+      }
+    }
+    if ((only < 0 || only == int(n)) && skip != int(n)) frame.draws.push_back(std::move(draw));
+  }
+  while (file_at < file_data.size()) {
+    uint32_t fetch[6], words[5];
+    Read(fetch, sizeof(fetch));
+    Read(words, sizeof(words));
+    const TextureInfo info(fetch);
+    std::vector<uint8_t> row;
+    for (uint32_t y = 0; y < words[4]; ++y) {
+      Read(row, words[3]);
+      info.PutRow(y, row.data());
+    }
+  }
+
+  Renderer renderer;
+  if (!renderer.Initialize()) return 1;
+  if (hide_first >= 0) {
+    FLAG_native_renderer_shot = "";
+    for (int i = 0; i < 3; ++i) renderer.Render(frame);  // things have to stand still that long
+    FLAG_native_renderer_shot = arguments[2];
+    frame.draws.erase(frame.draws.begin() + hide_first,
+                      frame.draws.begin() + std::min<size_t>(hide_last + 1, frame.draws.size()));
+  }
+  renderer.Render(frame);
+}
