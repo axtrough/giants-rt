@@ -25,6 +25,11 @@ float RepeatSize(const native_capture::CapturedDraw& draw);
 
 class NativeShadows {
  public:
+  // How much the parts of a texture glow, 0 to 255; the most of each piece of it.
+  struct GlowMap {
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> texels;
+  };
   // Its pictures, as in shaders/native_light.hlsl. kSun: how much of the sun's disc is seen. kLight: what
   // comes from everything else, linear. kMirror: what mirrors show, alpha 0 elsewhere.
   // kAir: the light in the air, see there.
@@ -36,9 +41,12 @@ class NativeShadows {
   // What rays see of a mesh: its texture. They pass through where that is below cut in its alpha channel.
   struct Look {
     UINT slot = 0, sampler = 0;
-    float cut = 0;
+    float cut = 0;  // below 0: it glows only where its texture is clear, which lies by its second coordinates
     bool fades = false;  // the alpha of its vertices counts too
     float glow[3] = {};  // times its texture: the light it gives, linear
+    UINT glow_slot = 0;  // not 0: times the square of what these maps say for each texel, or least_glow
+    float least_glow = 0;
+    const GlowMap* glow_map = nullptr;  // the same for the CPU
   };
 
   // False if the GPU can't do it.
@@ -102,6 +110,8 @@ class NativeShadows {
     float alpha_cut;
     uint32_t indices = UINT32_MAX, vertices = 0;
     float glow[3] = {};
+    uint32_t glow_slot = 0;
+    float least_glow = 0;
   };
   struct Buffer {
     ComPtr<ID3D12Resource> resource;
@@ -157,6 +167,13 @@ class NativeShadows {
     float brightness;
   };
   std::vector<Lamp> lamps_;
+  // The glowing parts of deformed meshes: which vertices are around each, and how brightly it glows on average.
+  struct Part {
+    std::vector<uint16_t> vertices;
+    float brightness = 0;
+  };
+  std::map<std::array<uint32_t, 5>, std::vector<Part>> parts_;
+  const std::vector<Part>& PartsOf(const native_capture::CapturedDraw& draw, const std::vector<uint16_t>& indices, const Look& look);
   std::vector<Caster> sprite_casters_;
   std::vector<float> sprite_corners_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> sprite_geometry_;  // the same

@@ -20,6 +20,8 @@ import sys
 import numpy as np
 from PIL import Image
 
+from glow import GLOW, glow_map
+
 # Not stored in most materials. 1 is what the shader constants held for most draws of a captured
 # frame, and the disc files store 5, 10 and 20 but hardly ever 1.
 DEFAULT_EXPONENT = 1.0
@@ -38,6 +40,12 @@ METAL = {
 
 # Diffuse textures of water surfaces. Not of falls, foam and glimmer, which are layers over them.
 WATER = {'waterd'}
+# Of what shines through the cracks of the texture over it, where that one is clear.
+GLOWS = {'greenplasma'}
+# The pictures of shiny balls that stand for what surfaces mirror, by how their names begin: those of eyes, glass and
+# gems, whose coat is clear, and those of metals.
+CLEAR = ('specrim_eye', 'specrim_bigeye', 'cyclopseye', 'glassesspec', 'glassenv', 'gem_env', 'lightmap3_spec_gem', 'rimcrystal', 'gel')
+METALLIC = ('rim_metal', 'rimmetal', 'metalenv', 'metal_env', 'metalbot_rims', 'metalrim', 'metaldull_env', 'metal_blue_pocky_env')
 
 
 def smoothstep(low, high, x):
@@ -162,14 +170,23 @@ def make(source, target):
     report = open(os.path.join(previews, 'report.tsv'), 'w')
     report.write('key\tname\texponent\theight texels\tangle error\tinside out\troughness\tmetal\n')
     count, seen = 0, set()
+    for key, name in names.items():
+        kind = 4 if name.startswith(CLEAR) else 5 if name.startswith(METALLIC) else 0
+        if kind:
+            with open(os.path.join(target, key + '.gmat'), 'wb') as file:
+                file.write(struct.pack('<4sIIfI4B', b'GMAT', 1, 1, 0, kind, 255, 255, 255, 255))
     for key, bindings in sorted(uses.items(), key=lambda item: names.get(item[0], '')):
         name = names.get(key, key)
         normal_key = most_common([n for n, _, _ in bindings if n and names.get(n) != 'normalflat'])
         specular_key = most_common([s for _, s, _ in bindings if s and names.get(s) != 'black'])
-        if not normal_key and not specular_key and name not in METAL and name not in WATER:
+        if not normal_key and not specular_key and name not in METAL and name not in WATER | GLOWS | GLOW.keys():
             continue  # nothing to make a map from
         diffuse = load(source, key)
         if diffuse is None:
+            continue
+        if name in GLOWS:
+            with open(os.path.join(target, key + '.gmat'), 'wb') as file:  # one texel: its average colour
+                file.write(struct.pack('<4sIIfI4B', b'GMAT', 1, 1, 0, 3, *np.round(diffuse[..., :3].mean((0, 1)) * 255).astype(int), 255))
             continue
         # As large as the most detailed of the three.
         size = max((Image.open(os.path.join(source, k + '.dds')).size
@@ -201,11 +218,12 @@ def make(source, target):
         rough = roughness_map(exponent, specular, shape)
         metal = metal_map(name, diffuse)
 
-        packed = np.stack([level, rough, metal, np.ones(shape)], -1)
+        packed = np.stack([level, rough, metal, 1 - glow_map(name, diffuse)], -1)
         packed = np.round(packed * 255).astype('u1')
         with open(os.path.join(target, key + '.gmat'), 'wb') as file:
             # "GMAT", width, height, texels from the lowest (0) to the highest (255) height, 1 if the
-            # normal map is inside out, 2 for water, then RGBA8 rows: height, roughness, metal, unused.
+            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC), then RGBA8 rows: height, roughness, metal,
+            # 255 less how much it glows.
             file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, 2 if name in WATER else turned))
             file.write(packed.tobytes())
         label = name if name not in seen else f'{name}_{key[:4]}'

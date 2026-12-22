@@ -40,9 +40,9 @@ uint64_t Content(const uint8_t* data, size_t bytes) {
   return hash;
 }
 
-const native_capture::VertexElement* Element(const CapturedDraw& draw, uint8_t usage, uint8_t type) {
+const native_capture::VertexElement* Element(const CapturedDraw& draw, uint8_t usage, uint8_t type, uint8_t index = 0) {
   for (const auto& element : draw.format.elements) {
-    if (element.usage == usage && element.usage_index == 0 && element.type == type) return &element;
+    if (element.usage == usage && element.usage_index == index && element.type == type) return &element;
   }
   return nullptr;
 }
@@ -82,9 +82,9 @@ std::vector<float> Coordinates(const CapturedDraw& draw, const std::vector<uint1
 // coordinates of its corners, two halves each; its normal, folded onto a square of two signed bytes, and
 // the alpha of its corners in 5 bits each. xyz: the positions, null: no normals. fades: the alpha counts.
 std::vector<uint32_t> Surfaces(const CapturedDraw& draw, const std::vector<uint16_t>& indices, const float* xyz,
-                               bool fades) {
+                               bool fades, bool second = false) {
   std::vector<uint32_t> out(indices.size() / 3 * 4);
-  const auto* element = Element(draw, 5, 0x2A);
+  const auto* element = Element(draw, 5, 0x2A, second);
   const size_t offset = element ? draw.format.Offset(*element, draw.vertex_count) : 0,
                stride = element ? draw.format.Stride(*element) : 0;
   const auto* color = fades ? Element(draw, 4, 5) : nullptr;
@@ -383,6 +383,8 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
   instance.InstanceID = UINT(casters_.size());
   casters_.push_back({mesh.triangles, mesh.look.slot, mesh.look.sampler, mesh.look.cut});
   std::copy_n(mesh.look.glow, 3, casters_.back().glow);
+  casters_.back().glow_slot = mesh.look.glow_slot;
+  casters_.back().least_glow = mesh.look.least_glow;
   if (mesh.look.glow[0] + mesh.look.glow[1] + mesh.look.glow[2] > 0) {
     std::array<float, 4> ball = {view_from_model[12], view_from_model[13], view_from_model[14], 0};
     for (int i = 0; i < 3; ++i) {
@@ -392,7 +394,10 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
       ball[3] += half * half * (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
     }
     ball[3] = std::sqrt(ball[3]);
-    AddLamp(ball, mesh.look.glow);
+    // Cracks and other glowing parts are about a sixteenth of their mesh.
+    const float share = mesh.look.cut < 0 || mesh.look.glow_slot ? 1 / 16.0f : 1;
+    const float glow[3] = {mesh.look.glow[0] * share, mesh.look.glow[1] * share, mesh.look.glow[2] * share};
+    AddLamp(ball, glow);
   }
   instance.InstanceMask = mask;
   instance.AccelerationStructure = mesh.structure->GetGPUVirtualAddress();
@@ -408,7 +413,7 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
   const uint64_t content = Content(draw.vertex_data.data(), draw.vertex_data.size());
   uint64_t key = Content(reinterpret_cast<const uint8_t*>(draw.index_data.data()), draw.index_data.size() * 2);
   for (uint64_t word : {uint64_t(address), uint64_t(draw.vertex_count), uint64_t(draw.first_index),
-                        uint64_t(draw.index_count), content, uint64_t(look.cut > 0), uint64_t(look.fades)}) {
+                        uint64_t(draw.index_count), content, uint64_t(look.cut > 0) | uint64_t(look.cut < 0) << 1, uint64_t(look.fades)}) {
     key = Mix(key, word);
   }
   std::unique_ptr<Mesh>& mesh = meshes_[key];
@@ -423,7 +428,7 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
       const uint32_t word = Load32(&draw.vertex_data[offset + i / 3 * stride + i % 3 * 4]);
       std::memcpy(&positions[i], &word, 4);
     }
-    const std::vector<uint32_t> surfaces = Surfaces(draw, indices, positions.data(), look.fades);
+    const std::vector<uint32_t> surfaces = Surfaces(draw, indices, positions.data(), look.fades, look.cut < 0);
     mesh->triangles_at = (vertex_bytes + indices.size() * 2 + 15) & ~size_t(15);
     // shortcut: with no room left a mesh casts no shadow; that takes eight million triangles.
     if (!Take(uint32_t(surfaces.size() * 4), mesh->triangles)) return;
@@ -470,6 +475,86 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
   }
 }
 
+const std::vector<NativeShadows::Part>& NativeShadows::PartsOf(const CapturedDraw& draw, const std::vector<uint16_t>& indices,
+                                                               const Look& look) {
+  auto [it, added] = parts_.try_emplace({draw.fetch_constants[95 * 2], draw.vertex_count, draw.first_index, draw.index_count, look.glow_slot});
+  std::vector<Part>& parts = it->second;
+  if (!added) return parts;
+  const GlowMap& map = *look.glow_map;
+  const std::vector<float> uv = Coordinates(draw, indices);
+  // Triangles that share a vertex belong together.
+  std::vector<uint16_t> root(draw.vertex_count);
+  for (size_t i = 0; i < root.size(); ++i) root[i] = uint16_t(i);
+  auto find = [&](uint16_t vertex) {
+    while (root[vertex] != vertex) vertex = root[vertex] = root[root[vertex]];
+    return vertex;
+  };
+  struct Lit {
+    size_t triangle;
+    float sum;
+    uint32_t texels;
+  };
+  std::vector<Lit> lit;
+  for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+    if (std::max({indices[i], indices[i + 1], indices[i + 2]}) >= root.size()) continue;
+    const float* t = &uv[i * 2];
+    const float x[3] = {t[0] * map.width, t[2] * map.width, t[4] * map.width},
+                y[3] = {t[1] * map.height, t[3] * map.height, t[5] * map.height};
+    const int left = int(std::floor(std::min({x[0], x[1], x[2]}))), right = int(std::floor(std::max({x[0], x[1], x[2]}))),
+              top = int(std::floor(std::min({y[0], y[1], y[2]}))), bottom = int(std::floor(std::max({y[0], y[1], y[2]})));
+    if (right - left > int(map.width) || bottom - top > int(map.height)) continue;  // it repeats: not a patchwork
+    const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+    Lit triangle = {i, 0, 0};
+    for (int row = top; row <= bottom; ++row) {
+      for (int column = left; column <= right; ++column) {
+        bool inside = true;  // or closer than a texel to it
+        for (int k = 0; k < 3 && area != 0; ++k) {
+          const int l = (k + 1) % 3;
+          const float dx = x[l] - x[k], dy = y[l] - y[k];
+          const float away = (dx * (row + 0.5f - y[k]) - dy * (column + 0.5f - x[k])) * (area < 0 ? -1 : 1);
+          inside &= away >= -0.7f * std::hypot(dx, dy);
+        }
+        if (!inside) continue;
+        const uint32_t u = uint32_t(column % int(map.width) + int(map.width)) % map.width,
+                       v = uint32_t(row % int(map.height) + int(map.height)) % map.height;
+        const float much = map.texels[v * map.width + u] / 255.0f;
+        triangle.sum += much * much;
+        ++triangle.texels;
+      }
+    }
+    if (triangle.sum <= 0) continue;
+    lit.push_back(triangle);
+    for (int k = 1; k < 3; ++k) root[find(indices[i + k])] = find(indices[i]);
+  }
+  std::map<uint16_t, std::vector<Lit>> together;
+  for (const Lit& triangle : lit) together[find(indices[triangle.triangle])].push_back(triangle);
+  std::vector<std::vector<Lit>> groups;
+  for (auto& [first, group] : together) groups.push_back(std::move(group));
+  auto light = [](const std::vector<Lit>& group) {
+    float sum = 0;
+    for (const Lit& triangle : group) sum += triangle.sum;
+    return sum;
+  };
+  std::sort(groups.begin(), groups.end(), [&](const auto& a, const auto& b) { return light(a) > light(b); });
+  constexpr size_t kMostParts = 4;  // of the lamps all share; the last stands for all the rest
+  for (size_t i = kMostParts; i < groups.size(); ++i) {
+    groups[kMostParts - 1].insert(groups[kMostParts - 1].end(), groups[i].begin(), groups[i].end());
+  }
+  if (groups.size() > kMostParts) groups.resize(kMostParts);
+  for (const auto& group : groups) {
+    Part& part = parts.emplace_back();
+    uint32_t texels = 0;
+    for (const Lit& triangle : group) {
+      texels += triangle.texels;
+      for (int k = 0; k < 3; ++k) part.vertices.push_back(indices[triangle.triangle + k]);
+    }
+    std::sort(part.vertices.begin(), part.vertices.end());
+    part.vertices.erase(std::unique(part.vertices.begin(), part.vertices.end()), part.vertices.end());
+    part.brightness = light(group) / texels;
+  }
+  return parts;
+}
+
 uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
   if (!Usable(draw)) return UINT32_MAX;
   const std::vector<uint16_t> indices = Triangles(draw);
@@ -482,10 +567,24 @@ uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
   skinned_casters_.push_back({uint32_t(skinned_triangles_.size() * 4), look.slot, look.sampler, look.cut,
                               uint32_t(skinned_indices_.size() - indices.size()), at});
   std::copy_n(look.glow, 3, skinned_casters_.back().glow);
+  skinned_casters_.back().glow_slot = look.glow_slot;
+  skinned_casters_.back().least_glow = look.least_glow;
   std::array<float, 4> vertices = {0, 0, -1, -1};
   std::memcpy(&vertices[0], &at, 4);
   std::memcpy(&vertices[1], &draw.vertex_count, 4);
-  AddLamp(vertices, look.glow);
+  if (look.glow_slot && look.glow_map && look.least_glow == 0) {
+    for (const Part& part : PartsOf(draw, indices, look)) {
+      const uint32_t count = uint32_t(part.vertices.size()), first = uint32_t(skinned_indices_.size());
+      skinned_indices_.insert(skinned_indices_.end(), part.vertices.begin(), part.vertices.end());
+      std::memcpy(&vertices[1], &count, 4);
+      std::memcpy(&vertices[2], &first, 4);
+      vertices[3] = -2;
+      const float glow[3] = {look.glow[0] * part.brightness, look.glow[1] * part.brightness, look.glow[2] * part.brightness};
+      AddLamp(vertices, glow);
+    }
+  } else {
+    AddLamp(vertices, look.glow);
+  }
   const std::vector<uint32_t> surfaces = Surfaces(draw, indices, nullptr, look.fades);
   skinned_triangles_.insert(skinned_triangles_.end(), surfaces.begin(), surfaces.end());
   ++moving_;

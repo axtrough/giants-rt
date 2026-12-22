@@ -240,8 +240,15 @@ applies with type 1.
   is the light the mesh gives. Sprites that are added to the scene (39 words, blend 1060106 in the captures) are
   put into the ray scene under a mask of their own: rays add them up on their way and are never stopped.
   `kGlowStrength` and `kSpriteStrength` are chosen by eye.
-  - Hot Dog's whole body has 0.3, Tree Rex's eyes 0.4. Not in the mask, so without light: the green cracks of the
-    boulders in Level_213 and the moss on Tree Rex's arms.
+  - Hot Dog's whole body has 0.3, Tree Rex's eyes 0.4. What glows keeps its colour in the shade.
+  - **Glow maps:** what the game leaves out of the mask, or gives as a whole mesh, is painted per texel. `glow.py` in
+    `tools/material_maps` lists the parts of some 60 character textures (eyes, gems, lava, flames) as boxes, a colour
+    condition and a strength; the alpha channel of the .gmat file holds them, 255 for none. Skinned meshes get a
+    lamp for each of up to four groups of glowing triangles.
+  - The boulders' cracks in Level_213 are a second texture, `greenplasma`, seen through holes: header value 3.
+- **Clear coats.** Header values 4 and 5 mark the pictures of shiny balls that stand for a clear coat (eyes, glass,
+  gems) and for metal. A coat mirrors 0.1 of what rays find head on, more at a slant, 0.5 at most. Crystals count as
+  solid, in depth and for rays.
   - At the first surface up to half the rays are aimed at the 16 brightest of them, as balls (`Toward`); weights
     keep the mean the same as without. Later bounces meet them by chance.
 - **In the game's window.** The finished picture goes to the SDK (`rex/ui/d3d12/d3d12_other_picture.h`), whose

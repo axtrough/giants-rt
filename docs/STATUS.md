@@ -97,6 +97,12 @@ Updated at the end of every session. Only record what a build actually did.
   Hot Dog was put on the portal in the level: his fire lights the grass around him orange, and in the replayed frame that light is
   gone when what glows gives none. The light of Tree Rex's eyes was not seen on anything, the camera was behind him.
   - The outline of Tree Rex's horns still has a faint dotted rim up close. The crystal is whiter than the game's.
+- **Runs 167 (593 s) and 168 (175 s): exit 0, no GPU hang, settings unchanged. Eyes, gems and cracks glow.** 53 to 60
+  pictures a second. Seen in the game: Tree Rex's blue eyes and the green spike on his glove, the boulders' cracks,
+  Swarm's eyes, Hot Dog as bright in the shade as in the original; Lightning Rod and Trigger Happy on the portal look
+  like the game's. The spike's light falls on the leaves in front of it. The crystal has the game's blue-green: seen
+  in replayed frames only. The other characters' glow maps are made but not looked at in the game.
+  - Fixed: the portrait showed the figure before. Changes of textures were noticed by samples of their alpha only.
 
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals

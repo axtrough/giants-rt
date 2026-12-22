@@ -22,7 +22,8 @@ cbuffer Frame : register(b0) {
   uint fresh;   // 1: nothing from the frame before
   uint depth_slot, normals_slot, sky_slot, first_slot;
   // Balls around what glows. x, y, z, radius; if the radius is negative the first two are, as whole numbers,
-  // where its deformed vertices are and how many. x of the other: how bright it is.
+  // where its deformed vertices are and how many; below -1 the third says where the list of those that count is, and the
+  // second how long it is. x of the other: how bright it is.
   float4 glowing[16], brightness[16];
   uint glowing_count;
 };
@@ -36,10 +37,12 @@ RaytracingAccelerationStructure scene : register(t0);  // view space
 struct Caster {
   uint triangles;  // byte offset of the first, 16 bytes each, see Surfaces in native_shadows.cpp
   uint slot, sampler_index;
-  float alpha_cut;  // 0: solid
+  float alpha_cut;  // 0: solid, below 0: solid, and glows only where its texture is clear
   uint indices;     // of a mesh the GPU deforms: its first one. ~0: the mesh keeps its shape
   uint vertices;    // byte offset of the deformed positions
   float3 glow;      // times its texture: the light it gives
+  uint glow_slot;   // 0, or the maps whose alpha channel says how much each texel glows, 1 for not at all
+  float least_glow;  // of a texel, then
 };
 StructuredBuffer<Caster> casters : register(t1);  // by instance ID + geometry
 ByteAddressBuffer kept_triangles : register(t2), deformed_triangles : register(t3);
@@ -74,12 +77,15 @@ uint4 Triangle(Caster caster, uint index) {
   const uint at = caster.triangles + index * 16;
   return caster.indices == ~0u ? kept_triangles.Load4(at) : deformed_triangles.Load4(at);
 }
-float4 Texel(Caster caster, uint4 corners, float2 barycentrics, float level) {
+float4 TexelOf(uint slot, Caster caster, uint4 corners, float2 barycentrics, float level) {
   const float2 a = f16tof32(uint2(corners.x, corners.x >> 16)), b = f16tof32(uint2(corners.y, corners.y >> 16)),
                c = f16tof32(uint2(corners.z, corners.z >> 16));
-  return textures[NonUniformResourceIndex(caster.slot)].SampleLevel(
+  return textures[NonUniformResourceIndex(slot)].SampleLevel(
       samplers[NonUniformResourceIndex(caster.sampler_index)],
       a * (1 - barycentrics.x - barycentrics.y) + b * barycentrics.x + c * barycentrics.y, level);
+}
+float4 Texel(Caster caster, uint4 corners, float2 barycentrics, float level) {
+  return TexelOf(caster.slot, caster, corners, barycentrics, level);
 }
 bool Solid(uint caster_index, uint triangle_index, float2 barycentrics) {
   const Caster caster = casters[caster_index];
@@ -139,10 +145,18 @@ Surface Nearest(float3 origin, float3 direction, float level) {
   found.normal = normalize(found.normal + float3(0, 0, 1e-12));
   if (dot(found.normal, direction) > 0) found.normal = -found.normal;
   // The game shows its textures twice as bright as they are.
-  const float3 seen = caster.slot ? Texel(caster, corners, query.CommittedTriangleBarycentrics(), level).rgb * 2 : 0.6;
+  const float4 texel = Texel(caster, corners, query.CommittedTriangleBarycentrics(), level);
+  const float3 seen = caster.slot ? texel.rgb * 2 : 0.6;
   const float3 color = pow(max(seen, 0), 2.2);
   found.albedo = min(color, 0.9);
   found.glow = color * caster.glow;
+  if (caster.glow_slot) {
+    const float much = 1 - TexelOf(caster.glow_slot, caster, corners, query.CommittedTriangleBarycentrics(), 0).a;
+    found.glow *= max(much * much, caster.least_glow);
+  }
+  if (caster.alpha_cut < 0) {  // cracks; for scattered light blurred, or the few rays that meet one would flicker
+    found.glow = caster.glow * (1 - (level > 0 ? Texel(caster, corners, query.CommittedTriangleBarycentrics(), 5).a : texel.a));
+  }
   return found;
 }
 // The light of the glowing sprites on the way: they add to the picture and hide nothing.
@@ -397,7 +411,12 @@ void FindLamp(uint index) {
     const uint at = asuint(ball.x), count = min(asuint(ball.y), 4096);
     float3 low = 1e30, high = -1e30;
     for (uint i = 0; i < count; ++i) {
-      const float3 vertex = asfloat(deformed_vertices.Load3(at + i * 12));
+      uint which = i;
+      if (ball.w < -1) {
+        const uint listed = asuint(ball.z) + i;
+        which = deformed_indices.Load(listed / 2 * 4) >> (listed % 2 * 16) & 0xFFFF;
+      }
+      const float3 vertex = asfloat(deformed_vertices.Load3(at + which * 12));
       low = min(low, vertex);
       high = max(high, vertex);
     }

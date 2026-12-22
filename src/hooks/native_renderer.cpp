@@ -106,7 +106,7 @@ cbuffer Draw : register(b0) {
   uint vertex_count, skinned_at;
   int baked_offset;  // of the colour whose light is left out, see Vertex; -1: none
   float layer_share;  // as in CapturedDraw
-  uint kind;  // 1: stamped into the ground, 2: solid bits lying or flying about, 3: only normals, 4: sky, 5: mist
+  uint kind;  // 1: stamped into the ground, 2: solid bits lying or flying about, 3: only normals, 4: sky, 5: mist, 6: only the glow of its parts
   float far_depth;  // the scene's depth at no end
   uint scene_depth;  // the slot
   uint light_slot, normals_slot;
@@ -114,6 +114,10 @@ cbuffer Draw : register(b0) {
   uint baked_stream, baked_stride;
   uint mirror_slot, water;  // water: its surface mirrors
   uint air_slot;
+  float cracks;  // how much the first layer glows where the second is clear, as in the mask of the bloom
+  uint glow_slot;  // not 0: the maps whose alpha channel says how much each texel glows, 1 for not at all
+  float least_glow;  // what the game's mask has for the whole mesh
+  uint shiny;  // the picture of a shiny ball is one of 1: eyes, glass or gems, 2: metal; 3: on something see-through
 };
 // Direct3D 9 rules: zero times anything is zero.
 float4 Mul(float4 a, float4 b) { return a == 0 || b == 0 ? 0 : a * b; }
@@ -240,6 +244,7 @@ float3 Shown(float3 light) { return pow(max(light, 0), 1 / 2.2); }
 float Weight(float3 light) { return dot(light, float3(0.2126, 0.7152, 0.0722)); }
 static float4 around = 0;  // what is mirrored here, linear; alpha 0: nothing was traced
 static float mirror = 0;
+static float2 paint_uv;  // of the first texture
 static float reached = 1;  // the share of the open sky's and half the sun's light that gets here, as shown
 // The game's metals and gems are lit by a small picture of a shiny ball, looked up by the normal and
 // multiplied in; its average is the metal's colour. What is really around takes the picture's place. One
@@ -247,7 +252,19 @@ static float reached = 1;  // the share of the open sky's and half the sun's lig
 // skin: as bright as the light that gets there, not darker by the shade once more.
 float4 Mirror(float multiplied, float2 uv) {
   const float4 painted = Fetch(3, uv);
-  if (multiplied < 0.5) return float4(painted.rgb * reached / max(shade, 0.1), painted.a);
+  const float3 added = painted.rgb * reached / max(shade, 0.1);
+  if (multiplied < 0.5 && (shiny == 1 || shiny == 3)) {
+    // The clear coat mirrors as water does. The glints of eyes stay; the sky painted on crystals would hide their
+    // colour.
+    mirror = 1;
+    const float3 across = float3(uv - 0.5, 0) * 2;  // the picture shows the half of the ball that faces the camera
+    const float wet = 0.1 + 0.9 * pow(1 - sqrt(saturate(1 - dot(across, across))), 5);
+    // Light adds up before it is shown: on a bright surface a reflection is seen less.
+    const float3 under = pow(saturate(Fetch(0, paint_uv).rgb * 2 * shade), 2.2);
+    const float3 coat = Shown(under + around.rgb * min(wet, 0.5)) - Shown(under);
+    return float4((shiny == 3 ? added * (1 - around.a) : added) + coat * around.a / max(shade, 0.1), painted.a);
+  }
+  if (multiplied < 0.5 && shiny != 2) return float4(added, painted.a);
   float3 sum = 0;
   float low = 1, high = 1e-3;
   for (int i = 0; i < 16; ++i) {
@@ -257,9 +274,9 @@ float4 Mirror(float multiplied, float2 uv) {
     low = min(low, Weight(there));
     high = max(high, Weight(there));
   }
-  mirror = smoothstep(0.55, 0.48, low / high);  // metals and gems have up to 0.47, the sheen of wood 0.59
+  mirror = shiny == 2 ? 1 : smoothstep(0.55, 0.48, low / high);  // metals and gems have up to 0.47, the sheen of wood 0.59
   // Matched by eye with the brightness of the game's; shade is multiplied in after it.
-  return lerp(painted, float4(sum * 1.3 * Shown(around.rgb) / max(shade, 0.1), painted.a), mirror * around.a);
+  return lerp(multiplied < 0.5 ? float4(added, painted.a) : painted, float4(sum * 1.3 * Shown(around.rgb) / max(shade, 0.1), painted.a), mirror * around.a);
 }
 #include "shader"
 // A footprint. The game lays a flat brown picture of one over the ground; this keeps its earth and
@@ -335,8 +352,29 @@ float4 main(V v) : SV_Target {
     // Its blue is its own, with that of its vertex colours: under the light's yellow it would turn green.
     if (water) shade = Weight(shade) * 2;
   }
+  paint_uv = v.values[0].xy;
   Shader(v.values, o, more);
   if (!shaded) o[0].rgb *= shade;
+  if (cracks > 0) {  // as bright as the game shows its eyes
+    const float clear = 1 - Fetch(1, v.values[0].zw).a;
+    if (kind == 6) return cracks * clear;
+    o[0].rgb = lerp(o[0].rgb, Fetch(0, v.values[0].xy).rgb * 2, clear);
+  }
+  if (glow_slot || least_glow > 0) {
+    // The mean of a pixel's texels, or small ones twinkle.
+    const float2 dx = ddx(layer_uv[0]) / 4, dy = ddy(layer_uv[0]) / 4;
+    float much = 0;
+    for (int i = -1; glow_slot && i < 2; i += 2) {
+      much += 0.5 - 0.25 * (heap[glow_slot].SampleLevel(samplers[textures[0].y], layer_uv[0] + dx * i + dy, 0).a +
+                            heap[glow_slot].SampleLevel(samplers[textures[0].y], layer_uv[0] + dx * i - dy, 0).a);
+    }
+    much = max(much, least_glow);
+    if (kind == 6) return much;
+    // What glows does not get dark in the shade: its own colour, not washed out to white. The 0.2 of coins is only for
+    // their shimmer.
+    const float3 lit = Fetch(0, v.values[0].xy).rgb * 2;
+    o[0].rgb = max(o[0].rgb, lit / max(max(lit.r, max(lit.g, lit.b)), 1) * saturate(2 * much) * smoothstep(0.2, 0.3, much));
+  }
 #ifdef WRITES_DEPTH
   depth = more.x;
 #endif
@@ -472,6 +510,10 @@ struct Constants {
   uint32_t scene_depth = 0;
   uint32_t light_slot = 0, normals_slot = 0, moving = 0, baked_stream = 0, baked_stride = 1;
   uint32_t mirror_slot = 0, water = 0, air_slot = 0;
+  float cracks = 0;
+  uint32_t glow_slot = 0;
+  float least_glow = 0;
+  uint32_t shiny = 0;
 };
 
 // How bright the traced light is beside the game's paint, in linear units.
@@ -480,6 +522,8 @@ struct Constants {
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
 // Light can be brighter than the display; both by eye.
 constexpr float kGlowStrength = 8, kSpriteStrength = 12;
+// Of the green in the cracks of boulders, which the game does not have in its mask: between its eyes and lamps.
+constexpr float kCracks = 0.7f;
 constexpr float kSkyDepth = 0.995f;  // the game draws the sky into the last hundredth of the depth range
 constexpr UINT kSkySize = 256;  // of each side of the box the sky is painted on
 
@@ -492,12 +536,16 @@ struct Maps {
   float relief[2] = {};
   float roughness = 1;  // the average
   bool water = false;
+  uint32_t shiny = 0;  // as in the constants
+  bool glows = false;  // through the cracks of the layer over it
+  float glow[3] = {};  // its light, linear
+  NativeShadows::GlowMap parts;  // which of its texels glow; empty: none
 };
 
 struct Texture {
   ComPtr<ID3D12Resource> resource;
   UINT slot = 0;
-  uint64_t content = 0;
+  uint64_t content = 0, colors = 0;
   bool solid = false;  // its alpha channel is a shape with a hard edge
 };
 // A texture that gets its smaller versions, made on another thread while the first one is shown.
@@ -578,13 +626,14 @@ struct TextureInfo {
   }
 
   // Samples of the data, to notice memory reused for another texture. The planes of movies, the only
-  // ones of one byte, can change in a small part: all of it.
-  uint64_t Content() const {
+  // ones of one byte, can change in a small part: all of it. Material maps are named after it. In textures with an
+  // alpha channel it meets nothing but that; from 8 on it meets the colours.
+  uint64_t Content(size_t from = 0) const {
     uint64_t hash = 14695981039346656037ull;
     const size_t samples = bytes == 1 ? size / 8 : 64;
     for (size_t i = 0; i < samples; ++i) {
       uint64_t word;
-      std::memcpy(&word, data + (size / samples * i & ~size_t(7)), 8);
+      std::memcpy(&word, data + (size / samples * i & ~size_t(7)) % (size - from) + from, 8);
       hash = (hash ^ word) * 1099511628211ull;
     }
     return hash;
@@ -1232,7 +1281,8 @@ const Maps& Renderer::MapsOf(uint64_t content) {
     char magic[4];
     uint32_t width, height;
     float texels;
-    uint32_t kind;  // 1: its normal map is inside out; not used, the light falls on it as in the game. 2: water
+    uint32_t kind;  // 1: its normal map is inside out; not used, the light falls on it as in the game. 2: water, 3: glows in cracks,
+                    // 4: the shiny ball of a clear coat, 5: of metal
   } header;
   std::vector<uint8_t> pixels;
   bool good = std::fread(&header, sizeof(header), 1, file) == 1 &&
@@ -1252,10 +1302,25 @@ const Maps& Renderer::MapsOf(uint64_t content) {
   }
   maps.slot = next_slot_++;
   maps.water = header.kind == 2;
+  maps.glows = header.kind == 3;
+  if (header.kind > 3) maps.shiny = header.kind - 3;
+  for (int k = 0; k < 3; ++k) maps.glow[k] = std::pow(2 * pixels[k] / 255.0f, 2.2f);  // shown twice as bright
   // Deeper reliefs are the slow rise of whole shapes, which the meshes have already.
   const float texels = std::min(header.texels, 0.06f * std::min(header.width, header.height));
   maps.relief[0] = texels / header.width;
   maps.relief[1] = texels / header.height;
+  bool parts = false;
+  for (size_t i = 3; i < pixels.size() && !parts; i += 4) parts = pixels[i] < 255;
+  if (parts) {
+    const uint32_t step = std::max(1u, std::max(header.width, header.height) / 256);
+    maps.parts.width = (header.width + step - 1) / step;
+    maps.parts.height = (header.height + step - 1) / step;
+    maps.parts.texels.resize(size_t(maps.parts.width) * maps.parts.height);
+    for (size_t i = 0; i < pixels.size() / 4; ++i) {
+      uint8_t& most = maps.parts.texels[i / header.width / step * maps.parts.width + i % header.width / step];
+      most = std::max(most, uint8_t(255 - pixels[i * 4 + 3]));
+    }
+  }
   uint64_t sum = 0;
   for (size_t i = 1; i < pixels.size(); i += 4) sum += pixels[i];
   maps.roughness = float(sum) / (255.0f * header.width * header.height);
@@ -1273,12 +1338,12 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool*
     }
     return 0;
   }
-  const uint64_t content = info.Content();
+  const uint64_t content = info.Content(), colors = info.size > 16 ? info.Content(8) : 0;
   if (content_out) *content_out = content;
   // Xenos and D3D12 number the sources of a swizzle alike.
   const uint32_t swizzle = (fetch[3] >> 1) & 0xFFF;
   Texture& texture = textures_[{fetch[0], fetch[1], fetch[2], swizzle}];
-  if (texture.resource && texture.content == content) {
+  if (texture.resource && texture.content == content && texture.colors == colors) {
     if (solid_out) *solid_out = texture.solid;
     return texture.slot;
   }
@@ -1292,6 +1357,7 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool*
     return 0;
   }
   texture.content = content;
+  texture.colors = colors;
   texture.solid = false;
   if (info.format == DXGI_FORMAT_BC3_UNORM && info.width <= 256 && info.height <= 256) {
     std::vector<uint8_t> row(size_t(info.columns) * 16);
@@ -2135,7 +2201,7 @@ void Renderer::Render(CapturedFrame& frame) {
     bool over = false;  // a menu's figure, on top of the finished picture
     bool sheet = false;  // of leaves, cut out softly
   };
-  std::vector<Ready> ready;
+  std::vector<Ready> ready, cracks;  // cracks: once more, for the mask of the bloom
   struct Sky {
     size_t mesh;  // of ready
     Constants constants;
@@ -2167,7 +2233,7 @@ void Renderer::Render(CapturedFrame& frame) {
 
   size_t drawn = 0, no_texture = 0, no_shader = 0, with_maps = 0;
   // Fills in the draw's textures. Returns the places it reads, a bit each.
-  auto set_textures = [&](const CapturedDraw& draw, const Shader& pixel, Constants& constants, uint64_t contents[2]) {
+  auto set_textures = [&](const CapturedDraw& draw, const Shader& pixel, Constants& constants, uint64_t contents[4]) {
     uint32_t reads = 0, scene_address = 0;
     for (uint32_t i = 0; i < 16; ++i) {
       if (!((pixel.textures >> i) & 1)) continue;
@@ -2198,7 +2264,7 @@ void Renderer::Render(CapturedFrame& frame) {
         reads |= 1 << place;
         slot = kPlaceSlots + place;
       } else {
-        slot = TextureSlot(fetch, i < 2 ? &contents[i] : nullptr, nullptr, !draw.index_data.empty());
+        slot = TextureSlot(fetch, i < 4 ? &contents[i] : nullptr, nullptr, !draw.index_data.empty());
         no_texture += slot == 0;
       }
     }
@@ -2245,7 +2311,7 @@ void Renderer::Render(CapturedFrame& frame) {
     constants.alpha_cut = alpha_test == 12 || alpha_test == 14 ? pass.alpha_ref : -1.0f;
     constants.normal_offset = constants.tangent_offset = constants.baked_offset = -1;
     set_streams(pass, vertex, constants);
-    uint64_t contents[2] = {};
+    uint64_t contents[4] = {};
     uint32_t reads = set_textures(pass, pixel, constants, contents);
     if (place == kScene) add_sprites(pass, constants, indices);
     if (place == kScene && lights.found && pixel.textures == 1 && (pass.blend_control & 0x1FFF) == 0x0706) {
@@ -2270,6 +2336,10 @@ void Renderer::Render(CapturedFrame& frame) {
     mesh.place = place;
     mesh.over = mask;
     mesh.reads = reads;
+    if (reads >> kGlow & 1) {  // the mask is done but for these
+      ready.insert(ready.end(), cracks.begin(), cracks.end());
+      cracks.clear();
+    }
     ready.push_back(mesh);
   };
   size_t next_pass = 0;
@@ -2351,8 +2421,16 @@ void Renderer::Render(CapturedFrame& frame) {
       }
     }
 
-    uint64_t contents[2] = {};
+    uint64_t contents[4] = {};
     const uint32_t reads = set_textures(draw, pixel, constants, contents);
+    if (contents[3] && constants.traced) constants.shiny = solid && !opaque ? 3 : MapsOf(contents[3]).shiny;
+    const Maps* const inside = contents[0] && contents[1] && solid && constants.traced ? &MapsOf(contents[0]) : nullptr;
+    if (inside && inside->glows) constants.cracks = kCracks;
+    const auto glowing = glow_of.find(mesh_of(draw));
+    const float strength = glowing != glow_of.end() ? glowing->second : 0;
+    const Maps* const painted = contents[0] && !glow && !over && opaque ? &MapsOf(contents[0]) : nullptr;
+    if (painted && !painted->parts.texels.empty()) constants.glow_slot = painted->slot;
+    if (painted && constants.traced) constants.least_glow = strength;
     for (int i = 0; i < 2; ++i) {
       // A layer: its diffuse texture in sampler 0 or 1, its normal map in 4 or 8.
       if (!contents[i] || !((pixel.textures >> (i ? 8 : 4)) & 1)) continue;
@@ -2389,7 +2467,9 @@ void Renderer::Render(CapturedFrame& frame) {
       Constants normals = constants;
       normals.kind = 3;
       normals.traced = 0;
-      if (!opaque) normals.alpha_cut = 0.5f;  // sheets of leaves: no light on the air between them
+      // Sheets of leaves: no light on the air between them. A gem is solid where one sees through it, too, or the
+      // light would be that of its inside.
+      if (!opaque) normals.alpha_cut = contents[3] ? 0.02f : 0.5f;
       mesh.depth_constants = put(&normals, sizeof(normals));
     }
     const UINT available = UINT(draw.index_data.size());
@@ -2404,21 +2484,37 @@ void Renderer::Render(CapturedFrame& frame) {
     mesh.over = over;
     mesh.reads = reads;
     ready.push_back(mesh);
+    if (constants.cracks > 0 || constants.glow_slot) {
+      Constants parts = constants;
+      parts.kind = 6;
+      mesh.constants = put(&parts, sizeof(parts));
+      mesh.place = kGlow;
+      mesh.reads = 0;
+      cracks.push_back(mesh);
+    }
 
     float eye_from_clip[16];
     if (lights.found && mesh.place == kScene && draw.depth_offset > kSkyDepth && Invert(draw.projection, eye_from_clip)) {
       sky.push_back({ready.size() - 1, constants});
       std::memcpy(sky.back().constants.eye_from_clip, eye_from_clip, 64);
     }
-    const auto glowing = glow_of.find(mesh_of(draw));
-    const float strength = glowing != glow_of.end() ? glowing->second : 0;
     // Eyes are drawn without light, but give some.
     const bool lamp = strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6 && draw.depth_offset <= kSkyDepth;
     if (!solid && !lamp) continue;
     NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
-                                opaque ? std::max(constants.alpha_cut, 0.0f) : 0.5f, !opaque};
+                                opaque ? std::max(constants.alpha_cut, 0.0f) : contents[3] ? 0.02f : 0.5f, !opaque};
     // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
     std::fill_n(look.glow, 3, kGlowStrength * strength * strength);
+    if (constants.cracks > 0 && !skinned) {
+      look = {constants.textures[1][0], constants.textures[1][1], -1};
+      for (int k = 0; k < 3; ++k) look.glow[k] = kGlowStrength * kCracks * kCracks * inside->glow[k];
+    }
+    if (constants.glow_slot) {
+      std::fill_n(look.glow, 3, kGlowStrength);
+      look.glow_slot = constants.glow_slot;
+      look.least_glow = strength * strength;
+      look.glow_map = &painted->parts;
+    }
     if (skinned) {
       // Those that only this frame shows would throw their shadows into the picture for the blink of an eye.
       figures.insert(mesh_of(draw));
