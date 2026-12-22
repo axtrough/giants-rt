@@ -388,7 +388,11 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
   if (cracks > 0) {  // as bright as the game shows its eyes
     const float clear = 1 - Fetch(1, v.values[0].zw).a;
     if (kind == 6) return cracks * clear;
-    o[0].rgb = lerp(o[0].rgb, Fetch(0, v.values[0].xy).rgb * 2, clear);
+    // In the colour of the level's light, as in the game: the paint alone is far bluer. Its brightest parts keep that
+    // colour instead of turning white.
+    const float3 all = sun_light.rgb + 0.3 * sky_light.rgb, tint = traced ? Shown(all / max(all.g, 1e-3)) : 1;
+    const float3 lit = Fetch(0, v.values[0].xy).rgb * 2 * tint;
+    o[0].rgb = lerp(o[0].rgb, lit / max(max(lit.r, max(lit.g, lit.b)), 1), clear);
   }
   if (glow_slot || least_glow > 0) {
     // The mean of a pixel's texels, or small ones twinkle.
@@ -2928,7 +2932,8 @@ void Renderer::Render(CapturedFrame& frame) {
     std::fill_n(look.glow, 3, kGlowStrength * strength * strength);
     if (constants.cracks > 0 && !skinned) {
       look = {constants.textures[1][0], constants.textures[1][1], -1};
-      for (int k = 0; k < 3; ++k) look.glow[k] = kGlowStrength * kCracks * kCracks * inside->glow[k];
+      auto all = [&](int k) { return sun_light[k] + 0.3f * sky_light[k]; };  // as in kPixelShader
+      for (int k = 0; k < 3; ++k) look.glow[k] = kGlowStrength * kCracks * kCracks * inside->glow[k] * all(k) / std::max(all(1), 1e-3f);
     }
     if (constants.glow_slot) {
       std::fill_n(look.glow, 3, kGlowStrength);

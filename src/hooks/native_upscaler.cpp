@@ -20,8 +20,9 @@ struct Library {
   PfnFfxDispatch dispatch = nullptr;
 
   Library() {
-    // Only from the program's folder.
-    const HMODULE module = LoadLibraryExW(L"amd_fidelityfx_loader_dx12.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    // Only from the program's folder, and what it needs from Windows'.
+    const HMODULE module = LoadLibraryExW(L"amd_fidelityfx_loader_dx12.dll", nullptr,
+                                          LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) return;
     create = reinterpret_cast<PfnFfxCreateContext>(GetProcAddress(module, "ffxCreateContext"));
     destroy = reinterpret_cast<PfnFfxDestroyContext>(GetProcAddress(module, "ffxDestroyContext"));

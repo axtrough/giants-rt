@@ -117,6 +117,9 @@ Updated at the end of every session. Only record what a build actually did.
   Only this level was measured.
 - **The picture stayed the same:** saved frames drawn with the code before and after differ by more than 25 of 255 in 0 to 163
   of 3.7 million pixels, at the edges of shadows; the old code differs from itself by 40 from one frame to the next.
+- **Run 173: the cracks in the boulders are green as in the game** (blue a fifth of the green before, now 7 to 10 %, the
+  game's 8 to 9 %). **FSR 4.1.2 works**, at the full size and from 1706x960; three pictures, two of them while walking. Its
+  speed is not measured: the texture pack was being made on the same card.
 
 ## 2026-10-20: session log
 

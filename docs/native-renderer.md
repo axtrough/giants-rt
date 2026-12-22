@@ -330,4 +330,4 @@ own while it runs. The name is a hash of 64 samples of 16 bytes of the texture (
 ## FSR
 
 `native_renderer_fsr`: 0 off (the default), 1 smooths the edges at the full size, 2 to 4 draw fewer pixels. It needs AMD's
-`amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` beside the program. **Not seen working yet.**
+`amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` beside the program. Seen in the game (FSR 4.1.2, modes 1 and 2, Tree Rex walking): sharp, no ghosts.

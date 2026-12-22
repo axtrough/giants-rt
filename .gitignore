@@ -34,3 +34,4 @@ CMakeUserPresets.json
 # Profile-guided builds: counts of instrumented runs, merged profiles (made from the owner's saves)
 *.profraw
 *.profdata
+/thirdparty/fidelityfx/bin/
