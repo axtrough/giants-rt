@@ -366,6 +366,9 @@ each was about eight frames ago, so the place a glowing fist has left forgets it
 The level's ambient light is that of the character with the least of it, and rises only slowly while the lamps stay the same
 (`FindLights`): one that flashes, as when it comes in, had made the whole level flicker.
 
+Near water the game first draws the level mirrored in it (52 meshes at Flynn's ship), into the scene's surface, for the water's
+picture. `in_scene` leaves these out: Chop Chop hung upside down under the deck, and they took part in the search for the lights.
+
 What mirrors show is mixed with what the same surface showed in the last frames (`Mirror` in native_light.hlsl): on a figure in
 motion its few rays meet other things each time, and its metal glittered.
 

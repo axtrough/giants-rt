@@ -2808,8 +2808,20 @@ void Renderer::Render(CapturedFrame& frame) {
     constants.vertex_bytes = uint32_t(draw.vertex_data.size());
   };
 
+  // Where there is water the game first draws the level mirrored in it, into the same surface and with the alpha the scene's
+  // solid things leave out. The rays mirror what is really there; those would hang upside down in the scene.
+  size_t reflected = 0;  // how many draws until the last of them
+  for (size_t i = 0; scene && i < frame.draws.size(); ++i) {
+    const CapturedDraw& draw = frame.draws[i];
+    if ((draw.color_mask & 15) != 15 || !same(*scene->first, draw) || glow_shaders_.contains(Hash(draw.pixel_shader))) continue;
+    float m[16];
+    Multiply(draw.model, draw.view, m);
+    const float turned = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+    if (turned < 0) reflected = i + 1;
+  }
   auto in_scene = [&](const CapturedDraw& draw) {
     return scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
+           (size_t(&draw - frame.draws.data()) >= reflected || (draw.color_mask & 15) != 15) &&
            !glow_shaders_.contains(Hash(draw.pixel_shader));
   };
   const int view = std::clamp(REXCVAR_GET(native_renderer_view), 0, 10);
@@ -2826,7 +2838,7 @@ void Renderer::Render(CapturedFrame& frame) {
   auto place_of = [&](const CapturedDraw& pass) -> UINT {
     const uint32_t surface = scene_surface_;
     if (view || !(pass.color_mask & 15) || pass.vertex_data.empty()) return kPlaces;
-    if (pass.surface_info == surface) return kScene;
+    if (pass.surface_info == surface) return reflected && pass.primitive_count <= reflected ? kPlaces : kScene;
     if ((pass.surface_info & 0x3FFF) * 2 == (surface & 0x3FFF)) return kHalf;
     return pass.surface_info == final_surface ? kFinal : kPlaces;
   };
