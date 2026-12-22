@@ -79,6 +79,16 @@ Updated at the end of every session. Only record what a build actually did.
   Mirroring coins and treasure, and treasure lighting the grass, were seen in replayed frames only. The last
   change (which meshes count as arrows) is built and replayed, not played. No turtle was pushed: Tree Rex
   got stuck behind rocks.
+- **Runs 161 to 164 (exit 0, no GPU hang, settings unchanged): the native renderer's picture is in the game's own
+  window**, at 2560x1440: seen on the title, Choose Play, Tree Rex's portal scene and in Level_213. The emulated GPU
+  still draws its picture underneath. `native_renderer_replace=false` brings that back. The game ran at 59 FPS; a
+  native frame took 28 to 48 ms at the end of run 164, so the picture changes 21 to 36 times a second.
+  - Run 161 stood still for up to 9 s while the graphics driver met the new shaders; run 162 at most 0.3 s.
+  - Every 300 frames the game draws what is out of sight too (some 870 draws in place of 450).
+  - More bounces, rays aimed at what glows, light for mist and particles: measured in replayed frames, no fault
+    seen in the four runs. Not looked at: a deep cave, mist in the shade, a small glowing thing close up, the F4
+    menu over the new picture.
+  - Sheep and turtles in the shade are duller than the game's.
 
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals

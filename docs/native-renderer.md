@@ -175,12 +175,19 @@ applies with type 1.
   were taken as set. The capture of both, and of the vertex shader copies, has since worked in
   the game: the live picture matches there too.
 - **Ray traced light** (`src/hooks/native_shadows.cpp`, `src/hooks/shaders/native_light.hlsl`). All light on
-  solid surfaces is traced: two rays a pixel to the sun's disc, one path with up to two bounces for the sky
-  and what other surfaces throw back. The game's lamps and the light baked into its vertex colours are out.
+  solid surfaces is traced: two rays a pixel to the sun's disc, one path for the sky and what other surfaces
+  throw back. The game's lamps and the light baked into its vertex colours are out.
   - Order: sky box into an atlas of six sides, then depth and normals (relief included), then the rays,
     then the game's own draws with `shade = (light + sun * facing * seen)^(1/2.2)` in place of the game's.
-  - The noise is averaged over up to 32 frames (8 on moving things) and five passes over the surroundings.
-    A replayed still frame changes by more than 4 of 255 in 0.002% of its pixels from one frame to the next.
+  - A path has up to 12 bounces. From the third on only one in eight blocks of 16x16 pixels goes on, with
+    eight times the weight: all paths going on cost 5 ms more. No deep cave has been looked at yet.
+  - Each frame traces half the pixels, in a checkerboard; the others keep what they remember. The noise is
+    averaged over up to 24 samples (8 on moving things), one every other frame, and five passes over the
+    surroundings. A new sample counts for at most four times what the pixel remembers: on thin leaves and
+    outlines, which have few neighbours, single bright rays showed. That takes 0.8 of 255 off the mean light.
+    Three replayed still frames change by more than 4 of 255 in 0.003 to 0.006% of their pixels.
+  - Mist, particles, leaves in the air and other see-through things take their light from the air: a volume of
+    64x36x32 cells in front of the camera with the light from all around and the sun seen, over 32 frames.
   - The sun is light 0 of the pixel shaders: colours in c0-c2, directions (view space, away from the
     light) in c3, c6 or c9, whichever the shader reads as `dp3 normal, -c`. In Level_213 it stands low,
     at (-0.83, 0.5, -0.25) in world space. `kSunStrength` and `kSkyStrength` are matched by eye and by the
@@ -201,8 +208,11 @@ applies with type 1.
   - The shade goes in before the shader's own fog, or the fog darkens too.
   - `native_renderer_view=4` shows the light on white, `5` where rays meet the surfaces drawn (yellow: right).
   - Skinned meshes have an identity model matrix; they count as moving things by their bone weights.
-  - GPU time at 2560x1440 in four replayed frames: 24 to 31 ms, of which tracing 9 to 16, smoothing 2.5,
-    mirrors 1.3 to 1.7, building the scene 0.7, drawing 6 to 9.
+  - What never was in the picture: every 300 frames (`native_renderer_whole`) the game draws one frame without
+    leaving out what is out of sight, see `NativeCullingHook` in config/default.toml. In Level_213 that is some 870
+    draws in place of 450. It cost the game 1 to 9 ms and the native renderer 2 to 13 ms, once. Figures only
+    that frame shows are left out of the ray scene, their shadows would flash.
+  - GPU time at 2560x1440 in three replayed frames: 25 to 35 ms, of which light 8 to 14, sun 3 to 4, air 1.
   - Known differences: sunlit cliffs and rocks are paler than the game's, which paints them darker. The game
     has no shadow of the level on figures, so a turtle behind rocks is darker here.
 - **What mirrors.** The game lights metals, gems, coins and eyes by a small picture of a shiny ball in sampler
@@ -218,8 +228,13 @@ applies with type 1.
   is the light the mesh gives. Sprites that are added to the scene (39 words, blend 1060106 in the captures) are
   put into the ray scene under a mask of their own: rays add them up on their way and are never stopped.
   `kGlowStrength` and `kSpriteStrength` are chosen by eye.
-  - shortcut: there are no rays aimed at them, small ones are met by chance; add light sampling if they flicker.
-    A replayed frame with treasure changes by more than 4 of 255 in 0.01% of its pixels.
+  - At the first surface up to half the rays are aimed at the 16 brightest of them, as balls (`Toward`); weights
+    keep the mean the same as without. Later bounces meet them by chance.
+- **In the game's window.** The finished picture goes to the SDK (`rex/ui/d3d12/d3d12_other_picture.h`), whose
+  command processor copies it over the emulated one at the swap, in its own size of 2560x1440 (the emulated one
+  is 1920x1080). Both use the same Direct3D 12 device, so the texture is handed over as it is. Overlays of the
+  SDK come after. `native_renderer_replace=false` shows the emulated picture again, and ours in its own window.
+  The emulated GPU still draws everything; a frame without meshes shows the emulated picture.
 - **Measuring with tools/frame_replay:** `frames=N` draws the frame N times, each from a fresh copy.
   `FillGrass` adds layers to the frame it is given; drawing one copy again and again showed 37 ms of grass
   that the game does not have.

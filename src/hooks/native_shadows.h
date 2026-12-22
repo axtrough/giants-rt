@@ -27,7 +27,8 @@ class NativeShadows {
  public:
   // Its pictures, as in shaders/native_light.hlsl. kSun: how much of the sun's disc is seen. kLight: what
   // comes from everything else, linear. kMirror: what mirrors show, alpha 0 elsewhere.
-  enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kMirror, kPictures };
+  // kAir: the light in the air, see there.
+  enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kMirror, kAir, kNewAir, kLamps, kPictures };
   // The descriptors it uses in the renderer's heap, from first_slot on: to read the pictures, to write
   // them, the depth.
   enum : UINT { kTargetSlots = kPictures, kDepthSlot = 2 * kPictures, kSlots };
@@ -58,9 +59,9 @@ class NativeShadows {
   // The buffer for them, as an unordered access view, once all skinned meshes are added.
   ID3D12Resource* SkinnedVertices();
   // What was seen before but not in this frame: the level's meshes, and things that stood still when
-  // the picture lost them. sun_in_world tells another level by its sun.
+  // the picture lost them. sun_in_world tells another level by its sun. whole: the game drew all there is.
   void AddUnseen(const float view_from_world[16], const float world_from_view[16], const float projection[16],
-                 const float sun_in_world[3]);
+                 const float sun_in_world[3], bool whole);
   struct Light {
     float to_sun[3], sun[3], sky[3];  // view space; linear, the sky's the average over all directions
     UINT sky_slot, normals_slot;
@@ -115,6 +116,8 @@ class NativeShadows {
            D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_GENERIC_READ);
   D3D12_GPU_VIRTUAL_ADDRESS Put(Buffer& buffer, const void* data, size_t bytes);
   void AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask);
+  // A ball around something that glows, for rays to aim at: x, y, z, radius, as in the shader.
+  void AddLamp(const std::array<float, 4>& ball, const float glow[3]);
   // A piece of triangles_ and back. False: there is none that big.
   bool Take(uint32_t bytes, uint32_t& at);
   void Return(const Mesh& mesh);
@@ -149,6 +152,11 @@ class NativeShadows {
   std::vector<uint16_t> skinned_indices_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> skinned_geometry_;  // offsets instead of addresses
   uint32_t skinned_bytes_ = 0;
+  struct Lamp {
+    std::array<float, 4> ball;
+    float brightness;
+  };
+  std::vector<Lamp> lamps_;
   std::vector<Caster> sprite_casters_;
   std::vector<float> sprite_corners_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> sprite_geometry_;  // the same

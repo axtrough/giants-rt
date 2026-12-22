@@ -90,11 +90,13 @@ struct CapturedFrame {
   // The display's gamma ramp, 256 entries: 10 bits each of red, green and blue, blue lowest.
   std::vector<uint32_t> ramp;
   uint64_t frame_number;
+  bool whole = false;  // the game left nothing out for being out of sight
   void Clear() {
     draws.clear();
     passes.clear();
     ramp.clear();
     frame_number = 0;
+    whole = false;
   }
 };
 
@@ -120,6 +122,10 @@ class FrameCapture {
   // Once the device has written the vertex layout into the draw's vertex shader.
   void RefreshVertexShader();
 
+  // Whether the game should draw what is out of sight too, this time. perspective: it is about to draw through
+  // a camera that has one.
+  bool WantsWhole(bool perspective);
+
   // Called at frame boundaries to swap the captured frame to the renderer.
   void EndFrame();
 
@@ -135,13 +141,15 @@ class FrameCapture {
   CapturedFrame completed_;    // the last complete frame (renderer reads)
   bool frame_ready_ = false;
   uint64_t frame_counter_ = 0;
+  uint64_t last_whole_ = 0;  // the number of the last frame drawn whole
 
   CapturedDraw pending_;  // the geometry whose D3D draw comes next (game thread)
   bool has_pending_ = false;
   CapturedDraw* last_ = nullptr;  // the last captured draw, for its vertex shader (game thread)
   uint32_t last_vertex_shader_ = 0;  // physical address of the last captured draw's
   std::vector<uint32_t> vertex_shader_copy_;  // empty: the shader object's own is in use
-  std::chrono::steady_clock::time_point last_report_{};
+  std::chrono::steady_clock::time_point last_report_{}, last_end_{};
+  double last_ms_ = 0;  // from one frame's end to the next
 };
 
 }  // namespace native_capture

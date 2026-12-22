@@ -1,5 +1,5 @@
-// The native renderer: draws the captured frames (native_frame_capture.h) with a D3D12 device of its
-// own, in a window next to the game's, to compare with the emulated picture.
+// The native renderer: draws the captured frames (native_frame_capture.h) with a D3D12 queue of its
+// own. Its picture is shown in the game's window, or in one next to it to compare with the emulated one.
 //
 // It draws the game camera's meshes with the game's own shaders, translated to HLSL
 // (shader_translator.h), its constants and its depth, blend and alpha test state. The roughness maps
@@ -39,13 +39,17 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
+#include <rex/ui/d3d12/d3d12_other_picture.h>
 
 #include "native_frame_capture.h"
 #include "native_shadows.h"
 #include "shader_translator.h"
 
 REXCVAR_DEFINE_BOOL(native_renderer, false, "Graphics",
-                    "Open a second window that draws the game's captured meshes natively (D3D12)");
+                    "Draw the game's captured meshes natively (D3D12), with ray traced light");
+REXCVAR_DEFINE_BOOL(native_renderer_replace, true, "Graphics",
+                    "Show the native renderer's picture in the game's window; off: in a window of its own")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(native_renderer_shot, "", "Graphics",
                       "Save the native window's next frame to this .bmp file (once per name), and its "
                       "captured draws next to it as .frame, those without indices as .passes, the gamma "
@@ -70,6 +74,7 @@ using native_capture::CapturedFrame;
 
 constexpr UINT kWidth = 2560, kHeight = 1440, kBuffers = 2, kMaxTextures = 4096;
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr DXGI_FORMAT kHandedFormat = DXGI_FORMAT_R10G10B10A2_UNORM;  // the presenter's
 
 // Depth is near / w with a greater test (reversed, infinite), whatever the game's own range is.
 // Around both translated shaders.
@@ -97,13 +102,14 @@ cbuffer Draw : register(b0) {
   uint vertex_count, skinned_at;
   int baked_offset;  // of the colour whose light is left out, see Vertex; -1: none
   float layer_share;  // as in CapturedDraw
-  uint kind;  // 1: stamped into the ground, 2: solid bits lying or flying about, 3: only normals, 4: sky
+  uint kind;  // 1: stamped into the ground, 2: solid bits lying or flying about, 3: only normals, 4: sky, 5: mist
   float far_depth;  // the scene's depth at no end
   uint scene_depth;  // the slot
   uint light_slot, normals_slot;
   uint moving;  // not a part of the level
   uint baked_stream, baked_stride;
   uint mirror_slot, water;  // water: its surface mirrors
+  uint air_slot;
 };
 // Direct3D 9 rules: zero times anything is zero.
 float4 Mul(float4 a, float4 b) { return a == 0 || b == 0 ? 0 : a * b; }
@@ -275,6 +281,19 @@ float4 Stamp(float4 color, float2 uv, float3 n, float3 t, float3 b, float3 aroun
 float Behind(V v) {
   return (far_depth - v.position.z) * -v.eye.z / max(far_depth - heap[scene_depth].Load(int3(v.position.xy, 0)).x, 1e-7) + v.eye.z;
 }
+// The traced light in the air at v, rgb from all around, a: how much of the sun is seen. As in AirLayer in
+// shaders/native_light.hlsl.
+float4 Air(V v) {
+  static const float3 kCells = float3(64, 36, 32);
+  const float2 inside = clamp(v.position.xy / float2(2560, 1440) * kCells.xy, 0.5, kCells.xy - 0.5);
+  const float layer = clamp(log(max(-v.eye.z, 0.01) / 2) / log(500) * kCells.z - 0.5, 0, kCells.z - 1);
+  float4 light[2];
+  for (uint i = 0; i < 2; ++i) {
+    const uint slice = min(uint(layer) + i, 31);
+    light[i] = heap[air_slot].SampleLevel(samplers[8], (inside + float2(slice % 8, slice / 8) * kCells.xy) / (kCells.xy * float2(8, 4)), 0);
+  }
+  return lerp(light[0], light[1], frac(layer));
+}
 #ifdef WRITES_DEPTH
 float4 main(V v, out float depth : SV_Depth) : SV_Target {
 #else
@@ -297,8 +316,9 @@ float4 main(V v) : SV_Target {
     const float close = scene_depth ? saturate(2 - Behind(v)) : 1;
     const float3 own = any(v.normal != 0) ? n : toward;
     const float3 surface = lerp(own, heap[normals_slot].Load(int3(v.position.xy, 0)).xyz, close);
-    seen = lerp(1, heap[sun_slot].Load(int3(v.position.xy, 0)).x, close);
-    light = lerp(sky_light.rgb, heap[light_slot].Load(int3(v.position.xy, 0)).rgb, close);
+    const float4 air = scene_depth ? Air(v) : 0;
+    seen = lerp(air.a, heap[sun_slot].Load(int3(v.position.xy, 0)).x, close);
+    light = lerp(air.rgb, heap[light_slot].Load(int3(v.position.xy, 0)).rgb, close);
     shade = Shown(light + sun_light.rgb * saturate(dot(surface, to_sun.xyz)) * seen);
     lamp = 0;
     reached = saturate(Weight(Shown(light + sun_light.rgb * 0.5 * seen)) / Weight(Shown(sky_light.rgb + sun_light.rgb * 0.25)));
@@ -336,10 +356,14 @@ float4 main(V v) : SV_Target {
     // The game fades leaves away for half their life, like ghosts. Whole until shortly before the end.
     const float whole = heap[textures[0].x].Sample(samplers[textures[0].y], v.values[0].xy).a;
     o[0].a = whole * saturate(3 * o[0].a / max(whole, 0.01));
-    // The game gives them no light: the ground's, near it. They are painted as if in the sun.
-    const float3 there = heap[light_slot].Load(int3(v.position.xy, 0)).rgb;
-    const float open = heap[sun_slot].Load(int3(v.position.xy, 0)).x;
-    o[0].rgb *= lerp(1, Shown((there + sun_light.rgb * open) / (there + sun_light.rgb)), saturate(2 - Behind(v)));
+    // The game gives them no light: the ground's, near it, else the air's. They are painted as if in the sun.
+    const float4 ground = float4(heap[light_slot].Load(int3(v.position.xy, 0)).rgb, heap[sun_slot].Load(int3(v.position.xy, 0)).x);
+    const float4 there = lerp(Air(v), ground, saturate(2 - Behind(v)));
+    o[0].rgb *= Shown((there.rgb + sun_light.rgb * there.a) / (there.rgb + sun_light.rgb));
+  }
+  if (kind == 5) {  // painted as under the open sky, from where a quarter of the sun's light goes each way
+    const float4 there = Air(v);
+    o[0].rgb *= Shown((there.rgb + sun_light.rgb * 0.25 * there.a) / (sky_light.rgb + sun_light.rgb * 0.25));
   }
   if (water && around.a > 0) {
     const float3 surface = any(mapped != 0) ? normalize(mapped) : n;
@@ -408,7 +432,7 @@ struct Constants {
   float far_depth = 0;
   uint32_t scene_depth = 0;
   uint32_t light_slot = 0, normals_slot = 0, moving = 0, baked_stream = 0, baked_stride = 1;
-  uint32_t mirror_slot = 0, water = 0;
+  uint32_t mirror_slot = 0, water = 0, air_slot = 0;
 };
 
 // How bright the traced light is beside the game's paint, in linear units.
@@ -549,7 +573,7 @@ enum Place : UINT { kScene, kGlow, kHalf, kFinal, kPlaces };
 constexpr UINT WidthOf(UINT place) { return place == kHalf ? kWidth / 2 : kWidth; }
 constexpr UINT HeightOf(UINT place) { return place == kHalf ? kHeight / 2 : kHeight; }
 
-constexpr UINT kNormalsTarget = kBuffers + kPlaces, kSkyTarget = kNormalsTarget + 1;  // for TargetView
+constexpr UINT kNormalsTarget = kBuffers + kPlaces, kSkyTarget = kNormalsTarget + 1, kHandedTargets = kSkyTarget + 1;  // for TargetView
 constexpr DXGI_FORMAT kNormalFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr D3D12_RESOURCE_STATES kReadable =
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -836,7 +860,13 @@ class Renderer {
   std::map<uint64_t, Shader> shaders_;  // by the same, with the booleans' values hashed in
   std::map<uint64_t, std::future<Compiled>> compiled_;  // on their way into shaders_, by the same key
   ComPtr<ID3D12Resource> places_[kPlaces], copies_[kPlaces], scene_depth_;  // see Copy
-  ComPtr<ID3D12PipelineState> show_;
+  ComPtr<ID3D12PipelineState> show_, hand_over_;  // into the window's buffers, into handed_
+  // Shown in the game's window in turns: the game's GPU work reads one while the next is drawn.
+  // shortcut: nothing waits for that work; more of them if the picture tears.
+  static constexpr UINT kHanded = 4;
+  ComPtr<ID3D12Resource> handed_[kHanded];
+  UINT next_handed_ = 0;
+  bool window_shown_ = false;
   ComPtr<ID3D12Resource> ramp_texture_;
   std::vector<uint32_t> ramp_;  // what ramp_texture_ holds
   std::map<std::array<uint32_t, 4>, Texture> textures_;
@@ -846,12 +876,15 @@ class Renderer {
   std::vector<ComPtr<ID3D12Resource>> uploads_;  // until the frame that uses them is done
   std::set<uint32_t> unknown_formats_;
   uint32_t scene_surface_ = 0;  // the last seen
+  std::set<std::array<uint32_t, 3>> figures_before_;  // the skinned meshes of the last frame that was not whole
   std::set<uint64_t> glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
   ComPtr<ID3D12Resource> no_shadow_, normals_, sky_, sky_depth_;
   NativeShadows shadows_;
   bool has_shadows_ = false;
   float ambient_[4] = {};  // the last seen
   std::string last_shot_;
+  size_t whole_draws_ = 0;
+  double last_ms_ = 0, whole_ms_ = 0, usual_ms_ = 0;  // the last whole frame, the one before it
   std::chrono::steady_clock::time_point last_report_{};
 };
 
@@ -911,8 +944,6 @@ bool Renderer::Initialize() {
                             WS_OVERLAPPEDWINDOW, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
                             nullptr, nullptr, window_class.hInstance, nullptr);
   if (!window_) return false;
-  // Not activated: the game keeps the focus and its keyboard input.
-  ShowWindow(window_, SW_SHOWNOACTIVATE);
 
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device_)));
   D3D12_COMMAND_QUEUE_DESC queue_desc = {};
@@ -933,7 +964,7 @@ bool Renderer::Initialize() {
                                         &swap_chain));
   CHECK(swap_chain.As(&swap_chain_));
 
-  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + kPlaces + 2}  /* the normals, the sky */;
+  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + kPlaces + 2 + kHanded}  /* the normals, the sky */;
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&rtv_heap_)));
   heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};  // the sky's last
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&dsv_heap_)));
@@ -1063,6 +1094,8 @@ bool Renderer::Initialize() {
     desc.RTVFormats[0] = kColorFormat;
     desc.SampleDesc.Count = 1;
     CHECK(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&show_)));
+    desc.RTVFormats[0] = kHandedFormat;
+    CHECK(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&hand_over_)));
   }
   CHECK(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator_)));
   CHECK(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_.Get(), nullptr,
@@ -1762,7 +1795,7 @@ void Renderer::Render(CapturedFrame& frame) {
   for (const CapturedDraw& pass : frame.passes) {
     needed += pass.vertex_data.size() + sizeof(Constants) + 2 * 4096 + 5 * 256 + pass.vertex_count * 6;
   }
-  needed += sizeof(Constants) + 256;  // to show the picture
+  needed += 2 * (sizeof(Constants) + 256);  // to show the picture
   if (needed > geometry_size_) {
     geometry_size_ = needed * 3 / 2;
     geometry_ = Buffer(geometry_size_, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -1915,6 +1948,7 @@ void Renderer::Render(CapturedFrame& frame) {
     constants.light_slot = UINT(kShadowSlots) + NativeShadows::kLight;
     constants.normals_slot = kNormalsSlot;
     constants.mirror_slot = UINT(kShadowSlots) + NativeShadows::kMirror;
+    constants.air_slot = UINT(kShadowSlots) + NativeShadows::kAir;
   };
 
   // How much each mesh glows, 0 to 1, as the game's artists set it for the bloom: a constant of the shader that
@@ -2100,9 +2134,9 @@ void Renderer::Render(CapturedFrame& frame) {
     if (place == kScene && lights.found && pixel.textures == 1 && (pass.blend_control & 0x1FFF) == 0x0706) {
       bool solid = false;
       TextureSlot(pass.texture_fetch[0], nullptr, &solid);
+      constants.kind = solid ? 2 : 5;
+      set_light(constants);
       if (solid) {
-        constants.kind = 2;
-        set_light(constants);
         set_depth(constants);
         reads |= 1 << kScene;
       }
@@ -2127,6 +2161,7 @@ void Renderer::Render(CapturedFrame& frame) {
       add_pass(frame.passes[next_pass]);
     }
   };
+  std::set<std::array<uint32_t, 3>> figures;
   for (const CapturedDraw& draw : frame.draws) {
     const bool over = figure(draw), glow = over ? glow_shaders_.contains(Hash(draw.pixel_shader)) : glows(draw);
     if (!in_scene(draw) && !glow && !over) continue;
@@ -2267,6 +2302,9 @@ void Renderer::Render(CapturedFrame& frame) {
     // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
     std::fill_n(look.glow, 3, kGlowStrength * strength * strength);
     if (skinned) {
+      // Those that only this frame shows would throw their shadows into the picture for the blink of an eye.
+      figures.insert(mesh_of(draw));
+      if (frame.whole && !figures_before_.contains(mesh_of(draw))) continue;
       if (Invert(draw.projection, eye_from_clip)) add_skinned(draw, look, eye_from_clip, mesh.floats[0], mesh.vertices);
     } else {
       shadows_.AddRigid(draw, constants.view_from_model, level, look);
@@ -2274,6 +2312,7 @@ void Renderer::Render(CapturedFrame& frame) {
   }
 
   add_passes_before(SIZE_MAX);
+  if (!frame.whole) figures_before_ = std::move(figures);
 
   // Draws one, and marks it begun and done.
   auto draw_mesh = [&](const Ready& mesh, bool depth) {
@@ -2301,7 +2340,7 @@ void Renderer::Render(CapturedFrame& frame) {
       for (int k = 0; k < 3; ++k) {
         for (int i = 0; i < 3; ++i) sun[k] += lights.to_light[0][i] * world_from_view[i * 4 + k];
       }
-      shadows_.AddUnseen(view_from_world, world_from_view, scene->first->projection, sun);
+      shadows_.AddUnseen(view_from_world, world_from_view, scene->first->projection, sun, frame.whole);
     }
     // The sky on the six sides of a box around the camera, along the axes of the world, for the rays that
     // meet nothing: with the shaders it is drawn with, side by side. See Sky in shaders/native_light.hlsl.
@@ -2423,23 +2462,45 @@ void Renderer::Render(CapturedFrame& frame) {
   const UINT index = swap_chain_->GetCurrentBackBufferIndex();
   ID3D12Resource* target = targets_[index].Get();
   Barrier(target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  // For the game's window.
+  const bool replace = REXCVAR_GET(native_renderer_replace);
+  ID3D12Resource* handed = nullptr;
+  if (replace && drawn) {
+    next_handed_ = (next_handed_ + 1) % kHanded;
+    ComPtr<ID3D12Resource>& next = handed_[next_handed_];
+    if (!next) {
+      D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+      D3D12_RESOURCE_DESC desc = targets_[0]->GetDesc();
+      desc.Format = kHandedFormat;
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+      if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                                     nullptr, IID_PPV_ARGS(&next)))) {
+        device_->CreateRenderTargetView(next.Get(), nullptr, TargetView(kHandedTargets + next_handed_));
+      }
+    }
+    handed = next.Get();
+  }
   {
     const UINT shown = finished ? kFinal : kScene;
     Copy(shown);
     const D3D12_CPU_DESCRIPTOR_HANDLE window = TargetView(index);
-    const D3D12_VIEWPORT viewport = {0, 0, float(kWidth), float(kHeight), 0, 1};
-    const D3D12_RECT scissor = {0, 0, LONG(kWidth), LONG(kHeight)};
     Constants constants = {};
     constants.view = uint32_t(view);
     constants.textures[0][0] = kPlaceSlots + shown;
     constants.textures[1][0] = kRampSlot;
-    list_->OMSetRenderTargets(1, &window, FALSE, nullptr);
-    list_->RSSetViewports(1, &viewport);
-    list_->RSSetScissorRects(1, &scissor);
-    list_->SetPipelineState(show_.Get());
-    list_->SetGraphicsRootConstantBufferView(0, put(&constants, sizeof(constants)));
-    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list_->DrawInstanced(3, 1, 0, 0);
+    auto show = [&](D3D12_CPU_DESCRIPTOR_HANDLE into, ID3D12PipelineState* pipeline) {
+      const D3D12_VIEWPORT viewport = {0, 0, float(kWidth), float(kHeight), 0, 1};
+      const D3D12_RECT scissor = {0, 0, LONG(kWidth), LONG(kHeight)};
+      list_->OMSetRenderTargets(1, &into, FALSE, nullptr);
+      list_->RSSetViewports(1, &viewport);
+      list_->RSSetScissorRects(1, &scissor);
+      list_->SetPipelineState(pipeline);
+      list_->SetGraphicsRootConstantBufferView(0, put(&constants, sizeof(constants)));
+      list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      list_->DrawInstanced(3, 1, 0, 0);
+    };
+    show(window, show_.Get());
+    if (handed) show(TargetView(kHandedTargets + next_handed_), hand_over_.Get());
   }
 
   ComPtr<ID3D12Resource> readback;
@@ -2462,11 +2523,17 @@ void Renderer::Render(CapturedFrame& frame) {
   if (FAILED(list_->Close())) REXLOG_ERROR("NativeRenderer: the command list is invalid");
   ID3D12CommandList* lists[] = {list_.Get()};
   queue_->ExecuteCommandLists(1, lists);
-  if (FAILED(swap_chain_->Present(0, 0))) {
+  if (window_shown_ == replace) {
+    // Not activated: the game keeps the focus and its keyboard input.
+    ShowWindow(window_, replace ? SW_HIDE : SW_SHOWNOACTIVATE);
+    window_shown_ = !replace;
+  }
+  if (window_shown_ && FAILED(swap_chain_->Present(0, 0))) {
     REXLOG_ERROR("NativeRenderer: present failed, device state {:08X}",
                  uint32_t(device_->GetDeviceRemovedReason()));
   }
   Wait(frame);
+  rex::ui::d3d12::SetOtherPicture(handed);
   if (readback) {
     SaveShot(shot, readback.Get(), row_pitch);
     SaveFrame(shot + ".frame", captured);
@@ -2480,10 +2547,19 @@ void Renderer::Render(CapturedFrame& frame) {
   }
 
   const auto now = std::chrono::steady_clock::now();
+  const double took = std::chrono::duration<double, std::milli>(now - start).count();
+  if (frame.whole) {
+    whole_draws_ = frame.draws.size();
+    whole_ms_ = took;
+    usual_ms_ = last_ms_;
+  }
+  last_ms_ = took;
   if (now - last_report_ < std::chrono::seconds(5)) return;
   last_report_ = now;
   size_t maps_found = 0;
   for (const auto& [content, maps] : maps_) maps_found += maps.slot != 0;
+  REXLOG_INFO("NativeRenderer: the last whole frame had {} draws and took {:.1f} ms, the one before it {:.1f} ms",
+              whole_draws_, whole_ms_, usual_ms_);
   REXLOG_INFO("NativeRenderer: frame {}: {} of {} draws drawn, {} without a shader, {} textures missing, "
               "{} textures and {} shaders cached, {:.1f} ms",
               frame.frame_number, drawn, frame.draws.size(), no_shader, no_texture, textures_.size(),

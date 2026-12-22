@@ -23,6 +23,10 @@
 REXCVAR_DEFINE_BOOL(native_capture, false, "Graphics",
                     "Capture the engine's draw calls and log what each frame holds");
 REXCVAR_DECLARE(bool, native_renderer);
+REXCVAR_DEFINE_INT32(native_renderer_whole, 300, "Graphics",
+                     "Every so many frames the game draws what is out of sight too, for the light and "
+                     "shadows of the native renderer (0: never)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace native_capture {
 
@@ -309,11 +313,28 @@ void FrameCapture::CapturePass(uint32_t device, uint32_t type, uint32_t first_ve
   last_ = &building_.passes.back();
 }
 
+bool FrameCapture::WantsWhole(bool perspective) {
+  const int32_t every = REXCVAR_GET(native_renderer_whole);
+  if (!REXCVAR_GET(native_renderer) || every <= 0 || !perspective) return false;
+  std::lock_guard lock(mutex_);
+  if (!building_.whole && frame_counter_ < last_whole_ + every) return false;
+  building_.whole = true;
+  last_whole_ = frame_counter_;
+  return true;
+}
+
 void FrameCapture::EndFrame() {
   if (!Enabled()) return;
   last_vertex_shader_ = 0;
   std::lock_guard lock(mutex_);
   building_.frame_number = ++frame_counter_;
+  const auto ended = std::chrono::steady_clock::now();
+  if (building_.whole) {
+    REXLOG_INFO("NativeCapture: a whole frame took the game {:.1f} ms, the one before it {:.1f} ms",
+                std::chrono::duration<double, std::milli>(ended - last_end_).count(), last_ms_);
+  }
+  last_ms_ = std::chrono::duration<double, std::milli>(ended - last_end_).count();
+  last_end_ = ended;
   building_.ramp = GammaRamp();
   const auto now = std::chrono::steady_clock::now();
   if (REXCVAR_GET(native_capture) && now - last_report_ >= std::chrono::seconds(5)) {
@@ -355,7 +376,8 @@ void FrameCapture::EndFrame() {
     }
   }
   // An empty frame (movies) is handed over too, so the last level isn't kept.
-  std::swap(completed_, building_);
+  // A whole one the renderer has not taken yet stays.
+  if (!(frame_ready_ && completed_.whole && !building_.whole)) std::swap(completed_, building_);
   frame_ready_ = true;
   building_.Clear();
 }
@@ -374,6 +396,12 @@ bool FrameCapture::TakeFrame(CapturedFrame& out) {
 void NativeFrameEndHook() {
   native_capture::FrameCapture::Get().EndFrame();
   NativeRendererTick();
+}
+
+// The traversal that draws has just read whether to leave out what is out of sight (r11); its settings are at
+// r30, the projection at +288.
+void NativeCullingHook(PPCRegister& r11, PPCRegister& r30) {
+  if (native_capture::FrameCapture::Get().WantsWhole(native_capture::ReadFloat(r30.u32 + 288 + 4 * 11) != 0)) r11.u64 = 0;
 }
 
 // Start of the XDK's D3DDevice_DrawIndexedVertices: r3 the device, r5 the first index, r6 the index

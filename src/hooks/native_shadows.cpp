@@ -17,6 +17,7 @@ namespace {
 
 using native_capture::CapturedDraw;
 
+constexpr UINT kMostLamps = 16;  // as in the shader
 constexpr UINT kLevelMask = 1, kMovingMask = 2, kSpriteMask = 4;
 constexpr float kSunRadius = 0.01f;              // twice the real sun's: the game's is a low, big one
 
@@ -304,9 +305,11 @@ bool NativeShadows::Initialize(ID3D12Device* device, ID3D12DescriptorHeap* heap,
     desc.Format = view.Format = i == kOldDistance          ? DXGI_FORMAT_R32_FLOAT
                                 : i == kSun                ? DXGI_FORMAT_R8G8_UNORM  // the check needs two
                                 : i == kSunRaw             ? DXGI_FORMAT_R8_UNORM
+                                : i == kLamps              ? DXGI_FORMAT_R32G32B32A32_FLOAT
                                                            : DXGI_FORMAT_R16G16B16A16_FLOAT;
-    desc.Width = i == kSkyAverage ? 1 : width;
-    desc.Height = i == kSkyAverage ? 1 : height;
+    const bool air = i == kAir || i == kNewAir;  // the sizes as in the shader
+    desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : width;
+    desc.Height = i == kSkyAverage || i == kLamps ? 1 : air ? 36 * 4 : height;
     states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
                                           IID_PPV_ARGS(&pictures_[i])));
@@ -360,8 +363,14 @@ void NativeShadows::Begin() {
   sprite_casters_.clear();
   sprite_corners_.clear();
   sprite_geometry_.clear();
+  lamps_.clear();
   skinned_bytes_ = 0;
   level_drawn_ = unseen_ = moving_ = 0;
+}
+
+void NativeShadows::AddLamp(const std::array<float, 4>& ball, const float glow[3]) {
+  const float brightness = 0.2126f * glow[0] + 0.7152f * glow[1] + 0.0722f * glow[2];
+  if (brightness > 0) lamps_.push_back({ball, brightness});
 }
 
 void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16], UINT mask) {
@@ -374,6 +383,17 @@ void NativeShadows::AddInstance(const Mesh& mesh, const float view_from_model[16
   instance.InstanceID = UINT(casters_.size());
   casters_.push_back({mesh.triangles, mesh.look.slot, mesh.look.sampler, mesh.look.cut});
   std::copy_n(mesh.look.glow, 3, casters_.back().glow);
+  if (mesh.look.glow[0] + mesh.look.glow[1] + mesh.look.glow[2] > 0) {
+    std::array<float, 4> ball = {view_from_model[12], view_from_model[13], view_from_model[14], 0};
+    for (int i = 0; i < 3; ++i) {
+      const float* axis = view_from_model + i * 4;
+      const float middle = (mesh.low[i] + mesh.high[i]) / 2, half = (mesh.high[i] - mesh.low[i]) / 2;
+      for (int k = 0; k < 3; ++k) ball[k] += axis[k] * middle;
+      ball[3] += half * half * (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    }
+    ball[3] = std::sqrt(ball[3]);
+    AddLamp(ball, mesh.look.glow);
+  }
   instance.InstanceMask = mask;
   instance.AccelerationStructure = mesh.structure->GetGPUVirtualAddress();
   instances_.push_back(instance);
@@ -462,6 +482,10 @@ uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
   skinned_casters_.push_back({uint32_t(skinned_triangles_.size() * 4), look.slot, look.sampler, look.cut,
                               uint32_t(skinned_indices_.size() - indices.size()), at});
   std::copy_n(look.glow, 3, skinned_casters_.back().glow);
+  std::array<float, 4> vertices = {0, 0, -1, -1};
+  std::memcpy(&vertices[0], &at, 4);
+  std::memcpy(&vertices[1], &draw.vertex_count, 4);
+  AddLamp(vertices, look.glow);
   const std::vector<uint32_t> surfaces = Surfaces(draw, indices, nullptr, look.fades);
   skinned_triangles_.insert(skinned_triangles_.end(), surfaces.begin(), surfaces.end());
   ++moving_;
@@ -478,6 +502,21 @@ void NativeShadows::AddSprites(const std::vector<float>& corners, const std::vec
   sprite_geometry_.push_back(geometry);
   sprite_casters_.push_back({uint32_t(skinned_triangles_.size() * 4), look.slot, look.sampler, 0, 0, 0});
   std::copy_n(look.glow, 3, sprite_casters_.back().glow);
+  for (size_t i = 0; i + 18 <= corners.size(); i += 18) {  // a ball for each, of two triangles
+    const float* c = &corners[i];
+    std::array<float, 4> ball = {};
+    for (int k = 0; k < 3; ++k) {
+      float low = c[k], high = c[k];
+      for (int corner = 1; corner < 6; ++corner) {
+        low = std::min(low, c[corner * 3 + k]);
+        high = std::max(high, c[corner * 3 + k]);
+      }
+      ball[k] = (low + high) / 2;
+      ball[3] += (high - low) * (high - low) / 4;
+    }
+    ball[3] = std::sqrt(ball[3]);
+    AddLamp(ball, look.glow);
+  }
   sprite_corners_.insert(sprite_corners_.end(), corners.begin(), corners.end());
   skinned_triangles_.insert(skinned_triangles_.end(), surfaces.begin(), surfaces.end());
 }
@@ -488,7 +527,7 @@ ID3D12Resource* NativeShadows::SkinnedVertices() {
 }
 
 void NativeShadows::AddUnseen(const float view_from_world[16], const float world_from_view[16],
-                              const float projection[16], const float sun_in_world[3]) {
+                              const float projection[16], const float sun_in_world[3], bool whole) {
   // Another level: another sun, or nothing of what was there before.
   const float same_sun = level_sun_[0] * sun_in_world[0] + level_sun_[1] * sun_in_world[1] +
                          level_sun_[2] * sun_in_world[2];
@@ -536,8 +575,12 @@ void NativeShadows::AddUnseen(const float view_from_world[16], const float world
   }
   // shortcut: a thing that moves or breaks while it is out of sight keeps its shadow where it stood until
   // that place is in the picture; look at the game's own scene graph if that shows.
-  std::erase_if(things_, [&](const Thing& thing) {
-    if (thing.last_frame == frame_) return false;
+  std::erase_if(things_, [&](Thing& thing) {
+    if (thing.last_frame == frame_) {
+      if (whole) thing.frames = std::max(thing.frames, 3);  // it may not be drawn again soon
+      return false;
+    }
+    if (whole) return true;
     const auto found = meshes_.find(thing.mesh);
     if (thing.frames < 3 || found == meshes_.end() || gone(*found->second)) return true;
     Mesh& mesh = *found->second;
@@ -681,11 +724,25 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     UINT sprites;
     float sky[3], unused;
     UINT size[2], number, fresh, depth_slot, normals_slot, sky_slot, first_slot;
+    float lamps[kMostLamps][4], brightness[kMostLamps][4];
+    UINT lamp_count;
   } constants = {{}, {}, {projection[0], projection[5]}, {projection[10], projection[14]},
                  {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius,
                  {light.sun[0], light.sun[1], light.sun[2]}, !sprite_geometry_.empty(),
                  {light.sky[0], light.sky[1], light.sky[2]}, 0,
                  {width_, height_}, traced_frames_++, fresh, first_slot_ + kDepthSlot, light.normals_slot, light.sky_slot, first_slot_};
+  // The brightest from the camera; what is left out is still met by chance.
+  auto shows = [](const Lamp& lamp) {
+    const auto& [x, y, z, radius] = lamp.ball;
+    return radius < 0 ? 1e30f : lamp.brightness * radius * radius / std::max(x * x + y * y + z * z, 1.0f);
+  };
+  std::stable_sort(lamps_.begin(), lamps_.end(), [&](const Lamp& a, const Lamp& b) { return shows(a) > shows(b); });
+  if (lamps_.size() > kMostLamps) lamps_.resize(kMostLamps);
+  constants.lamp_count = UINT(lamps_.size());
+  for (size_t i = 0; i < lamps_.size(); ++i) {
+    std::copy_n(lamps_[i].ball.data(), 4, constants.lamps[i]);
+    constants.brightness[i][0] = lamps_[i].brightness;
+  }
   std::memcpy(constants.world_from_view, world_from_view, 64);
   std::memcpy(constants.old_from_view, Product(world_from_view, old_view_from_world_).data(), 64);
   std::memcpy(old_view_from_world_, view_from_world, 64);
@@ -719,17 +776,22 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   };
   const UINT now = traced_frames_ % 2 ? kHistory : kOtherHistory, before = traced_frames_ % 2 ? kOtherHistory : kHistory;
   auto run = [&](const Step& step, std::initializer_list<UINT> reads, std::initializer_list<UINT> writes) {
-    const bool one = step.mode == 6;
+    const bool one = step.mode == 6, lamps = step.mode == 8, air = step.mode == 9 || step.mode == 10;
     for (UINT picture : reads) turn(picture, kRead);
     for (UINT picture : writes) turn(picture, kWrite);
     list->SetComputeRoot32BitConstants(1, 5, &step, 0);
-    list->Dispatch(one ? 1 : (width_ + 7) / 8, one ? 1 : (height_ + 7) / 8, 1);
+    list->Dispatch(one ? 1 : lamps ? kMostLamps / 8 : air ? 64 : step.mode == 11 ? (width_ + 15) / 16 : (width_ + 7) / 8,
+                   one || lamps ? 1 : air ? 36 * 4 / 8 : (height_ + 7) / 8, 1);
   };
   if (check) {
     run({1}, {}, {kSun});
   } else {
     run({6}, {}, {kSkyAverage});
-    run({0}, {kSkyAverage}, {kSunRaw, kRaw});
+    run({8}, {}, {kLamps});
+    run({9}, {kSkyAverage, kLamps, kAir}, {kNewAir});
+    run({10}, {kNewAir}, {kAir});
+    run({0}, {}, {kSunRaw});
+    run({11}, {}, {kRaw});
     run({2}, {kSunRaw}, {kSun});
     run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
     UINT from = now, to = kLight;
@@ -744,6 +806,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   turn(kSun, kShow);
   turn(kLight, kShow);
   turn(kMirror, kShow);
+  turn(kAir, kShow);
 }
 
 #endif

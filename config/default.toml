@@ -448,3 +448,18 @@ registers = ["r3", "r4", "r5", "r6"]
 address = 0x823E0640
 name = "NativeDevicePassSetHook"
 registers = []
+
+# sub_822E50D8 starts the traversal that draws (vtable slot 8 at 0x820D6AF0): it takes the settings of an
+# igCommonTraversal (r30), whose _frustCullState (+397) and _occlusionState (+396) decide whether what is out
+# of sight is left out. Their offsets come from the class's field table (names at 0x82104380). Found 2026-12-22.
+# src/hooks/native_frame_capture.cpp puts 0 for both (in r11, just read) in single frames, so that the
+# native renderer gets to know what never was in the picture.
+[[midasm_hook]]
+address = 0x822E50F4
+name = "NativeCullingHook"
+registers = ["r11", "r30"]
+
+[[midasm_hook]]
+address = 0x822E5110
+name = "NativeCullingHook"
+registers = ["r11", "r30"]
