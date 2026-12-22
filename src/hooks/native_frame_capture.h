@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <condition_variable>
 #include <mutex>
 #include <vector>
 
@@ -137,6 +138,7 @@ class FrameCapture {
   uint32_t ReadDevice(uint32_t device_guest, CapturedDraw& draw);
 
   std::mutex mutex_;
+  std::condition_variable frame_ended_;
   CapturedFrame building_;     // the frame being built (game thread)
   CapturedFrame completed_;    // the last complete frame (renderer reads)
   bool frame_ready_ = false;

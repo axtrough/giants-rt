@@ -181,11 +181,13 @@ applies with type 1.
     then the game's own draws with `shade = (light + sun * facing * seen)^(1/2.2)` in place of the game's.
   - A path has up to 12 bounces. From the third on only one in eight blocks of 16x16 pixels goes on, with
     eight times the weight: all paths going on cost 5 ms more. No deep cave has been looked at yet.
-  - Each frame traces half the pixels, in a checkerboard; the others keep what they remember. The noise is
-    averaged over up to 24 samples (8 on moving things), one every other frame, and five passes over the
+  - A ray that meets something the picture showed in the frame before takes the light found for it then (`Known`),
+    which stands for all further bounces. Only what is out of the picture is followed further.
+  - Each frame traces one of each 2x2 pixels in turn; the others keep what they remember. The noise is
+    averaged over up to 16 samples (6 on moving things), one every four frames, and five passes over the
     surroundings. A new sample counts for at most four times what the pixel remembers: on thin leaves and
     outlines, which have few neighbours, single bright rays showed. That takes 0.8 of 255 off the mean light.
-    Three replayed still frames change by more than 4 of 255 in 0.003 to 0.006% of their pixels.
+    Three replayed still frames change by more than 4 of 255 in 0.004 to 0.005% of their pixels.
   - Mist, particles, leaves in the air and other see-through things take their light from the air: a volume of
     64x36x32 cells in front of the camera with the light from all around and the sun seen, over 32 frames.
   - The sun is light 0 of the pixel shaders: colours in c0-c2, directions (view space, away from the
@@ -212,7 +214,11 @@ applies with type 1.
     leaving out what is out of sight, see `NativeCullingHook` in config/default.toml. In Level_213 that is some 870
     draws in place of 450. It cost the game 1 to 9 ms and the native renderer 2 to 13 ms, once. Figures only
     that frame shows are left out of the ray scene, their shadows would flash.
-  - GPU time at 2560x1440 in three replayed frames: 25 to 35 ms, of which light 8 to 14, sun 3 to 4, air 1.
+  - GPU time at 2560x1440 in three replayed frames: 18 to 20.5 ms (25 to 35 before 2026-12-22's speed work), of
+    which light 2.4 to 3.8, sun 2.4 to 2.8, depth and normals 2 to 3, drawing 5.5 to 7.5. The CPU's part is 2 to 3.5.
+  - Speed, what counted: no arrays in `Toward` (they take the GPU's registers, so it works on fewer pixels at a time:
+    a quarter off the light); `Known`; the solid things' depth kept from the first pass, so that nothing hidden is
+    shaded (the leaves' depth would cut their soft edges, `solid_depth_`).
   - Known differences: sunlit cliffs and rocks are paler than the game's, which paints them darker. The game
     has no shadow of the level on figures, so a turtle behind rocks is darker here.
 - **What mirrors.** The game lights metals, gems, coins and eyes by a small picture of a shiny ball in sampler
@@ -234,7 +240,9 @@ applies with type 1.
   command processor copies it over the emulated one at the swap, in its own size of 2560x1440 (the emulated one
   is 1920x1080). Both use the same Direct3D 12 device, so the texture is handed over as it is. Overlays of the
   SDK come after. `native_renderer_replace=false` shows the emulated picture again, and ours in its own window.
-  The emulated GPU still draws everything; a frame without meshes shows the emulated picture.
+  While ours is shown the emulated GPU leaves out its draws and resolves; draws that write memory stay. A frame
+  without meshes shows the emulated picture, from the next frame on. shortcut: what the game draws into a texture
+  only once while ours is shown is missing in the emulated picture after; none seen so far.
 - **Measuring with tools/frame_replay:** `frames=N` draws the frame N times, each from a fresh copy.
   `FillGrass` adds layers to the frame it is given; drawing one copy again and again showed 37 ms of grass
   that the game does not have.

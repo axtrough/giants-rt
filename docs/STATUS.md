@@ -89,6 +89,9 @@ Updated at the end of every session. Only record what a build actually did.
     seen in the four runs. Not looked at: a deep cave, mist in the shade, a small glowing thing close up, the F4
     menu over the new picture.
   - Sheep and turtles in the shade are duller than the game's.
+- **Run 165 (122 s, exit 0, no GPU hang, settings unchanged): 46 to 60 pictures a second** in Level_213, 60 in the
+  menus, against 21 to 36 in run 164. The emulated picture is not drawn any more while ours is shown, and comes back
+  complete, portrait included, when it is turned on. No noise or trails in two pictures while walking.
 
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals

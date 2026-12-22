@@ -781,14 +781,15 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     for (UINT picture : writes) turn(picture, kWrite);
     list->SetComputeRoot32BitConstants(1, 5, &step, 0);
     list->Dispatch(one ? 1 : lamps ? kMostLamps / 8 : air ? 64 : step.mode == 11 ? (width_ + 15) / 16 : (width_ + 7) / 8,
-                   one || lamps ? 1 : air ? 36 * 4 / 8 : (height_ + 7) / 8, 1);
+                   one || lamps ? 1 : air ? 36 * 4 / 8 : step.mode == 11 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
   };
   if (check) {
     run({1}, {}, {kSun});
   } else {
     run({6}, {}, {kSkyAverage});
     run({8}, {}, {kLamps});
-    run({9}, {kSkyAverage, kLamps, kAir}, {kNewAir});
+    // kSun, kLight and kOldDistance are the last frame's until they are written.
+    run({9}, {kSkyAverage, kLamps, kAir, kSun, kLight, kOldDistance}, {kNewAir});
     run({10}, {kNewAir}, {kAir});
     run({0}, {}, {kSunRaw});
     run({11}, {}, {kRaw});

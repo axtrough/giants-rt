@@ -379,12 +379,13 @@ void FrameCapture::EndFrame() {
   // A whole one the renderer has not taken yet stays.
   if (!(frame_ready_ && completed_.whole && !building_.whole)) std::swap(completed_, building_);
   frame_ready_ = true;
+  frame_ended_.notify_one();
   building_.Clear();
 }
 
 bool FrameCapture::TakeFrame(CapturedFrame& out) {
-  std::lock_guard lock(mutex_);
-  if (!frame_ready_) return false;
+  std::unique_lock lock(mutex_);
+  if (!frame_ended_.wait_for(lock, std::chrono::milliseconds(5), [&] { return frame_ready_; })) return false;
   std::swap(out, completed_);
   frame_ready_ = false;
   return true;

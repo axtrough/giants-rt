@@ -824,7 +824,7 @@ class Renderer {
                        const std::function<bool(const CapturedDraw&)>& in_scene,
                        const AddSkinnedMesh& add_skinned);
   // Copies what is drawn there so far to where shaders read it; of the scene its depth too.
-  void Copy(UINT place);
+  void Copy(UINT place, bool depth = true);
   void CopyDepth() { CopyResource(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, scene_depth_.Get()); }
   void CopyResource(ID3D12Resource* from, D3D12_RESOURCE_STATES state, ID3D12Resource* to);
   D3D12_CPU_DESCRIPTOR_HANDLE TargetView(UINT number);  // the window's buffers, the places, two more
@@ -879,10 +879,13 @@ class Renderer {
   std::set<std::array<uint32_t, 3>> figures_before_;  // the skinned meshes of the last frame that was not whole
   std::set<uint64_t> glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
   ComPtr<ID3D12Resource> no_shadow_, normals_, sky_, sky_depth_;
+  ComPtr<ID3D12Resource> solid_depth_;  // of the scene without its sheets of leaves
   NativeShadows shadows_;
   bool has_shadows_ = false;
   float ambient_[4] = {};  // the last seen
   std::string last_shot_;
+  int pictures_ = 0;  // since the last report
+  double worst_ms_ = 0;
   size_t whole_draws_ = 0;
   double last_ms_ = 0, whole_ms_ = 0, usual_ms_ = 0;  // the last whole frame, the one before it
   std::chrono::steady_clock::time_point last_report_{};
@@ -1000,6 +1003,9 @@ bool Renderer::Initialize() {
   CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &depth_desc,
                                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
                                          IID_PPV_ARGS(&scene_depth_)));
+  CHECK(device_->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &depth_desc,
+                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                                         IID_PPV_ARGS(&solid_depth_)));
   for (UINT place = 0; place < kPlaces; ++place) {
     D3D12_RESOURCE_DESC desc = depth_desc;
     desc.Format = kColorFormat;
@@ -1500,9 +1506,9 @@ void Renderer::CopyResource(ID3D12Resource* from, D3D12_RESOURCE_STATES state, I
   Barrier(from, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
 }
 
-void Renderer::Copy(UINT place) {
+void Renderer::Copy(UINT place, bool depth) {
   CopyResource(places_[place].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, copies_[place].Get());
-  if (place == kScene) CopyDepth();
+  if (place == kScene && depth) CopyDepth();
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE Renderer::TargetView(UINT number) {
@@ -2017,6 +2023,7 @@ void Renderer::Render(CapturedFrame& frame) {
     UINT place;
     uint32_t reads;  // a bit for each place
     bool over = false;  // a menu's figure, on top of the finished picture
+    bool sheet = false;  // of leaves, cut out softly
   };
   std::vector<Ready> ready;
   struct Sky {
@@ -2268,6 +2275,7 @@ void Renderer::Render(CapturedFrame& frame) {
                   put(&constants, sizeof(constants)), 0, {put_floats(draw, 0), put_floats(draw, 1)},
                   put(draw.vertex_data.data(), draw.vertex_data.size())};
     if (solid) {
+      mesh.sheet = !opaque;
       Constants normals = constants;
       normals.kind = 3;
       normals.traced = 0;
@@ -2380,8 +2388,13 @@ void Renderer::Render(CapturedFrame& frame) {
     list_->OMSetRenderTargets(1, &normals, FALSE, &dsv);
     const D3D12_RECT all = {0, 0, LONG(kWidth), LONG(kHeight)};
     list_->RSSetScissorRects(1, &all);
-    for (const Ready& mesh : ready) {
-      if (mesh.depth_pipeline) draw_mesh(mesh, true);
+    // Solid things before sheets of leaves: their depth stays for the picture, where nothing hidden is drawn
+    // then. What is behind a leaf shows through its soft edge.
+    for (const bool sheets : {false, true}) {
+      if (sheets) CopyResource(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, solid_depth_.Get());
+      for (const Ready& mesh : ready) {
+        if (mesh.depth_pipeline && mesh.sheet == sheets) draw_mesh(mesh, true);
+      }
     }
     Barrier(normals_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kReadable);
     draw_into(kScene);
@@ -2413,11 +2426,14 @@ void Renderer::Render(CapturedFrame& frame) {
     std::copy_n(sky_light, 3, light.sky);
     shadows_.Trace(list_.Get(), to_depth, view_from_world, world_from_view, light,
                    sampler_heap_->GetGPUDescriptorHandleForHeapStart(), REXCVAR_GET(native_renderer_view) == 5);
-    Barrier(depth_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    list_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+    Barrier(depth_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    Barrier(solid_depth_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list_->CopyResource(depth_.Get(), solid_depth_.Get());
+    Barrier(solid_depth_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Barrier(depth_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_DEPTH_WRITE);
   }
 
-  bool scene_copied = false, finished = false;
+  bool scene_copied = false, finished = false, depth_drawn = true;  // depth_drawn: since it was copied
   UINT place = kScene;
   bool over = false, over_begun = false, over_glows = false;
   for (const Ready& mesh : ready) {
@@ -2425,8 +2441,11 @@ void Renderer::Render(CapturedFrame& frame) {
     const bool pass = mesh.number >= frame.draws.size();
     for (UINT from = 0; from < kPlaces; ++from) {
       if ((mesh.reads >> from & 1) && (pass || from != kScene || !scene_copied)) {
-        Copy(from);
-        scene_copied |= from == kScene;
+        Copy(from, depth_drawn);
+        if (from == kScene) {
+          scene_copied = true;
+          depth_drawn = false;
+        }
       }
     }
     if (mesh.over && !over_begun) {  // the scene is done with these
@@ -2440,6 +2459,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (mesh.place != place || mesh.over != over) draw_into(place = mesh.place, over = mesh.over);
     finished |= place == kFinal;
     draw_mesh(mesh, false);
+    depth_drawn |= !pass;
     ++drawn;
   }
 
@@ -2482,7 +2502,7 @@ void Renderer::Render(CapturedFrame& frame) {
   }
   {
     const UINT shown = finished ? kFinal : kScene;
-    Copy(shown);
+    Copy(shown, false);
     const D3D12_CPU_DESCRIPTOR_HANDLE window = TargetView(index);
     Constants constants = {};
     constants.view = uint32_t(view);
@@ -2499,7 +2519,7 @@ void Renderer::Render(CapturedFrame& frame) {
       list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       list_->DrawInstanced(3, 1, 0, 0);
     };
-    show(window, show_.Get());
+    if (!replace || (!shot.empty() && shot != last_shot_)) show(window, show_.Get());
     if (handed) show(TargetView(kHandedTargets + next_handed_), hand_over_.Get());
   }
 
@@ -2554,7 +2574,13 @@ void Renderer::Render(CapturedFrame& frame) {
     usual_ms_ = last_ms_;
   }
   last_ms_ = took;
+  ++pictures_;
+  worst_ms_ = std::max(worst_ms_, took);
   if (now - last_report_ < std::chrono::seconds(5)) return;
+  REXLOG_INFO("NativeRenderer: {:.1f} pictures a second, {:.1f} ms the slowest",
+              pictures_ / std::chrono::duration<double>(now - last_report_).count(), worst_ms_);
+  pictures_ = 0;
+  worst_ms_ = 0;
   last_report_ = now;
   size_t maps_found = 0;
   for (const auto& [content, maps] : maps_) maps_found += maps.slot != 0;
@@ -2603,8 +2629,6 @@ void Run() {
     }
     if (native_capture::FrameCapture::Get().TakeFrame(frame)) {
       renderer.Render(frame);
-    } else {
-      Sleep(1);
     }
   }
 }

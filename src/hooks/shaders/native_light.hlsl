@@ -49,7 +49,7 @@ RWTexture2D<float4> pictures[13] : register(u0, space2);
 SamplerState samplers[9] : register(s0);
 
 static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12;  // as in NativeShadows
-static const float kLongestMemory = 24, kMovingMemory = 8;  // samples, one every other frame
+static const float kLongestMemory = 16, kMovingMemory = 6;  // samples, one every four frames
 
 float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
   const float d = textures[depth_slot].Load(int3(clamp(pixel, 0, int2(size) - 1), 0)).x;
@@ -201,34 +201,40 @@ float3 Around(float3 axis, float2 random, float widest) {  // on a disc of that 
 // A direction for light to come from: as it counts for the surface, or one of what glows, the likelier the more
 // of the light that may give; small ones would be met too rarely. share: what the light from there counts for,
 // so that the average stays the same whatever is chosen. normal 0: in the air, where all directions count alike.
+// How likely the lamp is to be chosen, against the others. to: the direction to it, w: the square of the sine of the
+// angle it covers.
+float LampWeight(uint index, float3 origin, float3 normal, bool air, out float4 to) {
+  const float4 ball = Picture(kLamps, int2(index, 0));
+  const float3 off = ball.xyz - origin;
+  const float square = max(dot(off, off), 1e-6), sine = ball.w * ball.w / square;
+  to = float4(off / sqrt(square), sine);
+  const float facing = air ? 0.25 : saturate(dot(to.xyz, normal) + sqrt(sine));
+  return ball.w > 0 && sine < 0.9 ? brightness[index].x * sine * facing : 0;
+}
 float3 Toward(float3 origin, float3 normal, float3 random, out float share) {
   const bool air = !any(normal != 0);
-  float4 lamps[16];  // the direction, the square of the sine of the angle it covers
-  float weights[16], sum = 0;
+  // No arrays of the lamps: with those the GPU works on far fewer pixels at a time.
+  float4 lamp, chosen = 0;
+  float sum = 0, left = frac(random.z * 4096);
   uint i;
   for (i = 0; i < glowing_count; ++i) {
-    const float4 ball = Picture(kLamps, int2(i, 0));
-    const float3 to = ball.xyz - origin;
-    const float square = dot(to, to), sine = ball.w * ball.w / max(square, 1e-6);
-    lamps[i] = float4(to / sqrt(max(square, 1e-6)), sine);
-    const float facing = air ? 0.25 : saturate(dot(lamps[i].xyz, normal) + sqrt(sine));
-    weights[i] = ball.w > 0 && sine < 0.9 ? brightness[i].x * sine * facing : 0;
-    sum += weights[i];
+    const float weight = LampWeight(i, origin, normal, air, lamp);
+    if (weight <= 0) continue;
+    sum += weight;
+    left *= sum;
+    if (left < weight) {
+      chosen = lamp;
+      left /= weight;
+    } else {
+      left = (left - weight) / (sum - weight);
+    }
   }
   // Their textures are about a quarter as bright as white. Not more, or there is too little left for the rest.
   const float aimed = sum > 0 ? min(0.5, sum / (sum + 4 * Luminance(sky_light))) : 0;
   float3 direction;
   if (random.z < aimed) {
-    float left = random.z / aimed * sum;
-    uint chosen = 0;
-    for (i = 0; i < glowing_count; ++i) {
-      if (weights[i] <= 0) continue;
-      chosen = i;
-      left -= weights[i];
-      if (left <= 0) break;
-    }
-    const float3 axis = lamps[chosen].xyz, side = normalize(cross(axis, abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
-    const float down = random.x * lamps[chosen].w / (1 + sqrt(1 - lamps[chosen].w));  // 1 - the cosine, evenly
+    const float3 axis = chosen.xyz, side = normalize(cross(axis, abs(axis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
+    const float down = random.x * chosen.w / (1 + sqrt(1 - chosen.w));  // 1 - the cosine, evenly
     const float angle = random.y * 6.2831853;
     direction = axis * (1 - down) + (side * cos(angle) + cross(axis, side) * sin(angle)) * sqrt(down * (2 - down));
   } else if (air) {
@@ -241,14 +247,30 @@ float3 Toward(float3 origin, float3 normal, float3 random, out float share) {
   float chance = (1 - aimed) * counts;
   if (aimed > 0) {
     for (i = 0; i < glowing_count; ++i) {
-      const float3 off = cross(direction, lamps[i].xyz);
-      if (weights[i] > 0 && dot(direction, lamps[i].xyz) > 0 && dot(off, off) <= lamps[i].w) {
-        chance += aimed * weights[i] / sum * (1 + sqrt(1 - lamps[i].w)) / (2 * lamps[i].w);
+      const float weight = LampWeight(i, origin, normal, air, lamp);
+      const float3 off = cross(direction, lamp.xyz);
+      if (weight > 0 && dot(direction, lamp.xyz) > 0 && dot(off, off) <= lamp.w) {
+        chance += aimed * weight / sum * (1 + sqrt(1 - lamp.w)) / (2 * lamp.w);
       }
     }
   }
   share = chance > 0 ? counts / chance : 0;
   return direction;
+}
+
+// What was found for a surface in the frame before, if it was in the picture: the light from all around, and how much
+// of the sun it saw. It stands for all further bounces.
+bool Known(float3 at, float3 normal, out float4 light) {
+  light = 0;
+  const float4 before = mul(float4(at, 1), old_from_view);
+  if (fresh || before.z >= 0 || dot(normal, at) >= 0) return false;  // the picture shows only what faces it
+  const int2 pixel = int2(floor((before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size));
+  if (any(pixel < 0) || any(pixel >= int2(size)) ||
+      abs(Picture(kOldDistance, pixel).x + before.z) > 0.02 - 0.01 * before.z) {
+    return false;
+  }
+  light = float4(Picture(kLight, pixel).rgb, Picture(kSun, pixel).x);
+  return true;
 }
 
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
@@ -279,6 +301,8 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     through *= hit.albedo;
     normal = hit.normal;
     origin += direction * hit.along;
+    float4 known;
+    if (Known(origin, normal, known)) return sum + through * (known.rgb + sun_light * saturate(dot(normal, to_sun)) * known.a);
     origin += (normal - direction) * (0.01 + 0.0005 * length(origin));
     const float facing = dot(normal, to_sun);
     if (facing > 0 && !Blocked(origin, Around(to_sun, Random(uint3(pixel, number * 32 + bounce * 2 + 1)).xy, sun_radius))) {
@@ -304,10 +328,11 @@ void Trace(uint2 pixel, float w, bool check) {
   const float3 origin = Off(eye, w);
   // Interleaved gradient noise: neighbours look at different points of the disc, the same ones each frame.
   const float noise = frac(52.9829189 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
-  static const int kRays = 2;
+  // One will do for what faces away.
+  const int kRays = dot(textures[normals_slot].Load(int3(pixel, 0)).xyz, to_sun) > 0 ? 2 : 1;
   float seen = 0;
   for (int i = 0; i < kRays; ++i) {
-    seen += !Blocked(origin, Around(to_sun, float2((i + noise) / kRays, frac((i + noise) * 0.381966)), sun_radius));
+    seen += !Blocked(origin, Around(to_sun, float2((i + noise) / float(kRays), frac((i + noise) * 0.381966)), sun_radius));
   }
   pictures[kSunRaw][pixel] = seen / kRays;
 }
@@ -429,8 +454,9 @@ void SmoothSun(int2 pixel, float w) {
   pictures[kSun][pixel] = sum.x / sum.y;
 }
 
-// Of each two pixels side by side one gets its light traced, the other one in the next frame.
-bool Traced(uint2 pixel) { return ((pixel.x + pixel.y + number) & 1) == 0; }
+// Of each two by two pixels one gets its light traced, the others in the next frames.
+uint2 TracedOne() { return uint2(0x6u >> (number & 3) & 1, 0xAu >> (number & 3) & 1); }
+bool Traced(uint2 pixel) { return all((pixel & 1) == TracedOne()); }
 
 // Mixes in what was found there in the frames before. a: how many samples that is.
 void Remember(int2 pixel, float w) {
@@ -461,9 +487,9 @@ void Remember(int2 pixel, float w) {
     }
     // Nothing yet: what its neighbours found.
     float4 near = 0;
-    for (int i = 0; i < 4; ++i) {
-      const int2 at = pixel + int2(i < 2 ? i * 2 - 1 : 0, i < 2 ? 0 : i * 2 - 5);
-      if (any(at < 0) || any(at >= int2(size)) || abs(Distance(at) - w) > 0.02 * w) continue;
+    for (int i = 0; i < 9; ++i) {
+      const int2 at = pixel + int2(i % 3, i / 3) - 1;
+      if (!Traced(at) || any(at < 0) || any(at >= int2(size)) || abs(Distance(at) - w) > 0.02 * w) continue;
       near += float4(Picture(from, at).rgb, 1);
     }
     light = near.rgb / max(near.a, 1);
@@ -501,10 +527,10 @@ void Smooth(int2 pixel, float w) {
 
 // mode 0: trace the sun, 1: check, 2: smooth the sun's picture, 3: remember, 4: smooth the light, 5: keep the distances,
 // 6: the average of the sky, 7: what mirrors show, 8: where what glows is, 9: the light in the air, 10: keeps it,
-// 11: trace the light but the sun's, for half the pixels
+// 11: trace the light but the sun's, for a quarter of the pixels
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-  if (mode == 11) id.x = id.x * 2 + (id.y + number) % 2;
+  if (mode == 11) id.xy = id.xy * 2 + TracedOne();
   if (any(id.xy >= size)) return;
   if (mode == 6) {
     if (!any(id)) pictures[kSkyAverage][id.xy] = SkyAverage();
