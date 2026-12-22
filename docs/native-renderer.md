@@ -200,10 +200,26 @@ applies with type 1.
     picture and the game does not draw it, like a gate that opened.
   - The shade goes in before the shader's own fog, or the fog darkens too.
   - `native_renderer_view=4` shows the light on white, `5` where rays meet the surfaces drawn (yellow: right).
-  - GPU time at 2560x1440 in three replayed frames: 24 to 29 ms, of which tracing 10 to 15, smoothing 2.5,
-    building the scene 0.7, drawing 7 to 8.
-  - Known faults: water is treated as a matt surface and turns turquoise in the sun; some cliff rims whose
-    paint is cyan look colder than the game's.
+  - Skinned meshes have an identity model matrix; they count as moving things by their bone weights.
+  - GPU time at 2560x1440 in four replayed frames: 24 to 31 ms, of which tracing 9 to 16, smoothing 2.5,
+    mirrors 1.3 to 1.7, building the scene 0.7, drawing 6 to 9.
+  - Known differences: sunlit cliffs and rocks are paler than the game's, which paints them darker. The game
+    has no shadow of the level on figures, so a turtle behind rocks is darker here.
+- **What mirrors.** The game lights metals, gems, coins and eyes by a small picture of a shiny ball in sampler
+  3, looked up by the view normal. The pixel shader constant before the scale of its coordinates says how:
+  z = 1 multiplied in, y = 1 added; the one before that has its strength in w. Multiplied ones with contrast
+  (darkest over brightest sample up to 0.47) are metals and gems: `Mirror` puts what rays find around in
+  place of the ball, tinted with its average. Soft ones (the wood of Tree Rex has 0.59) and added ones stay.
+  - Four fixed rays a pixel in mode 7 of `native_light.hlsl`; the normals of 2x2 pixels, or small reliefs speckle.
+  - Water is known by its texture: `waterd` gets header value 2 in `tools/material_maps/make_maps.py`. It keeps
+    its own colour and mirrors by its angle.
+- **What glows gives light.** The shader that paints the bloom's mask (30 words) has a value from 0 to 1 per
+  mesh in c1.z, set by the game's artists: eyes and gems 0.4, coins 0.2, lamps 1. Its square times the texture
+  is the light the mesh gives. Sprites that are added to the scene (39 words, blend 1060106 in the captures) are
+  put into the ray scene under a mask of their own: rays add them up on their way and are never stopped.
+  `kGlowStrength` and `kSpriteStrength` are chosen by eye.
+  - shortcut: there are no rays aimed at them, small ones are met by chance; add light sampling if they flicker.
+    A replayed frame with treasure changes by more than 4 of 255 in 0.01% of its pixels.
 - **Measuring with tools/frame_replay:** `frames=N` draws the frame N times, each from a fresh copy.
   `FillGrass` adds layers to the frame it is given; drawing one copy again and again showed 37 ms of grass
   that the game does not have.
@@ -238,8 +254,9 @@ applies with type 1.
   background. Between them the window was black for a moment.
   For their glow they paint everything once more in black over a mask, with the same vertices and another
   shader; the portal's scene uses two shaders for that.
-- The glowing arrow over the level's goal gets a little darker in the shade. Leaving out everything with
-  vertex colours but no lights is no cure: Tree Rex's footprints are such, and would glow in shadows.
+- The glowing arrows over goals have vertex colours from half grey (none) upward and no lights: such meshes keep
+  their own light (`BrightColors`). Leaving out everything with vertex colours but no lights is no cure: Tree
+  Rex's footprints are such, and would glow in shadows.
 - Known gaps: rectangle lists and 3D textures are not drawn (none seen in the level); textures have only
   their base level.
 - Shaders are compiled on all cores at once and kept in `native_shaders` (`native_renderer_shaders`),

@@ -72,8 +72,13 @@ Updated at the end of every session. Only record what a build actually did.
 - **Run 158 (159 s, exit 0, no GPU hang): the light is ray traced.** Sun, sky and two bounces replace the baked
   light and the game's lamps on solid surfaces. Seen on the first bridge, standing and running: soft shadows
   in the right places, no noise or trails in three pictures. The shade was darker than the game's; the sky is
-  raised from 1.0 to 1.35 after it, not yet seen in the game. Native frame 22 to 30 ms. The portal's texts were
-  not photographed.
+  raised from 1.0 to 1.35 after it. Native frame 22 to 30 ms.
+- **Runs 159 (278 s) and 160: exit 0, no GPU hang, settings unchanged.** Seen in the game: a gem lights the grass
+  around it, water is deep blue, Tree Rex's shadow falls on the cliff, the portal scene's name reads right, no
+  trails while running. Run 159 showed the way arrows in the wrong colour; right in run 160's code by replay.
+  Mirroring coins and treasure, and treasure lighting the grass, were seen in replayed frames only. The last
+  change (which meshes count as arrows) is built and replayed, not played. No turtle was pushed: Tree Rex
+  got stuck behind rocks.
 
 - **Material maps made** (tools/material_maps): height, roughness and metal for 153 textures of
   Level_213 and for Tree Rex, looked at on contact sheets and in the native window. The height maps' normals

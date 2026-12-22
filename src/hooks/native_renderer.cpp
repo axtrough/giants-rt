@@ -364,20 +364,22 @@ float4 Show(float4 at : SV_Position) : SV_Target {
 }
 )";
 
-// Whether no colour of its vertices is below half grey, which is none: they add light, as on the arrows that
-// show the way, and are no baked shade.
+// Whether its vertices have colours above half grey, which is none, and no darker ones: they add light, as on the
+// arrows that show the way, and are no baked shade.
 bool BrightColors(const CapturedDraw& draw) {
   for (const auto& element : draw.format.elements) {
     if (element.usage != 4 || element.type != 5) continue;
     const size_t offset = draw.format.Offset(element, draw.vertex_count), stride = draw.format.Stride(element);
+    uint8_t most = 0;
     for (size_t i = 0; i < draw.vertex_count; ++i) {
       const size_t at = offset + i * stride;
       if (at + 4 > draw.vertex_data.size()) return false;
       for (int k = 1; k < 4; ++k) {
         if (draw.vertex_data[at + k] < 126) return false;
+        most = std::max(most, draw.vertex_data[at + k]);
       }
     }
-    return draw.vertex_count > 0;
+    return most > 160;
   }
   return false;
 }
