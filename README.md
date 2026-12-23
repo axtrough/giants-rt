@@ -3,7 +3,7 @@
 <p align="center"><b>Skylanders: Giants on PC, with every light ray traced.</b><br>
 The 2012 Xbox 360 game runs natively on Windows; a new Direct3D 12 renderer draws the whole picture.</p>
 
-![The same moment: the original on the left, the new renderer on the right](.github/images/valley.jpg)
+![Ninjini on the castle island, drawn by the new renderer](.github/images/castle.jpg)
 
 ## Why I made this
 
@@ -12,10 +12,17 @@ I wanted to see how Skylanders Giants could look as a true remake. So I had a li
 It is not a filter over the old picture. The game's own code runs, recompiled for PC, and the renderer draws every frame anew from
 the game's models, textures and lights: the eyes glow, the gem lights the grass, the lamp lights the room.
 
+| The original | The new renderer |
+|---|---|
+| ![The ship's deck in the original](.github/images/ship-original.jpg) | ![The same moment, ray traced](.github/images/ship-new.jpg) |
+
 | | |
 |---|---|
-| ![Glowing parts give light, original left, new right](.github/images/glow.jpg) | ![A cave lit by its crystals](.github/images/cave.jpg) |
-| ![The ship's deck, original left, new right](.github/images/ship.jpg) | ![The settings menu](.github/images/menu.jpg) |
+| ![A cave lit by its crystals](.github/images/cave.jpg) | ![A jump pad lights the rock and grass around it](.github/images/pad.jpg) |
+| ![Shadows and metal in the evening sun](.github/images/planks.jpg) | ![The settings menu](.github/images/menu.jpg) |
+
+Click a picture for its full 2560x1440. They are moments saved while playing, drawn again by the current renderer at its best
+settings (native resolution, HD textures, four rays per pixel).
 
 **Work in progress.** You bring your own disc: nothing of the game is in here, and none of it can be asked for here.
 

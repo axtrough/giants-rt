@@ -164,6 +164,14 @@ int main(int count, char** arguments) {
         std::copy_n(back, 3, &canvas.rgb[size_t(y * w + x) * 3]);
       }
     }
+    // Or a picture of the game: behind.rgb in the out folder, of the same size, three bytes a pixel.
+    if (FILE* file = std::fopen((std::string(arguments[3]) + "/behind.rgb").c_str(), "rb")) {
+      std::vector<uint8_t> behind(canvas.rgb.size());
+      if (std::fread(behind.data(), 1, behind.size(), file) == behind.size()) {
+        std::transform(behind.begin(), behind.end(), canvas.rgb.begin(), [](uint8_t value) { return float(value) / 255.0f; });
+      }
+      std::fclose(file);
+    }
     const ImDrawData* data = ImGui::GetDrawData();
     int triangles = 0;
     for (const ImDrawList* list : data->CmdLists) {
