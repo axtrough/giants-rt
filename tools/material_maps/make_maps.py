@@ -25,6 +25,8 @@ from glow import GLOW, glow_map
 # Not stored in most materials. 1 is what the shader constants held for most draws of a captured
 # frame, and the disc files store 5, 10 and 20 but hardly ever 1.
 DEFAULT_EXPONENT = 1.0
+# Painted metal whose files say nothing about its shine, neither an exponent nor a specular map, by eye.
+EXPONENT = {'barreljunk': 10, 'junkbarrel': 10}
 
 # File name of the diffuse texture -> which texels are metal: all, the grey ones, the golden ones, or painted armour:
 # all but what is pale, as bone and cloth, or the dark ones: bombs, not their fuses and signs.
@@ -178,6 +180,9 @@ METAL.update({
     # Fright Rider: his later spears, not their ropes and skulls.
     'undeadriderweaphonl2_diffuse': [((0, 0, .76, 1), 'all')],
     'undeadriderweaphonl3_diffuse': [((0, 0, 1, .5), 'all')],
+    # A barrel full of scrap: its pipes, springs and plates, not the piece of wood; and the hoops of the barrel.
+    'barreljunk': [((0, 0, 1, .655), 'all'), ((0, .655, .12, 1), 'all'), ((.445, .655, 1, 1), 'all'), ((.12, .92, .445, 1), 'all')],
+    'junkbarrel': [((0, 0, 1, .075), 'all')],
     # Sprocket's tank, not herself in it.
     'steampunk_tankl3_diffuse': [((0, .22, .65, 1), 'all'), ((.65, .43, 1, 1), 'all')],
 })
@@ -379,7 +384,7 @@ def make(source, target):
                    key=lambda s: s[0] * s[1])
         diffuse = load(source, key, size)
         specular = load(source, specular_key, size)
-        exponent = most_common([e if e >= 0 else DEFAULT_EXPONENT for _, _, e in bindings])
+        exponent = most_common([e if e >= 0 else EXPONENT.get(name, DEFAULT_EXPONENT) for _, _, e in bindings])
         shape = diffuse.shape[:2]
 
         relief, error = np.zeros(shape), 0.0
