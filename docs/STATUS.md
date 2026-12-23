@@ -1195,7 +1195,7 @@ above and docs/roadmap.md.
   colours what is around it; grass is the same with the shield up or down; bombs, bucket bands and loot are metal; with frame
   generation the dark corners and the health bar stay whole.
 - **Built, not run in the game yet:** all of that, 30 element signs drawn anew and sharp, the logo in the exe and the menu, and
-  save anywhere: F4 > Game or Home / End keep a place per level and put the player back there (where_hook.cpp). It moves the
+  save anywhere: F4 > Game or F5 / F9 keep a place per level and put the player back there (where_hook.cpp). It moves the
   player's actor as the scripts' own "teleport to" does. What was opened or beaten in an unfinished level is not kept.
 - **Built, never run:** NVIDIA's DLSS, Frame Generation, Ray Reconstruction and Reflex (native_ngx.cpp); there is no NVIDIA card
   here. The rows show on NVIDIA cards only. On AMD the picture is the same to the last bit as before them.

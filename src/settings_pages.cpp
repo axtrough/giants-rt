@@ -667,17 +667,17 @@ SettingsPage GamePage() {
   Setting save;
   save.en = "Save the place";
   save.de = "Ort speichern";
-  save.help_en = "Keeps where you stand, one place per level (key: Home). What you opened or beat in a level that is not "
+  save.help_en = "Keeps where you stand, one place per level (key: F5). What you opened or beat in a level that is not "
                  "finished is not kept: the game itself never saves that. Your save is not touched.";
-  save.help_de = "Merkt sich, wo du stehst, einen Ort je Level (Taste: Pos1). Was du in einem unfertigen Level ge\xC3\xB6" "ffnet "
+  save.help_de = "Merkt sich, wo du stehst, einen Ort je Level (Taste: F5). Was du in einem unfertigen Level ge\xC3\xB6" "ffnet "
                  "oder besiegt hast, bleibt nicht: Das speichert auch das Spiel selbst nie. Dein Spielstand bleibt unber\xC3\xBChrt.";
   save.action = giantsrecomp::SavePlace;
   page.settings.push_back(std::move(save));
   Setting go;
   go.en = "Go back to the saved place";
   go.de = "Zur\xC3\xBC" "ck zum gespeicherten Ort";
-  go.help_en = "Puts you where you saved in this level (key: End), also after a restart: start the level, then choose this.";
-  go.help_de = "Setzt dich dorthin, wo du in diesem Level gespeichert hast (Taste: Ende), auch nach einem Neustart: Level "
+  go.help_en = "Puts you where you saved in this level (key: F9), also after a restart: start the level, then choose this.";
+  go.help_de = "Setzt dich dorthin, wo du in diesem Level gespeichert hast (Taste: F9), auch nach einem Neustart: Level "
                "starten, dann das hier w\xC3\xA4hlen.";
   go.action = giantsrecomp::GoToSavedPlace;
   page.settings.push_back(std::move(go));
@@ -842,9 +842,9 @@ SettingsPage ControlsPage() {
   page.settings.push_back(ButtonSetting(
       "portal_item_off_buttons", "Portal overview", "Portal-\xC3\x9C" "bersicht",
       "Opens the portal overview: see what is on the portal and take each figure or the magic "
-      "item off on its own (keyboard: F5).",
+      "item off on its own (keyboard: V).",
       "\xC3\x96" "ffnet die Portal-\xC3\x9C" "bersicht: Du siehst, was auf dem Portal steht, und kannst jede Figur "
-      "und das magische Objekt einzeln herunternehmen (Tastatur: F5).",
+      "und das magische Objekt einzeln herunternehmen (Tastatur: V).",
       {{"back+y", "Back+Y", "Back+Y"}, {"back+b", "Back+B", "Back+B"}, {"", "Off", "Aus"}}));
   page.settings.push_back(ButtonSetting(
       "portal_quick_swap_buttons", "Quick swap", "Schnelltausch",
@@ -855,14 +855,18 @@ SettingsPage ControlsPage() {
       {{"back+x", "Back+X", "Back+X"}, {"", "Off", "Aus"}}));
   page.settings.push_back(ButtonSetting(
       "player_menu_buttons", "Player menu", "Spieler-Men\xC3\xBC",
-      "Opens the player menu: which controller plays as which player (keyboard: F9).",
+      "Opens the player menu: which controller plays as which player (keyboard: C).",
       "\xC3\x96" "ffnet das Spieler-Men\xC3\xBC: welcher Controller welcher Spieler ist "
-      "(Tastatur: F9).",
+      "(Tastatur: C).",
       {{"ls+rs", "L3+R3 (press both sticks)", "L3+R3 (beide Sticks dr\xC3\xBC" "cken)"},
        {"back+lb", "Back+LB", "Back+LB"},
        {"", "Off", "Aus"}}));
   // The player menu from here too (its buttons can be switched off).
-  page.settings.push_back(skylanders::PlayerMenuSetting());
+  Setting player_menu = skylanders::PlayerMenuSetting();
+  // Its own help names F9, which goes back to the saved place here.
+  player_menu.help_en = "Which controller plays as which player (also with its button combination, C on the keyboard).";
+  player_menu.help_de = "Welcher Controller welcher Spieler ist (auch mit seiner Tastenkombination, C auf der Tastatur).";
+  page.settings.push_back(std::move(player_menu));
   page.settings.push_back(ButtonSetting(
       "settings_menu_buttons", "Settings menu", "Einstellungsmen\xC3\xBC",
       "Opens this menu (keyboard: F4). With Back+X, Quick swap has no button.", "\xC3\x96" "ffnet dieses Men\xC3\xBC (Tastatur: F4). Mit Back+X hat der Schnelltausch keine Taste.",

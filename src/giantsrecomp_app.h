@@ -105,6 +105,16 @@ class GiantsrecompApp : public rex::ReXApp {
     return skylanders::CreateAchievementToast(imgui_drawer(), immediate_drawer(), runtime());
   }
 
+  // Letters open menus here: not while one is typed into a text field.
+  void OnKeyDown(rex::ui::KeyEvent& e) override {
+    const auto key = e.virtual_key();
+    if (key >= rex::ui::VirtualKey::kA && key <= rex::ui::VirtualKey::kZ && imgui_drawer() &&
+        imgui_drawer()->GetIO().WantTextInput) {
+      return;
+    }
+    rex::ui::ProcessKeyEvent(e);
+  }
+
   void OnShutdown() override {
     giantsrecomp::StopPortalPromptWatch();
     // The menu's textures belong to the immediate drawer, which goes away right after this.
@@ -360,12 +370,15 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::PauseGameWhileMenuOpen(true);
     // The portal menu's options (shown games, only my figures) go into the settings file.
     skylanders::SetPortalMenuConfigPath(settings_path_);
-    // L3 + R3 or F9: which controller plays as which player.
+    // L3 + R3 or C: which controller plays as which player.
     skylanders::RegisterPlayerMenu(drawer, &app_context());
     // The settings menu takes F4 (and Back + RB); the SDK's full list of every setting moves to
     // F10 and stays reachable from the menu's last page.
     SetDefault("bind_settings", "F10");
     SetDefault("bind_achievements", "F11");  // F7 saves a scene, see bind_save_scene
+    // F5 and F9 save the place and go back to it, as in most games: what the portal's code has there moves.
+    SetDefault("bind_portal_item_off", "V");
+    SetDefault("bind_player_menu", "C");
     skylanders::RegisterSettingsMenu(
         drawer, &app_context(), giantsrecomp::BuildSettingsPages([] {
           // Through the SDK overlay's own key bind.
@@ -383,8 +396,8 @@ class GiantsrecompApp : public rex::ReXApp {
       const std::string now = rex::cvar::GetFlagByName("native_renderer_upscaled");
       rex::cvar::SetFlagByName("native_renderer_upscaled", now == "0" ? "1" : now == "1" ? "2" : "0");
     });
-    rex::ui::RegisterBind("bind_save_place", "Home", "Save the place where you stand", [] { giantsrecomp::SavePlace(); });
-    rex::ui::RegisterBind("bind_go_to_saved_place", "End", "Go back to the place you saved in this level",
+    rex::ui::RegisterBind("bind_save_place", "F5", "Save the place where you stand", [] { giantsrecomp::SavePlace(); });
+    rex::ui::RegisterBind("bind_go_to_saved_place", "F9", "Go back to the place you saved in this level",
                           [] { giantsrecomp::GoToSavedPlace(); });
     rex::ui::RegisterBind("bind_save_scene", "F7", "Save the new renderer's picture and its scene, to look into what is wrong with it", [] {
       static std::atomic<bool> saving{false};  // a key that is held comes again and again

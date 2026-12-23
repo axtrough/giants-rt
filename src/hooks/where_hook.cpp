@@ -176,8 +176,8 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
     if (written) std::filesystem::rename(fresh, file, error);
     written = written && !error;
     REXLOG_INFO("Saved place: {} at {:.2f} {:.2f} {:.2f}{}", level, at[0], at[1], at[2], written ? "" : " NOT written");
-    skylanders::PostPortalToast(written ? "Place saved. \"Go back\" in F4 > Game (key End) brings you here." : "The place could not be saved.",
-                                written ? "Ort gespeichert. \"Zur\xC3\xBC" "ck\" in F4 > Spiel (Taste Ende) bringt dich hierher."
+    skylanders::PostPortalToast(written ? "Place saved. \"Go back\" in F4 > Game (key F9) brings you here." : "The place could not be saved.",
+                                written ? "Ort gespeichert. \"Zur\xC3\xBC" "ck\" in F4 > Spiel (Taste F9) bringt dich hierher."
                                         : "Der Ort konnte nicht gespeichert werden.");
     return;
   }

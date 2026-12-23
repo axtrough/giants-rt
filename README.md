@@ -51,8 +51,10 @@ To update: `git pull`, then `setup.bat` again.
 |---|---|---|
 | Settings (ray tracing, FSR, HDR, everything else) | Back + RB | F4 |
 | Put figures on the portal, no real one needed | Guide, or Back + Start | F6 |
+| What is on the portal, take figures off | Back + Y | V |
+| Which controller is which player | L3 + R3 | C |
 | Game's textures / HD pack / first pack | | F1 |
-| Save the place where you stand / go back to it (new) | F4 > Game | Home / End |
+| Save the place where you stand / go back to it (new) | F4 > Game | F5 / F9 |
 | Save the picture and its scene, to report what looks wrong | | F7 |
 
 HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR" there.
