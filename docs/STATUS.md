@@ -1201,4 +1201,7 @@ above and docs/roadmap.md.
   here. The rows show on NVIDIA cards only. On AMD the picture is the same to the last bit as before them.
 - **Measured at native 2560x1440 with Ray Regeneration and 2 rays:** 88 to 90 pictures a second on an RX 9070 XT, 185 with FSR
   Quality. Leaving out HD textures, relief or mirrors gains 0.1 ms at most, so none of them is worth switching off.
-- **Open:** the summon scene comes out black in the replay (the game's own picture of it is fine); XeSS Frame Generation.
+- **Dropped:** XeSS Frame Generation. It crashed in three of four runs of a test program, and FSR has its own.
+- **setup.bat failed from a fresh clone** on this PC: CMake took the python3.exe that Windows keeps for its Store. It now looks for
+  a Python that starts.
+- The summon scene is black in the replay only: its file lacks 12 textures the renderer already had when F7 was pressed.

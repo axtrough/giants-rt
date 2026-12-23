@@ -18,9 +18,14 @@ $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microso
 if (-not $vs) { $missing += 'Visual Studio with "Desktop development with C++": winget install Microsoft.VisualStudio.2022.Community, then tick it in the installer' }
 if ($vs) { $env:PATH += ";$vs\VC\Tools\Llvm\x64\bin" }
 $env:PATH += ";$env:ProgramFiles\LLVM\bin"
-foreach ($tool in @(@('git', 'Git.Git'), @('cmake', 'Kitware.CMake'), @('ninja', 'Ninja-build.Ninja'), @('clang', 'LLVM.LLVM'), @('python', 'Python.Python.3.13'))) {
+foreach ($tool in @(@('git', 'Git.Git'), @('cmake', 'Kitware.CMake'), @('ninja', 'Ninja-build.Ninja'), @('clang', 'LLVM.LLVM'))) {
     if (-not (Get-Command $tool[0] -ErrorAction SilentlyContinue)) { $missing += "$($tool[0]): winget install $($tool[1])" }
 }
+# One that starts: Windows has a python.exe and python3.exe of its own that only open the Store, and CMake would take those.
+$python = Get-Command python -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object Source | Where-Object {
+    try { (& $_ -c 'import sys; print(sys.version_info[0])' 2>$null) -eq '3' } catch { $false }
+} | Select-Object -First 1
+if (-not $python) { $missing += 'python: winget install Python.Python.3.13' }
 $developer = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
 if ($developer -ne 1) { $missing += 'Developer Mode (one library uses symbolic links): Settings > System > For developers' }
 if ($missing) { Stop-Setup ("Missing, install these and open setup.bat again:`n - " + ($missing -join "`n - ")) }
@@ -85,12 +90,12 @@ if (-not $wanted) {
 Step '5/5 Building (long the first time)'
 $preset = 'win-amd64-release'
 $env:PATH += ";$PWD\bin"
-Invoke-Native 'Preparing the build' { cmake --preset $preset }
+Invoke-Native 'Preparing the build' { cmake --preset $preset "-DPYTHON_EXECUTABLE=$python" "-DPython3_EXECUTABLE=$python" }
 if (-not (Test-Path generated\default\codegen.stamp)) {
     # The tool that turns the game's code into C++ needs this library beside it.
     Invoke-Native 'Building the recompiler' { cmake --build --preset $preset --target amd_fidelityfx_dx12 }
     Invoke-Native "Turning the game's code into C++" { cmake --build --preset $preset --target giantsrecomp_codegen }
-    Invoke-Native 'Preparing the build' { cmake --preset $preset }
+    Invoke-Native 'Preparing the build' { cmake --preset $preset "-DPYTHON_EXECUTABLE=$python" "-DPython3_EXECUTABLE=$python" }
 }
 Invoke-Native 'Building' { cmake --build --preset $preset }
 Write-Host "`nDone. Start the game with play.bat. Settings: F4 in the game." -ForegroundColor Green
