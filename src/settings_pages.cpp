@@ -4,6 +4,7 @@
 #include "hooks/native_renderer.h"
 #include "hooks/where_hook.h"
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <utility>
@@ -14,6 +15,7 @@
 #include "portal_rex/button_prompts.h"
 #include "portal_rex/discord_presence.h"
 #include "portal_rex/player_menu.h"
+#include "portal_rex/portal_menu.h"
 #include "portal_rex/settings_schema.h"
 #include "portal_rex/mods.h"
 
@@ -482,27 +484,6 @@ SettingsPage RayTracingPage() {
   calibration.enabled_by = "hdr";
   calibration.action = OpenHdrCalibration;
   page.settings.push_back(calibration);
-  Setting view{"native_renderer_view", "Debug view", "Debug-Ansicht",
-               "Shows one part of what the new renderer works with in place of the picture.",
-               "Zeigt statt des Bildes einen Teil dessen, womit der neue Renderer arbeitet.",
-               {{"0", "Off", "Aus"},
-                {"4", "Light", "Licht"},
-                {"8", "Sun and its shadows", "Sonne und Schatten"},
-                {"9", "Reflections", "Spiegelungen"},
-                {"6", "Textures without light", "Texturen ohne Licht"},
-                {"7", "Normals", "Normalen"},
-                {"1", "Height", "H\xC3\xB6he"},
-                {"2", "Roughness", "Rauheit"},
-                {"3", "Metal", "Metall"},
-                {"10", "Motion", "Bewegung"},
-                {"5", "Do rays meet the surfaces", "Treffen Strahlen die Fl\xC3\xA4" "chen"}}};
-  view.enabled_by = "native_renderer";
-  page.settings.push_back(view);
-  Setting numbers{"native_renderer_numbers", "Debug numbers", "Debug-Zahlen",
-                  "Frame rate, sizes and what each part of a picture costs, at the right edge.",
-                  "Bildrate, Gr\xC3\xB6\xC3\x9F" "en und was jeder Teil eines Bildes kostet, am rechten Rand."};
-  numbers.enabled_by = "native_renderer";
-  page.settings.push_back(numbers);
   page.settings.push_back({"rt_accel", "Old ray tracing", "Altes Raytracing",
                            "The effect from before the new renderer, over the game's own picture. The new renderer "
                            "always ray traces and does not use this or the rows below. Ray traced shadows, ambient occlusion, bounce light and reflections. "
@@ -871,20 +852,6 @@ SettingsPage ControlsPage() {
       "settings_menu_buttons", "Settings menu", "Einstellungsmen\xC3\xBC",
       "Opens this menu (keyboard: F4). With Back+X, Quick swap has no button.", "\xC3\x96" "ffnet dieses Men\xC3\xBC (Tastatur: F4). Mit Back+X hat der Schnelltausch keine Taste.",
       {{"back+rb", "Back+RB", "Back+RB"}, {"back+x", "Back+X", "Back+X"}}));
-  Setting save_scene;
-  save_scene.cvar = "bind_save_scene";
-  save_scene.en = "Save the scene (key)";
-  save_scene.de = "Szene speichern (Taste)";
-  save_scene.help_en = "Saves the picture and everything in it, to look into what looks wrong. The files scene_... lie "
-                       "beside the game. New renderer only.\n"
-                       "\n"
-                       "To change the key: Enter or a click, then the new key.";
-  save_scene.help_de = "Speichert das Bild und alles darin, um zu untersuchen, was falsch aussieht. Die Dateien scene_... "
-                       "liegen neben dem Spiel. Nur mit dem neuen Renderer.\n"
-                       "\n"
-                       "Taste \xC3\xA4" "ndern: Eingabe oder ein Klick, dann die neue Taste.";
-  save_scene.key_bind = true;
-  page.settings.push_back(std::move(save_scene));
   // No "Aus" here (it was until 2026-10-23): with it a controller could no longer open this
   // menu, nor its Erfolge or Spiel beenden.
   page.settings.push_back(
@@ -949,6 +916,62 @@ SettingsPage ExtrasPage() {
   return page;
 }
 
+const std::vector<SettingOption>& DebugViews() {
+  static const std::vector<SettingOption> views = {
+      {"0", "Off", "Aus"},
+      {"4", "Light", "Licht"},
+      {"8", "Sun and its shadows", "Sonne und Schatten"},
+      {"11", "Bounced light (4x as bright)", "Indirektes Licht (4x so hell)"},
+      {"9", "Reflections", "Spiegelungen"},
+      {"6", "Textures without light", "Texturen ohne Licht"},
+      {"7", "Normals", "Normalen"},
+      {"1", "Height", "H\xC3\xB6he"},
+      {"2", "Roughness", "Rauheit"},
+      {"3", "Metal", "Metall"},
+      {"10", "Motion", "Bewegung"},
+      {"5", "Do rays meet the surfaces", "Treffen Strahlen die Fl\xC3\xA4" "chen"}};
+  return views;
+}
+
+// To look into the picture: for the new renderer.
+SettingsPage DeveloperPage() {
+  SettingsPage page{"Developer", "Entwickler", {}};
+  auto add = [&](Setting setting) {
+    setting.enabled_by = "native_renderer";
+    page.settings.push_back(std::move(setting));
+  };
+  auto key = [&](const char* cvar, const char* en, const char* de, const char* help_en, const char* help_de) {
+    Setting setting{cvar, en, de, std::string(help_en) + "\n\nTo change the key: Enter or a click, then the new key.",
+                    std::string(help_de) + "\n\nTaste \xC3\xA4" "ndern: Eingabe oder ein Klick, dann die neue Taste."};
+    setting.key_bind = true;
+    add(std::move(setting));
+  };
+  add({"native_renderer_view", "Debug view", "Debug-Ansicht",
+       "Shows one part of what the new renderer works with in place of the picture. The two keys below step through them "
+       "while you play.",
+       "Zeigt statt des Bildes einen Teil dessen, womit der neue Renderer arbeitet. Die zwei Tasten darunter schalten sie "
+       "beim Spielen durch.",
+       DebugViews()});
+  key("bind_next_view", "Next debug view (key)", "N\xC3\xA4" "chste Debug-Ansicht (Taste)", "Shows the next one. After the last comes the picture.",
+      "Zeigt die n\xC3\xA4" "chste. Nach der letzten kommt das Bild.");
+  key("bind_previous_view", "Previous debug view (key)", "Vorige Debug-Ansicht (Taste)", "Shows the one before.", "Zeigt die vorige.");
+  add({"native_renderer_only_generated", "Only generated frames", "Nur erzeugte Bilder",
+       "Shows only the pictures frame generation makes, to see their faults. Half as many as with it. Needs Frame generation.",
+       "Zeigt nur die Bilder, die die Zwischenbildberechnung erzeugt, um ihre Fehler zu sehen. Halb so viele wie mit ihr. "
+       "Braucht Zwischenbilder."});
+  add({"native_renderer_numbers", "Debug numbers", "Debug-Zahlen",
+       "Frame rate, sizes and what each part of a picture costs, at the right edge.",
+       "Bildrate, Gr\xC3\xB6\xC3\x9F" "en und was jeder Teil eines Bildes kostet, am rechten Rand."});
+  key("bind_original_picture", "Original picture (key)", "Originalbild (Taste)",
+      "Switches between the new renderer and the game's own picture, to compare them at the same place.",
+      "Schaltet zwischen dem neuen Renderer und dem Bild des Spiels um, um sie am selben Ort zu vergleichen.");
+  page.settings.back().enabled_by.clear();  // it is the way back too
+  key("bind_save_scene", "Save the scene (key)", "Szene speichern (Taste)",
+      "Saves the picture and everything in it, to look into what looks wrong. The files scene_... lie beside the game.",
+      "Speichert das Bild und alles darin, um zu untersuchen, was falsch aussieht. Die Dateien scene_... liegen neben dem Spiel.");
+  return page;
+}
+
 // The rows of the renderer that isn't in use do nothing.
 void LeaveOutUnused(std::vector<SettingsPage>& pages) {
   const bool native = rex::cvar::GetFlagByName("native_renderer") == "true";
@@ -968,7 +991,7 @@ void LeaveOutUnused(std::vector<SettingsPage>& pages) {
 std::vector<SettingsPage> BuildSettingsPages(std::function<void()> open_all_settings) {
   std::vector<SettingsPage> pages = {GraphicsPage(), RayTracingPage(), FrameRatePage(), GamePage(), PortalPage(),
                                      ControlsPage(), ExtrasPage(), skylanders::ModsPage("giants")};
-  SettingsPage advanced{"Advanced", "Erweitert", {}};
+  SettingsPage advanced = DeveloperPage();
   Setting all;
   all.en = "All settings (for developers)";
   all.de = "Alle Einstellungen (f\xC3\xBCr Entwickler)";
@@ -984,6 +1007,16 @@ std::vector<SettingsPage> BuildSettingsPages(std::function<void()> open_all_sett
   pages.push_back(std::move(advanced));
   LeaveOutUnused(pages);
   return pages;
+}
+
+void StepDebugView(int by) {
+  if (rex::cvar::GetFlagByName("native_renderer") != "true") return;
+  const auto& views = DebugViews();
+  const std::string now = rex::cvar::GetFlagByName("native_renderer_view");
+  const auto at = std::find_if(views.begin(), views.end(), [&](const SettingOption& view) { return view.value == now; });
+  const size_t next = (at == views.end() ? 0 : at - views.begin() + views.size() + by) % views.size();
+  rex::cvar::SetFlagByName("native_renderer_view", views[next].value);
+  skylanders::PostPortalToast(next ? views[next].en.c_str() : "Debug view off", next ? views[next].de.c_str() : "Debug-Ansicht aus");
 }
 
 }  // namespace giantsrecomp

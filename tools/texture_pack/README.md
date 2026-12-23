@@ -9,6 +9,7 @@ No network is best at everything, so they are mixed, each limit chosen by eye:
 
 - Paint: PBRify V4 where the game's has grain (stone, wood, dirt), V3 where it is smooth. On skies and soft shine V4 makes up
   a weave and cracks. See `grain()`.
+- Smoke and clouds: no network. All of them turn the squares of the texture compression into scratches.
 - Normal and specular maps and see-through parts: V3, the truest.
 - Interface: HDcube; Upscayl's standard model where its edges are clearly steeper, which are pictures that are soft in the
   game; UltraSharp V2 for the see-through parts.

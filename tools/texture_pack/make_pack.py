@@ -20,7 +20,7 @@ import sys
 import threading
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UPSCAYL = 'C:/Program Files/Upscayl/resources'
@@ -37,6 +37,9 @@ SOFT = 1.2  # how much steeper Upscayl's edges must be for its picture to be tak
 ALPHA = 'pbrify_v3'
 NETWORKS = {'paint': 'pbrify_v4', 'normal': ALPHA, 'specular': ALPHA}  # models/<name>.onnx, see README.md
 SCREEN = re.compile(r'ui_|/ui/|cardgame|font')  # in the path of what is made for the interface
+# Smoke and clouds have no edges to find: every network takes the squares of the texture compression in them for grain and
+# scratches. These are only made softer.
+SMOKE = re.compile(r'(smoke(?!_?stack)|cloud|fog|(?<!che)mist|haze|steam(?!punk))(?!\w*_diffuse)[^/]*$')
 TILE, OVERLAP = 192, 8  # texels; the networks take tiles of this size
 RELIEF, RELIEF_TILE = 'pbrify_normal', 256
 ONE_AT_A_TIME = threading.Lock()  # the networks on the graphics card: two at once crash it
@@ -103,6 +106,11 @@ def enlarge(network, a, times=4, size=TILE):
             top, left = OVERLAP * times if y else 0, OVERLAP * times if x else 0
             out[y * times + top:(y + th) * times, x * times + left:(x + tw) * times] = big[top:, left:]
     return out
+
+
+def gentle(a):
+    """Four times the size without a network."""
+    return np.asarray(Image.fromarray(a).filter(ImageFilter.GaussianBlur(0.8)).resize((a.shape[1] * 4, a.shape[0] * 4), Image.BICUBIC))
 
 
 def load(name):
@@ -229,18 +237,22 @@ def main(pack, folders, interface):
     print(f'{len(seen)} textures, {len(jobs)} to make, {left} left for {"without" if interface else "with"} --interface', flush=True)
     for sub in ('textures', 'normals'):
         os.makedirs(f'{pack}/{sub}', exist_ok=True)
-    networks = {RELIEF: load(RELIEF)}
+    networks = {}
 
     def network(name):
         if name not in networks:
             networks[name] = load(name)
         return networks[name]
 
+    def bare(job):  # paint the game has no normal map for
+        return job[3] == 'paint' and job[0] not in relieved and not interface and not SMOKE.search(job[2])
+
     def complete(batch, work, done):
+        if any(map(bare, batch)):
+            network(RELIEF)
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             def one(job):
-                bare = job[3] == 'paint' and job[0] not in relieved and not interface
-                return finish(job, work, pack, networks[RELIEF] if bare else None)
+                return finish(job, work, pack, networks[RELIEF] if bare(job) else None)
             lines = list(pool.map(one, batch))
 
             def compress(part):
@@ -268,6 +280,8 @@ def main(pack, folders, interface):
                     if interface and part == 'c':
                         Image.fromarray(pad(texels)).save(f'{work}/in/{key}c.png', compress_level=1)
                         drawn[key] = enlarge(network(DRAWN), pad(texels)), pad(a[..., 3])
+                    elif kind == 'paint' and SMOKE.search(name):
+                        Image.fromarray(gentle(pad(texels))).save(f'{work}/out/{key}{part}.png', compress_level=1)
                     else:
                         big = enlarge(network((DRAWN_ALPHA if interface else ALPHA) if part == 'a' else NETWORKS[kind]), pad(texels))
                         if kind == 'paint' and part == 'c':
@@ -306,6 +320,7 @@ def test():
     assert [kind_of(n, ()) for n in ('rock_nrm.png', 'metal_redb_spec.png', 'specrim_eye.png', 'golden.png', 'lantern.png')] == \
         ['normal', 'specular', None, 'paint', 'paint']
     assert kind_of('odd.png', {'normal'}) == 'normal' and kind_of('spec_box.png', {'paint'}) == 'paint'
+    assert SMOKE.search('fx/cloud_01.png') and not any(map(SMOKE.search, ('cloud_level/rock.png', 'alchemist.png', 'smoke_stack_bricks.png', 'steampunk_diffuse.png'))) and gentle(noise).shape == (1200, 1680, 3)
     assert (directions(np.full((1, 1, 4), 128, np.uint8))[0, 0] >= (127, 127, 254)).all()
     step = np.zeros((8, 8, 3)); step[:, 4:] = 200
     assert edges(step, np.ones((8, 8))) > 1.2 * edges(np.asarray(Image.fromarray(step.astype(np.uint8)).resize((4, 4)).resize((8, 8), 2)), np.ones((8, 8)))

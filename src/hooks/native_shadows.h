@@ -83,6 +83,7 @@ class NativeShadows {
     float to_sun[3], sun[3], sky[3];  // view space; linear, the sky's the average over all directions
     UINT sky_slot, normals_slot, motion_slot;
     float jitter[2];  // how far the picture is shifted right and down, in pixels
+    bool bounced_only = false;  // to look at: kLight without what comes straight from the sky and from what glows
   };
   // Called with the name of each part of Trace() after it, to measure its time.
   std::function<void(const char*)> stamp = [](const char*) {};

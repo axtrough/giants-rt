@@ -1240,6 +1240,20 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Open:** Flynn's deck is darker than the original's; coin bags with Ray Regeneration; the replay program crashed once in some 40
   runs of the same scene, never the game.
 
+**2026-12-23, evening: the portal, slow pictures, developer page.**
+
+- **Seen in replays of saved scenes only, built, not seen live yet:**
+  - The portal where a Skylander appears is a ray traced scene: the figure is lit by the glowing disc, by the clouds around it and
+    by the game's main lamp, throws shadows on itself, and the disc mirrors it. Checked with Hot Dog and with the empty portal.
+  - F4 > Developer: the debug views (new: bounced light alone), only the pictures frame generation makes, the numbers. Page Down and
+    Page Up step through the views, Home switches to the game's own picture and back.
+  - Smoke, clouds and fog of the HD pack are enlarged without a network, which drew scratches into them (85 textures).
+  - 26 saved scenes of all levels look as before.
+- **Slow pictures, seen live with an earlier build of today:** four swaps of figures without a slow picture from the renderer. It had
+  waited for bigger buffers, for material maps and for compute pipelines. Pictures that wait about 100 ms in the driver's Present
+  are not explained yet; the log now names the part that took long.
+- **Not checked:** the portal with other figures than Hot Dog, giants, two figures; the pictures of frame generation alone.
+
 **2026-12-23, midday: the world's own matrix.**
 
 - **Black flashes after breaking things, fixed and seen live.** The level's meshes share one matrix, and the renderer took the
@@ -1268,7 +1282,7 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **All 36 playable Skylanders seen live** on the ship's deck after these changes: metal, eyes and glow as before. The 37th
   figure, Mini Jini, is a sidekick and cannot be played alone.
 - **Speed at 1440p** in 202, 204, 205, 208, 215 and 008: 98 to 141 pictures a second from the game, on average over 5 s. The slowest
-  single picture took 98 to 145 ms; why was not looked into.
+  single picture took 98 to 145 ms, mostly while F7 saved a scene.
 - **Different from the original:** the pirate ship of 008 and its sea are darker, the floor of 207 is darker and browner, the snow of
   003 is grey instead of blue, the red alarm light of 212 is missing, the rocks at the lower left of 203 are nearly black.
 - **Not checked:** those levels beyond their first room, HDR with the new light, NVIDIA's features.

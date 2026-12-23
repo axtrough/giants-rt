@@ -32,6 +32,7 @@ cbuffer Frame : register(b0) {
   float3 cache_corner;  // of the box the cache knows, in world space
   float cache_size;
   uint mirror_rays;  // for each pixel that mirrors; 0: none does
+  uint bounced_only;  // to look at: without the light that comes straight from the sky and from what glows
 };
 cbuffer Pass : register(b1) {
   uint unused_mode;
@@ -469,7 +470,7 @@ static uint path = number;  // for its random numbers
 static float first_along = 0;  // how far the first ray of Arriving() went
 static const float kContact = 0, kContactReach = 3;
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
-  float3 sum = 0, through = 1;
+  float3 sum = 0, through = 1, straight = 0;  // straight: to be left out
   // Of the cells it starts in and first meets. What figures and sparks give is left out: they move on, cells remember.
   float3 loose = 0, first_way = 0, next_sum = 0, next_through = 0, next_way = 0;
   uint first = kNoCell, next = kNoCell;
@@ -501,10 +502,9 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     const float3 sparks = Sprites(origin, direction, hit.along);
     sum += through * (sparks + hit.glow);
     loose += through * (sparks + (hit.moves ? hit.glow : 0));
-    if (hit.along <= 0) {
-      sum += through * Sky(direction);
-      break;
-    }
+    if (hit.along <= 0) sum += through * Sky(direction);
+    if (bounce == 0 && bounced_only) straight = sum;
+    if (hit.along <= 0) break;
     // The game paints twice as bright as things are: what stands on the floor would throw back all the light it keeps
     // off it, and seem to float. Close by, up to the height of a crate, it throws back less.
     through *= hit.albedo * (bounce == 0 ? lerp(kContact, 1, smoothstep(0, kContactReach, hit.along)) : 1);
@@ -521,7 +521,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
         sum += through * sun_light * facing;
       }
     }
-    if (cached && pictured) {
+    if (cached && pictured && !bounced_only) {
       sum += through * known.rgb;
       break;
     }
@@ -535,7 +535,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
         sum += through * CellLight(cell);
         break;
       }
-      if (pictured) {
+      if (pictured && !bounced_only) {  // the picture's has no light but the bounced one then
         sum += through * known.rgb;
         break;
       }
@@ -560,13 +560,13 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
         questions[at] = here;
         waiting[at].pixel = pixel.x | pixel.y << 16;
         waiting[at].through = through;
-        return sum;
+        return sum - straight;
       }
     }
   }
   AddToCell(first, sum - loose, first_way);
   if (all(next_through > 0.01)) AddToCell(next, (sum - loose - next_sum) / next_through, next_way);
-  return sum;
+  return sum - straight;
 }
 
 float2 Check(float3 eye) {  // do rays meet the surfaces drawn?
@@ -623,7 +623,7 @@ void TraceLight(uint2 pixel, float w) {
     }
     light /= paths;
   }
-  if (cached) {
+  if (cached && !bounced_only) {
     if (lesson) Teach(lesson_at, (light - lesson_sum) / lesson_through);
     const float3 eye = Position(pixel, w);
     const CacheInput here = Asked(eye, normal);
@@ -670,7 +670,7 @@ void Mirror(uint2 pixel, float w) {
     return;
   }
   const float3 eye = Position(pixel, w), look = normalize(eye), origin = eye - look * (0.02 + 0.002 * w);
-  const bool pool = surface.a >= 8, worn = !pool && surface.a >= 4;
+  const bool pool = surface.a >= 8, glass = surface.a >= 16, worn = !pool && surface.a >= 4;  // glass: the portal's disc
   // With what the same surface showed in the last frames: on a figure in motion each pixel's few rays are others every
   // time, and what they meet changes its light where it leaves the picture. That glittered.
   float4 kept = 0;
@@ -701,7 +701,7 @@ void Mirror(uint2 pixel, float w) {
     // The normals around here too: the relief of a small coin is finer than the pixels.
     const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(k & 1, k >> 1 & 1), 0));
     const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
-    const float3 direction = Around(straight, Random(uint3(pixel, worn ? number * 32 + k : k)).xy, worn ? (moving ? 0.07 : 0.15) : 0.03);
+    const float3 direction = Around(straight, Random(uint3(pixel, worn ? number * 32 + k : k)).xy, worn ? (moving ? 0.07 : 0.15) : glass ? 0.003 : 0.03);
     Surface hit = Nearest(origin, direction, 0);
     float3 light = Sprites(origin, direction, hit.along);
     if (worn && !moving) {  // floors and rails are rough: the glow of a figure's eyes lay on them as a sharp yellow spot

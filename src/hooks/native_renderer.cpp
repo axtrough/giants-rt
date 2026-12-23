@@ -112,7 +112,11 @@ REXCVAR_DEFINE_INT32(native_renderer_view, 0, "Graphics",
                      "What the native window shows: 0 the picture, 1 height, 2 roughness, 3 metal, "
                      "4 the ray traced light on white, 5 where rays "
                      "meet the surfaces drawn (yellow: right, green: elsewhere, black: nothing), 6 the paint without "
-                     "light, 7 the normals, 8 the sun's light, 9 what mirrors show, 10 the motion")
+                     "light, 7 the normals, 8 the sun's light, 9 what mirrors show, 10 the motion, 11 the light that "
+                     "bounced off something")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(native_renderer_only_generated, false, "Graphics",
+                    "To look at: of the native renderer's pictures only those frame generation makes, half as many")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace {
@@ -178,7 +182,7 @@ cbuffer Draw : register(b0) {
   uint light_slot, normals_slot;
   uint moving;  // not a part of the level
   uint baked_stream, baked_stride;
-  uint mirror_slot, water;  // water: its surface mirrors; 2: a puddle, 3: worn metal, 4: a pool on the ground
+  uint mirror_slot, water;  // water: its surface mirrors; 2: a puddle, 3: worn metal, 4: a pool on the ground, 5: the portal's disc, glass that glows
   uint air_slot;
   float cracks;  // how much the first layer glows where the second is clear, as in the mask of the bloom; -1: the second shines
   uint glow_slot;  // not 0: the maps whose alpha channel says how much each texel glows, 1 for not at all
@@ -557,7 +561,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
   sunward = float3(dot(to_sun.xyz, t), dot(to_sun.xyz, b), dot(to_sun.xyz, n));
   float4 o[16], more;
   layer_uv[0] = layer_uv[1] = 0;
-  const float3 face = cross(ddy(v.eye), ddx(v.eye));  // toward the camera
+  const float3 face = cross(ddy(v.eye), ddx(v.eye)) * sign(projection.y);  // toward the camera
   const float3 toward = normalize(face + float3(0, 0, 1e-12));
   float seen = 1;
   float3 light = 0;  // but the sun's
@@ -615,6 +619,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
   }
   paint_uv = v.values[0].xy;
   Shader(v.values, o, more);
+  if (projection.y < 0) mapped.y = -mapped.y;  // the portal's camera looks at its normals and lamps upside down
   if (!shaded) o[0].rgb *= shade;
   if (cracks > 0) {  // as bright as the game shows its eyes
     const float clear = 1 - Fetch(1, v.values[0].zw).a;
@@ -659,11 +664,15 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     if (painted_relief > 0 && !any(mapped != 0) && any(v.normal != 0)) normal = PaintedNormal(v, n);
     if (water == 2) normal = PuddleNormal(v.values[0].xy, normal, t, b);
     normal -= min(2 * dot(normal, toward), 0) * toward;  // the side that is seen
-    return float4(normalize(normal), (moving ? 1 : 0.25) + (water == 3 || shiny == 2 ? 4 : water == 4 ? 10 : water || mirror > 0 ? 2 : 0));
+    return float4(normalize(normal), (moving ? 1 : 0.25) + (water == 3 || shiny == 2 ? 4 : water == 4 ? 10 : water == 5 ? 18 : water || mirror > 0 ? 2 : 0));
   }
   if (view == 4) {
     clip(traced && !scene_depth ? 1 : -1);  // sheets of mist would hide what is behind them
     return float4(shade, 1);
+  }
+  if (view == 11) {
+    clip(traced && !scene_depth ? 1 : -1);
+    return float4(Shown(4 * heap[light_slot].Load(int3(v.position.xy, 0)).rgb), 1);  // as it is, it is too dim to judge
   }
   if (view == 6) return float4(Fetch(0, v.values[0].xy).rgb, o[0].a);
   if (view > 4) return float4(heap[sun_slot].Load(int3(v.position.xy, 0)).rg, 0, 1);
@@ -695,6 +704,11 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     const float mirrored = (least + (1 - least) * pow(1 - saturate(dot(surface, e)), 5)) * (water == 4 ? smoothstep(0.1, 0.25, o[0].a) : 1);
     const float alpha = 1 - (1 - saturate(o[0].a)) * (1 - mirrored);
     o[0] = float4((o[0].rgb * saturate(o[0].a) * (1 - mirrored) + Shown(around.rgb) * mirrored) / alpha, alpha);
+  }
+  if (water == 5) {
+    around = heap[mirror_slot].Load(int3(v.position.xy, 0));
+    const float mirrored = 0.55 * around.a * smoothstep(0.05, 0.4, o[0].a), alpha = 1 - (1 - saturate(o[0].a)) * (1 - mirrored);
+    o[0] = float4((o[0].rgb * saturate(o[0].a) + Shown(around.rgb) * mirrored) / max(alpha, 1e-3), alpha);
   }
   if (water == 3 && shiny != 2 && around.a > 0) {  // its map says how rough it is and how much of it is metal
     const float4 maps = heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0);
@@ -964,6 +978,8 @@ constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
 // Lamps of the level are small, too, for the rooms they light.
 constexpr float kLampPower = 40;
 // Glass domes with a light in them, which have the colour of the place.
+// The portal's scene: its size beside a level's, and the light its disc gives.
+constexpr float kPortalScale = 1 / 150.0f, kPortalPower = 0.5f;
 constexpr float kDomePower = 8, kCavernPower = 12;
 // Of the lamps only their baked light is left of. Matched by eye with what that looked like.
 constexpr float kHiddenPower = 4.6f;
@@ -1259,6 +1275,7 @@ struct Compiled {
   TranslatedShader translated;
   ComPtr<ID3DBlob> code;  // none: see error
   std::string error;
+  ComPtr<ID3D12PipelineState> skin;  // of a kSkin shader
 };
 
 std::array<uint32_t, 8> Words(const uint32_t booleans[8]) {
@@ -1404,6 +1421,27 @@ Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std:
     }
   }
   return compiled;
+}
+
+// Whether it lies flat, a tenth as high as wide, and is not as wide as the floor of clouds: the portal's disc.
+bool Flat(const CapturedDraw& draw) {
+  for (const auto& element : draw.format.elements) {
+    if (element.usage != 0 || element.type != 2 || draw.format.first_stream_stride) continue;
+    float view_from_model[16], low = 1e9f, high = -1e9f, left = 1e9f, right = -1e9f;
+    Multiply(draw.model, draw.view, view_from_model);
+    for (size_t at = element.offset; at + 12 <= draw.vertex_data.size(); at += draw.format.stride) {
+      float x = view_from_model[12], y = view_from_model[13];
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t word = Load32(&draw.vertex_data[at + 4 * k]);
+        float value;
+        std::memcpy(&value, &word, 4);
+        x += value * view_from_model[k * 4], y += value * view_from_model[k * 4 + 1];
+      }
+      low = std::min(low, y), high = std::max(high, y), left = std::min(left, x), right = std::max(right, x);
+    }
+    return high >= low && high - low < 0.1f * (right - left) && right - left < 10;
+  }
+  return false;
 }
 
 class Renderer {
@@ -1636,6 +1674,7 @@ class Renderer {
   std::vector<ComPtr<ID3D12Resource>> uploads_[2];  // until the frame that uses them is done
   std::set<uint32_t> unknown_formats_;
   uint32_t scene_surface_ = 0;  // the last seen
+  bool portal_ = false;  // the last frame was of the portal
   std::set<std::array<uint32_t, 3>> figures_before_;  // the skinned meshes of the last frame that was not whole
   std::map<std::array<uint32_t, 4>, NativeShadows::Look> looks_;  // of the things drawn so far, by where their vertices are
   std::set<std::array<uint32_t, 4>> asked_about_;  // those only the shadow map had, see AddUnseenMoving
@@ -1786,7 +1825,6 @@ bool Renderer::Initialize() {
   MakeSamplers();
   if (!MakeTargets(kWidth, kHeight)) return false;
   has_shadows_ = shadows_.Initialize(device_.Get(), srv_heap_.Get(), kShadowSlots, depth_.Get(), kWidth, kHeight);
-  StartKnown();
 
   // The constants of the draw, the vertex shader's, the pixel shader's; the vertices; all textures;
   // the samplers; where skinned vertices go.
@@ -1809,6 +1847,7 @@ bool Renderer::Initialize() {
   CHECK(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob, &errors));
   CHECK(device_->CreateRootSignature(0, root_blob->GetBufferPointer(), root_blob->GetBufferSize(),
                                      IID_PPV_ARGS(&root_signature_)));
+  StartKnown();  // needs the root signature
   paint_hdr = rex::ui::d3d12::Hdr();
   if (!MakeShowPipelines()) return false;
   for (auto& allocator : allocators_) {
@@ -2129,6 +2168,7 @@ const Maps& Renderer::MapsOf(uint64_t content) {
 // Those that are read by now, whether they are still in the picture or not. Not waited for in the first picture of a
 // place either: hundreds of files, one after another, are a freeze.
 void Renderer::TakeMaps() {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
   for (auto it = reading_maps_.begin(); it != reading_maps_.end();) {
     if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
       ++it;
@@ -2136,6 +2176,7 @@ void Renderer::TakeMaps() {
     }
     KeepMaps(it->first, it->second.get());
     it = reading_maps_.erase(it);
+    if (std::chrono::steady_clock::now() > until) break;  // a new place brings dozens, of up to 64 MB
   }
 }
 
@@ -2423,10 +2464,16 @@ uint64_t Renderer::ShaderKey(const std::vector<uint32_t>& microcode, Stage stage
 bool Renderer::Start(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]) {
   const uint64_t key = ShaderKey(microcode, stage, booleans);
   if (shaders_.contains(key) || compiled_.contains(key)) return false;
-  compiled_[key] = std::async(std::launch::async, [microcode, stage, words = Words(booleans)] {
+  compiled_[key] = std::async(std::launch::async, [microcode, stage, words = Words(booleans), device = device_, root = root_signature_] {
     // The game comes first.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     Compiled compiled = Compile(microcode, stage, words);
+    if (compiled.code && stage == kSkin) {
+      D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {};
+      desc.pRootSignature = root.Get();
+      desc.CS = {compiled.code->GetBufferPointer(), compiled.code->GetBufferSize()};
+      if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&compiled.skin)))) compiled.error = "no pipeline";
+    }
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     return compiled;
   });
@@ -2563,12 +2610,7 @@ const Renderer::Shader& Renderer::Finished(uint64_t key, Stage stage) {
   shader.tint = TintOf(translated.code);
   shader.writes_depth = translated.writes_depth;
   std::string error = compiled.error;
-  if (shader.code && stage == kSkin) {
-    D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {};
-    desc.pRootSignature = root_signature_.Get();
-    desc.CS = {shader.code->GetBufferPointer(), shader.code->GetBufferSize()};
-    if (FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(&shader.skin)))) error = "no pipeline";
-  }
+  shader.skin = compiled.skin;
   if (!error.empty()) {
     REXLOG_WARN("NativeRenderer: {} shader {:016X} not translated, its draws are missing: {}",
                 stage == kPixel ? "pixel" : "vertex", key, error);
@@ -2735,7 +2777,15 @@ void Renderer::HandOver() {
       if (last_stamp_) part_ms_["the card without work"] += double(at[0] - last_stamp_) * 1000 / stamp_frequency_;
       last_stamp_ = at[parts.size() - 1];
     }
-    for (size_t i = 1; i < parts.size(); ++i) part_ms_[parts[i]] += double(at[i] - at[i - 1]) * 1000 / stamp_frequency_;
+    size_t longest = 1;
+    for (size_t i = 1; i < parts.size(); ++i) {
+      part_ms_[parts[i]] += double(at[i] - at[i - 1]) * 1000 / stamp_frequency_;
+      if (at[i] - at[i - 1] > at[longest] - at[longest - 1]) longest = i;
+    }
+    if (const double took = parts.size() > 1 ? double(at[parts.size() - 1] - at[0]) * 1000 / stamp_frequency_ : 0; took > 25) {
+      REXLOG_INFO("NativeRenderer: a picture took the card {:.0f} ms, {:.0f} of it: {}", took,
+                  double(at[longest] - at[longest - 1]) * 1000 / stamp_frequency_, parts[longest]);
+    }
     stamps_read_->Unmap(0, nullptr);
   }
   if (const auto input = submitted_.front().input; input != std::chrono::steady_clock::time_point{}) {
@@ -3214,7 +3264,39 @@ void Renderer::Render(CapturedFrame& frame) {
     if (scene_surface_ && scene_surface_ != final_surface && camera.first->surface_info == final_surface) continue;
     if (!scene || camera.vertices > scene->vertices) scene = &camera;
   }
-  if (scene) scene_surface_ = scene->first->surface_info;
+  // The portal, where a Skylander appears: nothing but this figure with its clouds and the glowing disc under it, drawn
+  // right onto the finished picture. It is traced as a scene of its own.
+  bool portal = false;
+  if (!scene || (scene->first->surface_info == final_surface && scene_surface_ != final_surface)) {
+    const Camera* most = nullptr;
+    for (const Camera& camera : cameras) {
+      if (camera.first->projection[11] != 0 && camera.first->surface_info == final_surface && (!most || camera.vertices > most->vertices)) most = &camera;
+    }
+    auto lit_figure = [&](const CapturedDraw& draw) {
+      return same(*most->first, draw) && (draw.depth_control & 6) == 6 && !draw.vertex_data.empty() && !draw.index_data.empty() &&
+             std::any_of(draw.format.elements.begin(), draw.format.elements.end(), [](const auto& element) { return element.usage == 6; }) &&
+             ShaderOf(draw.pixel_shader, kPixel, draw.booleans).lights >= 0;
+    };
+    portal = most && std::any_of(frame.draws.begin(), frame.draws.end(), lit_figure);
+    scene = portal ? most : nullptr;  // without a figure on it nothing is to be lit: drawn as the menus are
+  }
+  if (std::exchange(portal_, portal) != portal) old_known_ = false;  // what was seen before was elsewhere
+  if (portal) {
+    // It is 150 times as big as the levels, whose size the rays are made for. And it takes all of the depth, whose last
+    // hundredth is the sky's in a level.
+    constexpr float kDepth = 0.99f;
+    for (CapturedDraw& pass : frame.passes) pass.depth_scale *= kDepth, pass.depth_offset *= kDepth;
+    const float projection[3] = {scene->first->projection[0], scene->first->projection[5], scene->first->projection[11]};
+    for (CapturedDraw& draw : frame.draws) {
+      if (draw.projection[0] != projection[0] || draw.projection[5] != projection[1] || draw.projection[11] != projection[2]) continue;
+      for (int row = 0; row < 4; ++row) for (int k = 0; k < 3; ++k) draw.view[row * 4 + k] *= kPortalScale;
+      draw.projection[14] *= kPortalScale;
+      draw.depth_scale *= kDepth, draw.depth_offset *= kDepth;
+      // Its figure is blended, to fade in; it is as solid as in a level.
+      if ((draw.depth_control & 6) == 6) draw.blend_control = 0x00010001;
+    }
+  }
+  if (scene && final_surface && !portal) scene_surface_ = scene->first->surface_info;
 
   // After the scene the game draws its glowing objects into a mask for the bloom, with a shader of its
   // own, the only one that writes alpha without blending or depth.
@@ -3223,6 +3305,11 @@ void Renderer::Render(CapturedFrame& frame) {
         (draw.blend_control & 0x1FFF1FFF) == 0x00010001 && !(draw.depth_control & 4)) {
       glow_shaders_.insert(Hash(draw.pixel_shader));
     }
+  }
+  // The portal paints everything a second time for it, blended. A game that starts there has seen no level yet.
+  std::set<std::array<uint32_t, 2>> painted_once;
+  for (const CapturedDraw& draw : frame.draws) {
+    if (portal && same(*scene->first, draw) && !painted_once.insert({draw.fetch_constants[95 * 2], draw.first_index}).second) glow_shaders_.insert(Hash(draw.pixel_shader));
   }
 
   turn_ ^= 1;
@@ -3265,7 +3352,8 @@ void Renderer::Render(CapturedFrame& frame) {
   }
   needed += 3 * (sizeof(Constants) + 256);  // to smooth and to show the picture
   if (needed > geometry_size) {
-    geometry_size = needed * 3 / 2;
+    // A bigger one in the middle of the game took 66 ms; the most any level has asked for is 102 MB.
+    geometry_size = std::max<UINT64>(needed * 3 / 2, 128 << 20);
     // On the card itself where the CPU can write there: it reads the vertices more than once.
     D3D12_FEATURE_DATA_D3D12_OPTIONS16 options = {};
     if (SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options))) && options.GPUUploadHeapSupported) {
@@ -3366,7 +3454,7 @@ void Renderer::Render(CapturedFrame& frame) {
            (size_t(&draw - frame.draws.data()) >= reflected || (draw.color_mask & 15) != 15) &&
            !glow_shaders_.contains(Hash(draw.pixel_shader));
   };
-  const int view = std::clamp(REXCVAR_GET(native_renderer_view), 0, 10);
+  const int view = std::clamp(REXCVAR_GET(native_renderer_view), 0, 11);
   auto glows = [&](const CapturedDraw& draw) {
     return !view && scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
            glow_shaders_.contains(Hash(draw.pixel_shader));
@@ -3378,7 +3466,7 @@ void Renderer::Render(CapturedFrame& frame) {
   // Where a draw without indices goes, by its surface. kPlaces: nowhere, it writes no colour or belongs
   // to a picture of its own (the shadow map).
   auto place_of = [&](const CapturedDraw& pass) -> UINT {
-    const uint32_t surface = scene_surface_;
+    const uint32_t surface = scene_surface_ ? scene_surface_ : 0x500;  // its width, if there was none yet
     if (view || !(pass.color_mask & 15) || pass.vertex_data.empty()) return kPlaces;
     if (pass.surface_info == surface) return reflected && pass.primitive_count <= reflected ? kPlaces : kScene;
     if ((pass.surface_info & 0x3FFF) * 2 == (surface & 0x3FFF)) return kHalf;
@@ -3438,7 +3526,16 @@ void Renderer::Render(CapturedFrame& frame) {
       Multiply(draw.model, draw.view, view.data());
       meshes.push_back({{draw.fetch_constants[95 * 2], draw.vertex_count, draw.first_index, draw.index_count}, view, draw.depth_offset > kSkyDepth});
     }
-    if (const auto found = level_view_.Find(meshes, frame.whole); found.seen) {
+    if (portal) {
+      // Far from any level, whose light is remembered by place. Its y axis points down.
+      for (int k = 0; k < 4; ++k) view_from_world[k * 5] = k == 1 ? -1.0f : 1.0f;
+      view_from_world[12] = 3000;
+      // Its lamps have theirs pointing up: the main one is over the figure. A little toward the camera, for its face.
+      float* const sun = lights.to_light[0];
+      sun[1] = -std::fabs(sun[1]), sun[2] += 0.6f;
+      const float length = std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+      for (int k = 0; k < 3; ++k) sun[k] /= length;
+    } else if (const auto found = level_view_.Find(meshes, frame.whole); found.seen) {
       std::copy_n(found.seen->view.begin(), 16, view_from_world);
       // Nothing of the level in the picture, as on Flynn's ship: the camera moved as it did seen from what is there most.
       const LevelView::Key& mesh = found.seen->mesh;
@@ -3505,15 +3602,28 @@ void Renderer::Render(CapturedFrame& frame) {
     sun_light[k] = kSunStrength * (linear(lights.light[0][k] + ambient) - linear(ambient));
     sky_light[k] = kSkyStrength * linear(ambient + 0.7f * lights.light[1][k]);
   }
+  if (portal) {  // the light from all around has the colour of its clouds, which the artists gave their vertices
+    float cloud[3] = {}, bright = 0, was = 0;
+    for (const CapturedDraw& draw : frame.draws) {
+      if (!in_scene(draw) || (draw.depth_control & 6) == 6) continue;
+      if (std::any_of(draw.format.elements.begin(), draw.format.elements.end(), [](const auto& element) { return element.usage == 6; })) break;  // the figure
+      const auto color = MeanColor(draw);
+      for (int k = 0; k < 3; ++k) cloud[k] += linear(color[k]);
+    }
+    constexpr float kWeight[3] = {0.2126f, 0.7152f, 0.0722f};
+    for (int k = 0; k < 3; ++k) bright += kWeight[k] * cloud[k], was += kWeight[k] * sky_light[k];
+    for (int k = 0; k < 3 && bright > 0; ++k) sky_light[k] = 0.25f * (sky_light[k] + cloud[k] * was / bright);
+  }
   // Rooms and caves have no roof, for the camera, and a sun like the one outside, only weaker: what light there is should
   // come from their lamps and crystals. 0.31 to 0.37 inside, 0.5 and more outside. Where the lamps are known, no sun at all.
   // Nor in a level without a sky, however bright the lamp of its characters: a whole frame has all there is of it.
-  if (frame.whole && lights.found) {
+  if (frame.whole && lights.found && !portal) {
     closed_ = std::none_of(frame.draws.begin(), frame.draws.end(), [&](const CapturedDraw& draw) { return in_scene(draw) && draw.depth_offset > kSkyDepth; });
   }
-  const float inside = closed_ ? 1 : std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
+  const bool closed = closed_ && !portal;
+  const float inside = portal ? 0 : closed ? 1 : std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
   for (int k = 0; k < 3; ++k) {
-    sun_light[k] *= 1 - (hidden_lamps_.empty() && !closed_ ? 0.65f : 1) * inside;
+    sun_light[k] *= 1 - (hidden_lamps_.empty() && !closed ? 0.65f : 1) * inside;
     sky_light[k] *= 1 - (hidden_lamps_.empty() ? 0.35f : 0.7f) * inside;
   }
   const float sky_before = hidden_lamps_.empty() ? 1 : (1 - 0.35f * inside) / (1 - 0.7f * inside);
@@ -3542,9 +3652,11 @@ void Renderer::Render(CapturedFrame& frame) {
   };
   constexpr size_t kMaskWords = 30;
   std::map<std::array<uint32_t, 3>, float> glow_of;
+  std::map<std::array<uint32_t, 3>, std::array<float, 3>> tint_of;  // the portal's: the colour of the element
   for (const CapturedDraw& draw : frame.draws) {
     if (lights.found && glows(draw) && draw.pixel_shader.size() == kMaskWords) {
       glow_of[mesh_of(draw)] = std::clamp(constant(draw, 6), 0.0f, 1.0f);
+      if (portal) tint_of[mesh_of(draw)] = {constant(draw, 0), constant(draw, 1), constant(draw, 2)};
     }
   }
   // What a character always has, as Hot Dog, is its own. A flash, as when it collects something, has the game's bloom
@@ -3630,12 +3742,14 @@ void Renderer::Render(CapturedFrame& frame) {
     UINT count;
   };
   std::vector<Skinning> skinnings;
+  bool figure_drawn = false, pool_drawn = false;  // the portal's: the figure's flames come after it
   auto add_skinned = [&](const CapturedDraw& draw, const NativeShadows::Look& look,
                          const float eye_from_clip[16], D3D12_GPU_VIRTUAL_ADDRESS floats,
                          D3D12_GPU_VIRTUAL_ADDRESS vertices) {
     const Shader& skin = ShaderOf(draw.vertex_shader, kSkin, draw.booleans);
     if (!skin.skin) return UINT32_MAX;
     Constants constants = {};
+    constants.baked_offset = -1;  // 0 took the bytes of its places for a colour
     set_streams(draw, skin, constants);
     std::memcpy(constants.eye_from_clip, eye_from_clip, 64);
     constants.vertex_count = draw.vertex_count;
@@ -3692,9 +3806,13 @@ void Renderer::Render(CapturedFrame& frame) {
     constants.scene_depth = kSceneDepthSlot;
   };
   bool done = false;  // the scene
+  // The title's logo comes after the pass that ends the scene: that pass waits for it, or the logo would be a hole.
+  const size_t last_in_scene = frame.draws.rend() - std::find_if(frame.draws.rbegin(), frame.draws.rend(), [&](const CapturedDraw& draw) { return in_scene(draw) && !(portal && glows(draw)); });
   auto add_pass = [&](const CapturedDraw& pass) {
     UINT place = place_of(pass);
     if (place == kPlaces) return;
+    // The portal's clouds and sparks belong to its scene, the writing and the bloom don't.
+    if (portal && place == kFinal && !done && pass.primitive_count <= last_in_scene) place = kScene;
     const size_t number = &pass - frame.passes.data();
     const bool mask = place == kFinal && number >= masks && number < masks_end;
     if (mask || (place == kScene && scene_mask[number])) place = mask ? kFinalGlow : kGlow;
@@ -3731,7 +3849,7 @@ void Renderer::Render(CapturedFrame& frame) {
     uint64_t contents[4] = {};
     uint32_t reads = set_textures(pass, pixel, constants, contents);
     // The scene is done with the first pass that takes it for the bloom or the finished picture.
-    const bool resolve = !done && (reads & 1) && (place == kHalf || place == kFinal || (reads >> kGlow & 1));
+    const bool resolve = portal ? !done && place == kFinal : !done && (reads & 1) && (place == kHalf || place == kFinal || (reads >> kGlow & 1));
     done |= resolve;
     if (done) {
       if (place == kScene) place = kDone;
@@ -3744,8 +3862,8 @@ void Renderer::Render(CapturedFrame& frame) {
     // The bloom takes what the game's does: nothing above white.
     if (constants.brightest > 1 && place != kScene && place != kDone && place != kFinal) constants.brightest = 1;
     if (place == kScene || place == kGlow) set_place(constants);
-    if (place == kScene) add_sprites(pass, constants, indices);
-    if (place == kScene && lights.found && pixel.textures == 1 && (pass.blend_control & 0x1FFF) == 0x0706) {
+    if (place == kScene && !portal) add_sprites(pass, constants, indices);
+    if (place == kScene && lights.found && !portal && pixel.textures == 1 && (pass.blend_control & 0x1FFF) == 0x0706) {
       bool solid = false;
       TextureSlot(pass.texture_fetch[0], nullptr, &solid);
       constants.kind = solid ? 2 : 5;
@@ -3780,8 +3898,6 @@ void Renderer::Render(CapturedFrame& frame) {
     ready.push_back(mesh);
   };
   size_t next_pass = 0;
-  // The title's logo comes after the pass that ends the scene: that pass waits for it, or the logo would be a hole.
-  const size_t last_in_scene = frame.draws.rend() - std::find_if(frame.draws.rbegin(), frame.draws.rend(), in_scene);
   auto add_passes_before = [&](size_t draw) {
     for (; next_pass < frame.passes.size() && frame.passes[next_pass].primitive_count <= draw; ++next_pass) {
       if (next_pass >= scene_ends && draw < last_in_scene) break;
@@ -3792,6 +3908,7 @@ void Renderer::Render(CapturedFrame& frame) {
   // With the shield up all of the picture gets other shaders at once. Until the pipelines of those are there each mesh
   // keeps the ones it had, or most would be gone for seconds.
   if (!lights.found) drawn_.clear();
+  cpu_part("camera and light");
   std::vector<LookKey> look_keys(frame.draws.size());
   size_t stand_ins = 0;
   for (CapturedDraw& draw : frame.draws) {
@@ -3831,7 +3948,7 @@ void Renderer::Render(CapturedFrame& frame) {
   if (stand_ins && !stood_in_) REXLOG_INFO("NativeRenderer: {} meshes keep their old shaders until the new ones are ready", stand_ins);
   stood_in_ = stand_ins;
   for (const CapturedDraw& draw : frame.draws) {
-    const bool over = figure(draw), glow = over ? glow_shaders_.contains(Hash(draw.pixel_shader)) : glows(draw);
+    const bool over = figure(draw) || (portal && glows(draw)), glow = over ? glow_shaders_.contains(Hash(draw.pixel_shader)) : glows(draw);
     if (!in_scene(draw) && !glow && !over) continue;
     add_passes_before(&draw - frame.draws.data());
     const Shader& vertex = ShaderOf(draw.vertex_shader, kVertex, draw.booleans);
@@ -3849,7 +3966,7 @@ void Renderer::Render(CapturedFrame& frame) {
     // Alpha test on (bit 3) with greater or greater-or-equal, the only sensible cut-outs.
     const uint32_t alpha_test = draw.color_control & 15;
     constants.alpha_cut = alpha_test == 12 || alpha_test == 14 ? draw.alpha_ref : -1.0f;
-    constants.view = view > 6 || (view > 3 && view < 6 && !lights.found) ? 0 : uint32_t(view);
+    constants.view = (view > 6 && view < 11) || ((view == 4 || view == 5 || view == 11) && !lights.found) ? 0 : uint32_t(view);
 
     set_streams(draw, vertex, constants);
     constants.normal_offset = constants.tangent_offset = constants.baked_offset = -1;
@@ -3885,12 +4002,15 @@ void Renderer::Render(CapturedFrame& frame) {
     // Not a cloud of dust, which has a normal map too, but fades away: as a leaf it ended in a hard line.
     const bool cloud = leaves && TextureSlot(draw.texture_fetch[0], nullptr, &leaves, !draw.index_data.empty()) && !leaves;
     const bool solid = lights.found && !over && ((draw.depth_control & 6) == 6 || leaves) && has_normals && (draw.color_mask & 7);
+    // Of the sheets of the portal's disc the first is a lamp under the figure and mirrors it. The others would hide it from the rays.
+    const bool disc = portal && !skinned && !glow && !over && !solid && Flat(draw), pool = disc && !std::exchange(pool_drawn, true);
+    if (pool) constants.water = 5;
     if (lights.found && !glow && !over) {
       set_light(constants);
       // Not on what adds or multiplies light, nor on what glows (neither lights nor baked light), nor on the
       // sky, which is a light itself.
       if (draw.depth_offset <= kSkyDepth && (opaque || (blend & 0x1FFF) == 0x0706) &&
-          (pixel.lights >= 0 || (colored && !BrightColors(draw)))) {
+          (pixel.lights >= 0 || (colored && !BrightColors(draw))) && (!portal || solid)) {
         constants.traced = 1;
         if (!opaque || !solid) set_depth(constants);
         if (cloud) constants.kind = 8;  // lit as the air it hangs in
@@ -3964,7 +4084,7 @@ void Renderer::Render(CapturedFrame& frame) {
       for (int k = 0; k < 3; ++k) {
         for (int i = 0; i < 3; ++i) {
           constants.lamp_colors[i][k] = constant(draw, i * 4 + k);
-          constants.to_lamps[i][k] = -constant(draw, (pixel.lights + i) * 4 + k);
+          constants.to_lamps[i][k] = (portal && k == 1 ? 1 : -1) * constant(draw, (pixel.lights + i) * 4 + k);
           constants.lamp_ambient[k] += constant(draw, (3 + i) * 4 + k);
         }
       }
@@ -4037,7 +4157,7 @@ void Renderer::Render(CapturedFrame& frame) {
     const size_t pending = pending_;
     if (solid && opaque && !pixel.writes_depth) pipeline = Pipeline(draw, vertex, pixel, Output::kColorSeen);
     ID3D12PipelineState* const first_pipeline = whole ? Pipeline(draw, vertex, pixel, Output::kDepth) : nullptr;
-    ID3D12PipelineState* const depth_pipeline = solid || puddle ? Pipeline(draw, vertex, pixel, whole ? Output::kNormalsSeen : Output::kNormals) : only_moves ? Pipeline(draw, vertex, pixel, Output::kMotion) : nullptr;
+    ID3D12PipelineState* const depth_pipeline = solid || puddle || pool ? Pipeline(draw, vertex, pixel, whole ? Output::kNormalsSeen : Output::kNormals) : only_moves ? Pipeline(draw, vertex, pixel, Output::kMotion) : nullptr;
     if (pending_ != pending) {
       ++no_shader;
       continue;
@@ -4046,13 +4166,13 @@ void Renderer::Render(CapturedFrame& frame) {
       auto bit = [](Output output) { return 1u << uint32_t(output); };
       drawn_looks_[key] |= bit(Output::kColor) | (solid && opaque && !pixel.writes_depth ? bit(Output::kColorSeen) : 0) |
                            (whole ? bit(Output::kDepth) : 0) |
-                           (solid || puddle ? bit(whole ? Output::kNormalsSeen : Output::kNormals) : only_moves ? bit(Output::kMotion) : 0);
+                           (solid || puddle || pool ? bit(whole ? Output::kNormalsSeen : Output::kNormals) : only_moves ? bit(Output::kMotion) : 0);
     }
     uint32_t* const textures_put = reinterpret_cast<uint32_t*>(geometry_data + offset + offsetof(Constants, textures));
     Ready mesh = {first_pipeline, pipeline, depth_pipeline,
                   put(&constants, sizeof(constants)), 0, {put_floats(draw, 0), put_floats(draw, 1)},
                   put(draw.vertex_data.data(), draw.vertex_data.size())};
-    if (solid || only_moves || puddle) {
+    if (solid || only_moves || puddle || pool) {
       mesh.sheet = !opaque;
       mesh.only_moves = only_moves;
       Constants normals = constants;
@@ -4060,7 +4180,7 @@ void Renderer::Render(CapturedFrame& frame) {
       normals.traced = 0;
       // Sheets of leaves: no light on the air between them. A gem is solid where one sees through it, too, or the
       // light would be that of its inside.
-      if (!opaque) normals.alpha_cut = puddle || constants.water == 4 ? 0.1f : contents[3] ? 0.02f : 0.5f;
+      if (!opaque) normals.alpha_cut = puddle || pool || constants.water == 4 ? 0.1f : contents[3] ? 0.02f : 0.5f;
       // Stone and wood without a normal map would be as smooth as their meshes. Not leaves and blades of grass.
       if (constants.traced && opaque && contents[0] && constants.alpha_cut < 0 && draw.layer_share == 1) {
         normals.painted_relief = kPaintedRelief;
@@ -4086,13 +4206,17 @@ void Renderer::Render(CapturedFrame& frame) {
       Constants parts = constants;
       parts.kind = 6;
       mesh.constants = put(&parts, sizeof(parts));
-      mesh.place = over ? kFinalGlow : kGlow;
+      mesh.place = over || portal ? kFinalGlow : kGlow;
+      if (portal) mesh.viewport.Width = float(kWidth), mesh.viewport.Height = float(kHeight), mesh.over = true;
       mesh.reads = 0;
       cracks.push_back(mesh);
     }
 
     float eye_from_clip[16];
-    if (lights.found && mesh.place == kScene && draw.depth_offset > kSkyDepth && Invert(draw.projection, eye_from_clip)) {
+    // The portal's sky are the sheets of cloud all around, in the colours of the Skylander's element.
+    figure_drawn |= skinned;
+    const bool clouds = portal && !figure_drawn && !glow && !over && !solid && !disc;
+    if (lights.found && mesh.place == kScene && (draw.depth_offset > kSkyDepth || clouds) && Invert(draw.projection, eye_from_clip)) {
       sky.push_back({ready.size() - 1, constants});
       std::memcpy(sky.back().constants.eye_from_clip, eye_from_clip, 64);
       std::fill_n(sky.back().constants.jitter, 2, 0.0f);
@@ -4103,7 +4227,7 @@ void Renderer::Render(CapturedFrame& frame) {
     const bool lamp = (own_light || (strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6)) &&
                       (draw.color_mask & 7) && draw.depth_offset <= kSkyDepth;
     // Those that move with bones too: for the rays, but above all so that where they were is kept.
-    if (!solid && !lamp && !(skinned && only_moves)) continue;
+    if (!solid && !lamp && !pool && !(skinned && only_moves)) continue;
     NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
                                 opaque ? std::max(constants.alpha_cut, 0.0f) : contents[3] && !own_light ? 0.02f : 0.5f, !opaque};
     // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
@@ -4115,7 +4239,7 @@ void Renderer::Render(CapturedFrame& frame) {
     // Small windows for a whole room: more than they look, and warm.
     if (house_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= std::array{16.0f, 10.0f, 5.0f}[k];
     // In a cavern the small ones, as the orange discs in the walls of Arkus, are all the warm light there is.
-    else if (closed_ && level && painted && !level_lamp) for (float& one : look.glow) one *= kCavernPower;
+    else if (closed && level && painted && !level_lamp) for (float& one : look.glow) one *= kCavernPower;
     // What the artists painted almost black hardly glows, as the coral under water in the pirates' town: 4 to 11 of 255.
     // The crystals of the caves have 19 and more, and a strength of 0.3.
     else if (level && colored && !level_lamp && strength > 0 && !own_light) {
@@ -4125,6 +4249,11 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     if (level_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= kLampPower * constants.glow_tint[k];
     if (dome) for (int k = 0; k < 3; ++k) look.glow[k] = kDomePower * (pixel.tint < 0 ? 1 : 2 * constant(draw, pixel.tint * 4 + k));
+    if (pool) {
+      look.cut = 0.02f;
+      const auto tint = tint_of.find(mesh_of(draw));
+      for (int k = 0; k < 3; ++k) look.glow[k] = kPortalPower * (tint == tint_of.end() ? 1 : linear(2 * tint->second[k]));
+    }
     if (constants.cracks > 0 && !skinned) {
       look = {constants.textures[1][0], constants.textures[1][1], -1};
       auto all = [&](int k) { return sun_light[k] + 0.3f * sky_light[k]; };  // as in kPixelShader
@@ -4145,6 +4274,7 @@ void Renderer::Render(CapturedFrame& frame) {
       figures.insert(mesh_of(draw));
       if (frame.whole && !figures_before_.contains(mesh_of(draw))) continue;
       if (!Invert(draw.projection, eye_from_clip)) continue;
+      if (portal) for (int i = 0; i < 16; ++i) eye_from_clip[i] *= i % 4 < 3 ? kPortalScale : 1;  // its shader knows nothing of ours
       const uint32_t at = add_skinned(draw, look, eye_from_clip, mesh.floats[0], mesh.vertices);
       if (const auto placed = new_meshes.find(placed_as); placed != new_meshes.end()) {
         placed->second.skinned_at = at;
@@ -4157,6 +4287,7 @@ void Renderer::Render(CapturedFrame& frame) {
 
   add_passes_before(SIZE_MAX);
   if (!frame.whole) figures_before_ = std::move(figures);
+  cpu_part("meshes");
 
   // Draws one, and marks it begun and done.
   auto draw_mesh = [&](const Ready& mesh, bool depth, bool first = false) {
@@ -4194,15 +4325,15 @@ void Renderer::Render(CapturedFrame& frame) {
   };
   float to_depth[16] = {};  // the projection with the depth range in it: the game leaves the last hundredth to the sky
   if (lights.found) {
-    AddUnseenMoving(frame, *scene->first, in_scene, add_skinned);
+    if (!portal) AddUnseenMoving(frame, *scene->first, in_scene, add_skinned);
     float world_from_view[16] = {}, sun[3] = {};
     if (Invert(view_from_world, world_from_view)) {
       for (int k = 0; k < 3; ++k) {
         for (int i = 0; i < 3; ++i) sun[k] += lights.to_light[0][i] * world_from_view[i * 4 + k];
       }
-      shadows_.AddUnseen(view_from_world, world_from_view, scene->first->projection, sun, frame.whole);
+      if (!portal) shadows_.AddUnseen(view_from_world, world_from_view, scene->first->projection, sun, frame.whole);
       // After it, which would keep them. In a cavern without a sky the lamps are there to see: their light would count twice.
-      AddHiddenLamps(frame, view_from_world, world_from_view, closed_ ? 0 : inside);
+      AddHiddenLamps(frame, view_from_world, world_from_view, closed ? 0 : inside);
     }
     // The sky on the six sides of a box around the camera, along the axes of the world, for the rays that
     // meet nothing: with the shaders it is drawn with, side by side. See Sky in shaders/native_light.hlsl.
@@ -4257,6 +4388,17 @@ void Renderer::Render(CapturedFrame& frame) {
     list_->RSSetScissorRects(1, &all);
     for (const Ready& mesh : ready) {
       if (mesh.first_pipeline) draw_mesh(mesh, true, true);
+    }
+    if (portal) {  // what glows is drawn over the finished picture, and hidden by the figure
+      list_->OMSetRenderTargets(0, nullptr, FALSE, &final_dsv);
+      const D3D12_RECT whole = {0, 0, LONG(kWidth), LONG(kHeight)};
+      list_->RSSetScissorRects(1, &whole);
+      for (Ready mesh : ready) {
+        if (!mesh.first_pipeline) continue;
+        mesh.viewport.Width = float(kWidth), mesh.viewport.Height = float(kHeight);
+        draw_mesh(mesh, true, true);
+      }
+      list_->RSSetScissorRects(1, &all);
     }
     stamp("depth");
     list_->OMSetRenderTargets(2, prepass, FALSE, &dsv);
@@ -4315,6 +4457,7 @@ void Renderer::Render(CapturedFrame& frame) {
     std::copy_n(lights.to_light[0], 3, light.to_sun);
     std::copy_n(sun_light, 3, light.sun);
     std::copy_n(sky_light, 3, light.sky);
+    light.bounced_only = view == 11;
     shadows_.stamp = stamp;
     shadows_.Trace(list_.Get(), to_depth, view_from_world, world_from_view, light,
                    sampler_heap_.Get(), REXCVAR_GET(native_renderer_view) == 5);
@@ -4330,7 +4473,7 @@ void Renderer::Render(CapturedFrame& frame) {
     nearest = std::max(std::fabs(to_depth[14] / to_depth[10]), 0.001f);
     const float end = to_depth[14] / (kSkyDepth + to_depth[10]);
     farthest = end > nearest ? end : nearest * 10000;
-    field_of_view = 2 * std::atan(1 / scene->first->projection[5]);
+    field_of_view = 2 * std::atan(1 / std::fabs(scene->first->projection[5]));
   };
   // The scene, smoothed and as big as the window, into kDone.
   bool resolved = false;
@@ -4411,6 +4554,15 @@ void Renderer::Render(CapturedFrame& frame) {
     if (mesh.resolve) {
       stamp("scene");
       resolve();
+      if (portal) {
+        Swap(kDone);
+        old[kDone] = true;
+        Constants constants = {};
+        constants.textures[0][0] = PlaceSlot(kDone);
+        fill(PlaceView(kFinal), stretch_.Get(), constants);
+        draw_there(kFinal, true);
+        finished = scene_shown = true;
+      }
       stamp("smoothing");
       place = kPlaces;
     }
@@ -4511,7 +4663,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (!old[shown]) Swap(shown);
     const D3D12_CPU_DESCRIPTOR_HANDLE window = TargetView(index);
     Constants constants = {};
-    constants.view = uint32_t(view);
+    constants.view = view == 11 ? 4 : uint32_t(view);  // the picture as it is
     constants.brightest = paint_hdr ? kBrightest : 0;
     constants.textures[0][0] = PlaceSlot(shown);
     constants.textures[1][0] = kRampSlot;
@@ -4574,6 +4726,7 @@ void Renderer::Render(CapturedFrame& frame) {
   ID3D12CommandList* lists[] = {list_.Get()};
   if (Busy()) queue_->Wait(fence_.Get(), fence_value_);  // the GPU, for the frame before
   queue_->ExecuteCommandLists(1, lists);
+  cpu_part("handing it to the driver");
   if (generator_ && anti_lag_ready) AMD::AntiLag2DX12::MarkEndOfFrameRendering(&anti_lag);
   if (window_shown_ == replace) {
     // Not activated: the game keeps the focus and its keyboard input.
@@ -4584,7 +4737,9 @@ void Renderer::Render(CapturedFrame& frame) {
     REXLOG_ERROR("NativeRenderer: present failed, device state {:08X}",
                  uint32_t(device_->GetDeviceRemovedReason()));
   }
+  cpu_part("showing it");
   queue_->Signal(fence_.Get(), ++fence_value_);
+  if (between && REXCVAR_GET(native_renderer_only_generated)) handed = std::exchange(between, nullptr);
   submitted_.push_back({&frame, handed, between, parts_, fence_value_, turn_, frame.input});
   if (readback) {
     Finish();

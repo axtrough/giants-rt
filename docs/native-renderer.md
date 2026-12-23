@@ -373,8 +373,10 @@ F4 > "Graphics": "Quality" sets the ones below together, from Low to Extreme (`Q
 in the texts), `native_renderer_upscaled`, `native_renderer_parallax`. "Ray tracing": `native_renderer_rays` (paths of light for
 each traced pixel, 1 to 16), `native_renderer_mirrors` (rays for each pixel that mirrors, 0 to 16),
 `native_renderer_shadow_softness` (the sun's size, 0 to 4), `native_renderer_glow` (light from glowing things, 0 to 2),
-`native_renderer_view` (one part of what it works with in place of the picture) and `native_renderer_numbers` (frame rate and
-costs at the right edge). All of them apply at once, `native_renderer` and `hdr` too: capture starts and stops between two frames,
+"Developer":
+`native_renderer_view` (one part of what it works with in place of the picture; Page Down and Page Up step through them, 11 is the
+bounced light alone, four times as bright), `native_renderer_only_generated` (only the pictures Frame Generation makes) and
+`native_renderer_numbers` (frame rate and costs at the right edge). All of them apply at once, `native_renderer` and `hdr` too: capture starts and stops between two frames,
 HDR changes the pipelines and pictures between two (`SwitchSize`). Rows
 that do nothing under the new renderer are left out (`LeaveOutUnused` in settings_pages.cpp). F7 (`bind_save_scene`) saves the
 picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, for tools/frame_replay. The next whole frame follows as
@@ -597,6 +599,17 @@ mirrors. Without it, coins beside a cave's lamp were white.
 
 A jump pad has two paints, and the second one shines by itself: its maps are of kind 8 (SHINES), the shader gets `cracks = -1`,
 and the light it gives is the average colour of that paint.
+
+## The portal
+
+Where a Skylander appears the game draws clouds, a disc and the figure right onto the finished picture. `portal` in `Render` finds
+that by a lit, skinned mesh there; an empty portal is drawn as the menus are. It is 150 times as big as a level (`kPortalScale`),
+its camera's y axis points down while its normals and lamps have y up, and it uses all of the depth, whose last hundredth means
+sky in a level. The first flat sheet of the disc is a lamp in the element's colour (`tint_of`) and glass (`water == 5`); the other
+sheets stay out of the rays' scene, or they would hide the figure from the first. The clouds are drawn into the sky's box too.
+Everything is painted a second time for the glow mask: the same mesh again, with a shader that then counts as one of `glow_shaders_`.
+
+`constants.baked_offset` is -1 for skinning: with 0 the shader took positions for a colour and gave broken vertices.
 
 ## The picture without the interface
 

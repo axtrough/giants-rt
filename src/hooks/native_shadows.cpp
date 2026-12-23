@@ -1024,7 +1024,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     UINT paths;
     UINT motion_slot;
     float cache_corner[3], cache_size;
-    UINT mirror_rays;
+    UINT mirror_rays, bounced_only;
   } constants = {{}, {}, {projection[0], projection[5]}, {projection[10], projection[14]},
                  {light.to_sun[0], light.to_sun[1], light.to_sun[2]}, kSunRadius * std::clamp(float(REXCVAR_GET(native_renderer_shadow_softness)), 0.0f, 8.0f),
                  {light.sun[0], light.sun[1], light.sun[2]}, !sprite_geometry_.empty(),
@@ -1063,6 +1063,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   constants.cache_size = kCacheSize;
   constants.paths = std::clamp(REXCVAR_GET(native_renderer_rays), 1, 16);
   constants.mirror_rays = std::clamp(REXCVAR_GET(native_renderer_mirrors), 0, 16);
+  constants.bounced_only = light.bounced_only;
   const D3D12_GPU_VIRTUAL_ADDRESS frame = Put(constant_buffer_, &constants, sizeof(constants));
   if (!frame) return;
   auto slot = [&](UINT index) {

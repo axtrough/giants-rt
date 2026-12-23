@@ -399,6 +399,11 @@ class GiantsrecompApp : public rex::ReXApp {
     rex::ui::RegisterBind("bind_save_place", "F5", "Save the place where you stand", [] { giantsrecomp::SavePlace(); });
     rex::ui::RegisterBind("bind_go_to_saved_place", "F9", "Go back to the place you saved in this level",
                           [] { giantsrecomp::GoToSavedPlace(); });
+    rex::ui::RegisterBind("bind_next_view", "PageDown", "The next debug view of the new renderer", [] { giantsrecomp::StepDebugView(1); });
+    rex::ui::RegisterBind("bind_previous_view", "PageUp", "The debug view before", [] { giantsrecomp::StepDebugView(-1); });
+    rex::ui::RegisterBind("bind_original_picture", "Home", "Switch between the new renderer and the game's own picture", [] {
+      rex::cvar::SetFlagByName("native_renderer", REXCVAR_GET(native_renderer) ? "false" : "true");
+    });
     rex::ui::RegisterBind("bind_save_scene", "F7", "Save the new renderer's picture and its scene, to look into what is wrong with it", [] {
       static std::atomic<bool> saving{false};  // a key that is held comes again and again
       if (saving.exchange(true)) return;
