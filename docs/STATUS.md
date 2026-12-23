@@ -1260,7 +1260,12 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Slow pictures, seen live with an earlier build of today:** four swaps of figures without a slow picture from the renderer. It had
   waited for bigger buffers, for material maps and for compute pipelines. Pictures that wait about 100 ms in the driver's Present
   are not explained yet; the log now names the part that took long.
-- **Not checked:** the portal with other figures than Hot Dog, giants, two figures; the pictures of frame generation alone.
+- **The owner's first game with this build (its log, 18:40 to 18:42, Junkyard Isles, Cynder):** 101 to 134 pictures a second from the
+  game in the normal picture. After the first 40 s no picture took longer than 22 ms, apart from those that saved a scene with F7.
+  Loading stood still for up to 2.8 s while the new shaders were compiled, which happens on a new build's first start; two waits of
+  about 100 ms in Present fell into the same time. The developer page changed the views and showed the generated pictures alone.
+  How the portal, the views and those pictures look has not been confirmed yet.
+- **Not checked:** the portal with other figures than Hot Dog, giants, two figures; a second start of this build.
 
 **2026-12-23, midday: the world's own matrix.**
 
