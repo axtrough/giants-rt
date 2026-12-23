@@ -445,7 +445,7 @@ float4 Mirror(float multiplied, float2 uv) {
   float3 thrown_back = sum * 1.3 * Shown(around.rgb) / max(shade, 0.1);
   // A figure's metal is brushed, not polished: most of what it throws back comes from all around, which is the light
   // that gets there, on the game's own ball. By what one ray meets alone, a pale shell over a dark deck is black.
-  if (shiny == 2 && figure) thrown_back = lerp(thrown_back, multiplied < 0.5 ? sum * 1.3 : max(painted.rgb * 1.2, sum * 0.35), 0.7);
+  if (shiny == 2 && figure) thrown_back = lerp(thrown_back, multiplied < 0.5 ? sum * 1.3 : max(painted.rgb * 1.2, sum * 0.35), 0.45);
   return lerp(multiplied < 0.5 ? float4(added, painted.a) : painted, float4(thrown_back, painted.a), mirror * around.a);
 }
 #include "shader"

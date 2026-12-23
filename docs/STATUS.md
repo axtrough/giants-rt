@@ -1254,6 +1254,8 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
     read as the level's. They have sun, shadows and bounced light now; seen in the replay of 203.
   - Things the artists left without light of their own (the pirate ship in 008) were almost black at night; they are lit as
     what moves is. Seen in the replay; the other 23 scenes stay the same.
+  - Armour takes 55 % of its shine from what the rays meet, not 30 %: Bouncer's gold is metal, not orange paint. Seen in replays
+    of 17 scenes with ten Skylanders. None of this evening's changes has been seen in the running game yet.
   - The debug views of the light now include what fire, crystals and glowing figures give; they had left it out.
 - **Slow pictures, seen live with an earlier build of today:** four swaps of figures without a slow picture from the renderer. It had
   waited for bigger buffers, for material maps and for compute pipelines. Pictures that wait about 100 ms in the driver's Present
