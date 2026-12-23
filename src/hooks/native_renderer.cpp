@@ -898,6 +898,21 @@ bool BrightColors(const CapturedDraw& draw) {
   return false;
 }
 
+// Whether its artists gave it no light: the pirate ship in 008 has 121 to 143 all over, 128 changes nothing.
+bool Unlit(const CapturedDraw& draw) {
+  for (const auto& element : draw.format.elements) {
+    if (element.usage != 4 || element.type != 5) continue;
+    const size_t offset = draw.format.Offset(element, draw.vertex_count), stride = draw.format.Stride(element);
+    for (size_t i = 0; i < draw.vertex_count; ++i) {
+      const size_t at = offset + i * stride;
+      if (at + 4 > draw.vertex_data.size()) return false;
+      for (int k = 1; k < 4; ++k) if (draw.vertex_data[at + k] < 110 || draw.vertex_data[at + k] > 150) return false;
+    }
+    return draw.vertex_count > 0;
+  }
+  return false;
+}
+
 // Whether the colours of its vertices are paint, not baked shade: on average 98 to 247 of 255 against at most 82.
 bool PaintedColors(const CapturedDraw& draw) {
   for (const auto& element : draw.format.elements) {
@@ -4153,6 +4168,13 @@ void Renderer::Render(CapturedFrame& frame) {
           constants.lamp_ambient[k] += constant(draw, (3 + i) * 4 + k);
         }
       }
+    }
+    // The game shows such a thing in all its paint, among what is lit for the night: as a figure with light from all around,
+    // which is doubled.
+    else if (constants.traced && !skinned && solid && opaque && Unlit(draw)) {
+      constants.figure = 1;
+      constants.baked_offset = -1;
+      std::fill_n(constants.lamp_ambient, 3, 0.5f);
     }
     const auto glowing = glow_of.find(mesh_of(draw));
     const bool house_lamp = contents[0] == kLampPaint && contents[3] == kLampGloss;

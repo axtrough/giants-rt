@@ -1252,6 +1252,8 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
     blue again, the pirates' town (008) no longer green. 23 saved scenes compared; the others changed little.
   - Rocks behind a level (203, 204, 212) were nearly black: the game draws them into a depth range of their own, which the rays
     read as the level's. They have sun, shadows and bounced light now; seen in the replay of 203.
+  - Things the artists left without light of their own (the pirate ship in 008) were almost black at night; they are lit as
+    what moves is. Seen in the replay; the other 23 scenes stay the same.
   - The debug views of the light now include what fire, crystals and glowing figures give; they had left it out.
 - **Slow pictures, seen live with an earlier build of today:** four swaps of figures without a slow picture from the renderer. It had
   waited for bigger buffers, for material maps and for compute pipelines. Pictures that wait about 100 ms in the driver's Present
