@@ -67,6 +67,8 @@ HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR
 - Sun shadows, sky light and bounced light, all traced; lamps, fire, eyes and crystals light what is around them
 - Mirrors in water, metal, gems and eyes; relief on stone and wood
 - AMD FSR for smooth edges, FSR Ray Regeneration for calm light and FSR Frame Generation (Radeon RX 9000), Anti-Lag 2, HDR
+- NVIDIA DLSS, DLSS Ray Reconstruction, DLSS Frame Generation and Reflex, shown on NVIDIA cards only. **Never run on an NVIDIA card
+  yet**, and only in the build if you add NVIDIA's DLSS SDK yourself: [how](docs/native-renderer.md#nvidias-networks)
 - HD textures and material maps, made on your PC from your own disc:
   [texture pack](tools/texture_pack/README.md), [material maps](tools/material_maps/README.md) (optional)
 
