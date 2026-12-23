@@ -26,7 +26,7 @@ from glow import GLOW, glow_map
 # frame, and the disc files store 5, 10 and 20 but hardly ever 1.
 DEFAULT_EXPONENT = 1.0
 # Painted metal whose files say nothing about its shine, neither an exponent nor a specular map, by eye.
-EXPONENT = {'barreljunk': 10, 'junkbarrel': 10, 'ship_fairyrm_lamps_01': 10}
+EXPONENT = {'barreljunk': 10, 'junkbarrel': 10, 'ship_fairyrm_lamps_01': 10, 'troll_box_gears': 10}
 
 # File name of the diffuse texture -> which texels are metal: all, the grey ones, the golden ones, or painted armour:
 # all but what is pale, as bone and cloth, or the dark ones: bombs, not their fuses and signs.
@@ -185,6 +185,11 @@ METAL.update({
     'junkbarrel': [((0, 0, 1, .075), 'all')],
     # The bowls on chains in the fairy's room, not the candles in them.
     'ship_fairyrm_lamps_01': [((0, 0, 1, .4), 'all'), ((.33, .4, 1, .62), 'all'), ((0, .62, 1, 1), 'all')],
+    # A crate of gears: its frame and the gears, not the wood in the frame.
+    'troll_box_gears': [((0, 0, .585, .115), 'all'), ((0, .115, .127, .528), 'all'), ((.455, .115, .585, .528), 'all'),
+                        ((0, .528, .585, .64), 'all'), ((.595, .215, 1, .64), 'all'), ((0, .64, 1, 1), 'all')],
+    # The cups and saucers of the Mabu, painted in a corner of their cupboard.
+    'mabu_hutch': [((0, 0, .088, .145), 'all')],
     # Sprocket's tank, not herself in it.
     'steampunk_tankl3_diffuse': [((0, .22, .65, 1), 'all'), ((.65, .43, 1, 1), 'all')],
 })

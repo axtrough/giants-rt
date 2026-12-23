@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -25,6 +26,7 @@ class LevelView {
   struct Found {
     const Seen* seen = nullptr;  // the first with that matrix; null: no meshes at all
     bool sure = false;  // it is one of the level's
+    const Seen* sky = nullptr;  // if not sure: one of the sky's, which is turned as the level is
   };
 
   Found Find(const std::vector<Seen>& meshes, bool whole) {
@@ -41,9 +43,20 @@ class LevelView {
       level_.clear();
       for (const Seen& seen : meshes) if (!seen.sky && seen.view == best->first) level_.insert(seen.mesh);
     }
-    return {best->second.first, whole || best->second.count[0] > 0};
+    Found found = {best->second.first, whole || best->second.count[0] > 0};
+    const auto sky = std::max_element(votes.begin(), votes.end(), [](const auto& a, const auto& b) { return a.second.count[2] < b.second.count[2]; });
+    if (!sky->second.count[2]) return found;
+    // Whether it is turned as the level is shows where that is known: some skies may turn by themselves.
+    if (found.sure) {
+      sky_turned_alike_ = true;
+      for (int i = 0; i < 11; ++i) sky_turned_alike_ &= i % 4 == 3 || std::fabs(sky->first[i] - best->first[i]) < 1e-3f;
+    } else if (sky_turned_alike_) {
+      found.sky = sky->second.first;
+    }
+    return found;
   }
 
  private:
   std::set<Key> level_;
+  bool sky_turned_alike_ = false;
 };

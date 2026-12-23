@@ -1259,11 +1259,21 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 
 - **Seen live, two starts:** new textures share pieces of memory. The slow pictures when the first portal opens took 32 to 67 ms;
   before, 123, 182 and 229 ms.
-- **Built, not seen yet:** the first portal with Thumpback had a black background and no hind leg: a black sheet of the glow mask was
-  painted into the scene. It is there in the four saved scenes of it and not in a good one.
-- **Built, not seen yet:** two of the three lamps in Flynn's cabin were grey, the third white; all are red in the original. The rule
-  for the domes of Arkus had taken them for domes, and the third one's shine was lit by the lamp itself.
-- **Not checked:** the carnival and the other levels with glowing meshes above 0.7 since that change.
+- **Seen live:** the first portal with Thumpback is whole, with its blue background. A black sheet of the glow mask had been painted
+  into the scene.
+- **Seen live:** the three lamps in Flynn's cabin are red again, with a bright middle, and so is the ceiling. The ship flies in that
+  film and has a matrix of its own, so its lamps no longer counted as the level's; one bulb was white because it shares its texture
+  with metal and had the sun's glint. The golden lamps in the last castle are gold now, not white (in replay).
+- **Seen live:** a white bar on a tower behind the cabin's window is gone. The renderer had never left out the back sides of
+  triangles, though most meshes ask for it; the bar was the back of a one centimetre square 24 cm before the camera. In the cabin the
+  overlay read 82 pictures a second in the one run before and 160 and 163 in the two after. 22 saved scenes compared: only see-through
+  things changed, whose back sides no longer show through.
+- **Measured live:** while the ship flies nothing of the level is in the picture, and the camera was guessed from the ship. That turned
+  the sky by 0.5 to 3 pixels too much or too little in each picture, which FSR and frame generation take for motion. The sky's own
+  matrix has the true turn: 0.01 pixels now. The owner had seen the ship tremble; whether that is gone has to be seen on their screen.
+- **Seen live:** the crate of scrap on the deck (gears and frame, not the wood) and the cups on the table are metal.
+- **Not looked into:** about every half second to three seconds of that film the game draws a whole frame for the renderer, which takes
+  it some 20 ms instead of 8.
 
 **2026-12-23, evening: the portal, slow pictures, developer page.**
 

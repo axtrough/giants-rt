@@ -200,7 +200,7 @@ cbuffer Draw : register(b0) {
   uint figure;  // 1: a character or loose thing, lit by the game's lamps and not by its baked light, see Lifted
   uint far_sky;  // 1: a part of the sky
   float4 lamp_colors[3], to_lamps[3], lamp_ambient;
-  float4 glow_tint;  // the colour of the lamp's light
+  float4 glow_tint;  // the colour of the lamp's light; w: how white its middle is
 };
 // Direct3D 9 rules: zero times anything is zero. It is, since nothing here is without end or no number: the translator
 // bounds what divisions, roots and logarithms give, put_floats the constants. Asking each time costs five times as much.
@@ -652,11 +652,12 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     // What glows does not get dark in the shade: its own colour, not washed out to white. The 0.2 of coins is only for
     // their shimmer. What is white, as an eyeball, only half: it would lose its shape. Not the part of a paint that is
     // known to glow, as Hex's eyes.
-    const float3 lit = Fetch(0, v.values[0].xy).rgb * 2 * glow_tint.rgb;
-    const float most = max(lit.r, max(lit.g, lit.b)), pale = much > least_glow ? 0 : min(lit.r, min(lit.g, lit.b)) / max(most, 1e-3);
+    const float core = glow_tint.w * pow(saturate(dot(n, e)), 2);
+    const float3 lit = Fetch(0, v.values[0].xy).rgb * 2 * lerp(glow_tint.rgb, 1, core);
+    const float most = max(lit.r, max(lit.g, lit.b)), pale = much > least_glow || core > 0 ? 0 : min(lit.r, min(lit.g, lit.b)) / max(most, 1e-3);
     // A lamp does not light itself: gold ones were white in their own light. Darker toward its rim, or it would be flat.
     const bool lamp_itself = least_glow >= 1 && !figure;
-    if (lamp_itself) shaped = 0.3 + 0.6 * saturate(dot(n, e));
+    if (lamp_itself) shaped = lerp(0.3 + 0.6 * saturate(dot(n, e)), 2.4, core);
     o[0].rgb = max(lamp_itself ? 0 : o[0].rgb, lit / max(most / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much) * (1 - 0.5 * pale * pale) * shaped);
   }
 #ifdef WRITES_DEPTH
@@ -990,7 +991,7 @@ struct Constants {
   uint32_t relief_slot = 0, figure = 0;
   uint32_t far_sky = 0;
   float lamp_colors[3][4] = {}, to_lamps[3][4] = {}, lamp_ambient[4] = {};
-  float glow_tint[4] = {1, 1, 1, 1};
+  float glow_tint[4] = {1, 1, 1, 0};
 };
 
 // How bright the traced light is beside the game's paint, in linear units.
@@ -2637,7 +2638,9 @@ void Renderer::WarmPipelines() {
     }
     if (!vertex->code || !pixel->code) continue;
     CapturedDraw like = {};
-    like.depth_control = uint32_t(parts[0]);
+    like.depth_control = uint32_t(parts[0]) & 0x76;
+    like.mode_control = uint32_t(parts[0]) >> 8;
+    like.index_data = {0};  // a mesh's, see DepthState
     like.blend_control = uint32_t(parts[1]);
     like.color_mask = uint32_t(parts[2]);
     Pipeline(like, *vertex, *pixel, Output(parts[3]));
@@ -2714,12 +2717,20 @@ const Renderer::Shader& Renderer::Finished(uint64_t key, Stage stage) {
   return shader;
 }
 
+// How a draw tests depth and, in the bits above, which sides of its triangles the game leaves out: bit 8 the front, 9 the
+// back, 10 set where the front turns clockwise. Not for what has no indices: rectangles and sprites, whose triangles are
+// ours and turn either way. Nor for the sky, which is painted mirrored too, for the light: see where kSkyTarget is drawn.
+uint32_t DepthState(const CapturedDraw& draw) {
+  return (draw.depth_control & 0x76) | (draw.index_data.empty() || draw.depth_offset > kSkyDepth ? 0 : (draw.mode_control & 7) << 8);
+}
+
 ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& vertex,
                                         const Shader& pixel, Output output) {
   const bool color = output == Output::kColor || output == Output::kColorSeen, alone = output == Output::kDepth;
   const bool seen = output == Output::kColorSeen || output == Output::kNormalsSeen;
   // What has normals to write has depth too, even where the game leaves it out.
-  const uint32_t depth = seen ? 0x22 : (draw.depth_control & (output == Output::kMotion ? 0x72 : 0x76)) | (output == Output::kNormals ? 4 : 0),
+  const uint32_t sides = DepthState(draw) & 0x700,
+                 depth = sides | (seen ? 0x22 : (draw.depth_control & (output == Output::kMotion ? 0x72 : 0x76)) | (output == Output::kNormals ? 4 : 0)),
                  blend = color ? draw.blend_control & 0x1FFF1FFF : 0x00010001,
                  mask = color ? draw.color_mask & 15 : alone ? 32 : output == Output::kMotion ? 16 : 31;
   auto [it, added] = pipelines_.try_emplace({depth, blend, mask, vertex.number, alone ? SIZE_MAX : pixel.number});
@@ -2732,7 +2743,7 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
     return nullptr;
   };
   if (!added) return made();
-  const PipelineParts parts = {draw.depth_control & 0x76u, draw.blend_control & 0x1FFF1FFFu, draw.color_mask & 15u,
+  const PipelineParts parts = {DepthState(draw), draw.blend_control & 0x1FFF1FFFu, draw.color_mask & 15u,
                                uint64_t(output), vertex.key, pixel.key};
   if (const auto path = KnownPipelines(); known_pipelines_.insert(parts).second && !path.empty()) {
     if (FILE* file = _wfopen(path.c_str(), L"ab")) {
@@ -2757,7 +2768,9 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
   desc.BlendState.RenderTarget[1].RenderTargetWriteMask = 15;
   desc.SampleMask = UINT_MAX;
   desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-  desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+  // D3D12 can leave out one side only; what leaves out both is not there at all, and nothing seen does so.
+  desc.RasterizerState.CullMode = sides & 0x200 ? D3D12_CULL_MODE_BACK : sides & 0x100 ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_NONE;
+  desc.RasterizerState.FrontCounterClockwise = !(sides & 0x400);
   desc.RasterizerState.DepthClipEnable = TRUE;
   desc.DepthStencilState.DepthEnable = (depth >> 1) & 1;
   desc.DepthStencilState.DepthWriteMask =
@@ -3692,6 +3705,15 @@ void Renderer::Render(CapturedFrame& frame) {
         Multiply(model_from_view, found.seen->view.data(), then_from_now);
         Multiply(old_view_from_world_, then_from_now, view_from_world);
       }
+      // What is there most may fly and rock itself, as that ship does in the opening film: it turned the sky by some
+      // pixels a frame, and the ship trembled before it. The sky has the camera's true turn, only not its place.
+      if (float world_from_view[16]; found.sky && Invert(view_from_world, world_from_view)) {
+        std::copy_n(found.sky->view.begin(), 12, view_from_world);
+        for (int k = 0; k < 3; ++k) {
+          view_from_world[12 + k] = 0;
+          for (int row = 0; row < 3; ++row) view_from_world[12 + k] -= world_from_view[12 + row] * view_from_world[row * 4 + k];
+        }
+      }
       // The main lamp shines from below in the village and at the giant robot, where only figures ever see it: as the
       // sun it would light nothing. At least 20 degrees above the ground, from the same side.
       constexpr float kLowest = 0.34f;
@@ -4091,7 +4113,7 @@ void Renderer::Render(CapturedFrame& frame) {
   size_t stand_ins = 0;
   for (CapturedDraw& draw : frame.draws) {
     if (!lights.found || !in_scene(draw) || glows(draw)) continue;
-    const std::array<uint32_t, 3> state = {draw.depth_control & 0x76, draw.blend_control & 0x1FFF1FFF, draw.color_mask & 15};
+    const std::array<uint32_t, 3> state = {DepthState(draw), draw.blend_control & 0x1FFF1FFF, draw.color_mask & 15};
     LookKey& key = look_keys[&draw - frame.draws.data()];
     key = {ShaderKey(draw.vertex_shader, kVertex, draw.booleans), ShaderKey(draw.pixel_shader, kPixel, draw.booleans), state[0], state[1], state[2]};
     const std::array<uint32_t, 3> mesh = mesh_of(draw);
@@ -4289,15 +4311,16 @@ void Renderer::Render(CapturedFrame& frame) {
       const auto& around = BakedAround(frame, draw);
       return std::max({around[0], around[1], around[2]}) > 2 * std::min({around[0], around[1], around[2]});
     };
-    const bool dome = constants.traced && level && !colored && pixel.lights >= 0 && !pixel.lit && strength > 0 && !house_lamp &&
-                      !(strength > 0.7f && colors_around());
+    const bool colored_lamp = constants.traced && !skinned && !colored && !house_lamp && strength > 0.7f && colors_around();
+    const bool dome = constants.traced && level && !colored && pixel.lights >= 0 && !pixel.lit && strength > 0 && !house_lamp && !colored_lamp;
     if (dome) constants.traced = 0;
     const Maps* const painted = contents[0] && !glow && !over && opaque ? &MapsOf(contents[0]) : nullptr;
     if (painted && !painted->parts.texels.empty()) constants.glow_slot = painted->slot;
     // A whole body that glows a little, as Sunburn's, is not a lamp as small eyes are: its paint would be all yellow.
     if (painted && constants.traced) constants.least_glow = strength * (skinned && draw.vertex_count > 1000 ? 0.6f : 1.0f);
     // A lamp of the level, as the red ones in Flynn's cabin, whose paint is white.
-    const bool level_lamp = level && !skinned && !constants.figure && !house_lamp && strength > 0.7f && painted && constants.traced;
+    // The ship of the opening film flies, so its cabin has a matrix of its own.
+    const bool level_lamp = (level || colored_lamp) && !skinned && !constants.figure && !house_lamp && strength > 0.7f && painted && constants.traced;
     if (level_lamp) {
       const auto& baked = BakedAround(frame, draw);
       // In the colour of its material: the gold ones of the last castle were white.
@@ -4305,7 +4328,9 @@ void Renderer::Render(CapturedFrame& frame) {
       for (int k = 0; k < 3; ++k) color[k] = baked[k] * (pixel.tint < 0 ? 1 : constant(draw, pixel.tint * 4 + k));
       const float most = std::max({color[0], color[1], color[2], 1e-3f});
       for (int k = 0; k < 3; ++k) constants.glow_tint[k] = color[k] / most;
-      constants.least_glow = 1;  // it does not light itself: the shine on one of the cabin's three was white
+      constants.least_glow = 1;  // it does not light itself
+      if (colored_lamp) constants.glow_tint[3] = 0.6f;  // as bright as in the game: red only at its rim
+      constants.shiny = 0;  // its paint is that of the metal around it: the sun's glint made one of the cabin's three white
     }
     for (int i = 0; i < 2; ++i) {
       // A layer: its diffuse texture in sampler 0 or 1, its normal map in 4 or 8.
@@ -4320,7 +4345,7 @@ void Renderer::Render(CapturedFrame& frame) {
       }
       // The map knows better than the ball: the same one lights Chop Chop's armour and Tree Rex's bark, and that of
       // wet skin is on Bouncer's finger guns too.
-      if (!i && maps.metal > 0.02f && opaque && solid && constants.traced && constants.shiny != 1 && constants.shiny != 3) {
+      if (!i && !level_lamp && maps.metal > 0.02f && opaque && solid && constants.traced && constants.shiny != 1 && constants.shiny != 3) {
         constants.water = 3;
         if (contents[3]) constants.shiny = 2;
       }

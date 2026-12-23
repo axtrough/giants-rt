@@ -24,6 +24,18 @@ int main() {
   good &= found.seen && found.seen->view == turned(3) && found.sure;
   found = view.Find(ship, false);  // nothing of the level in the picture
   good &= found.seen && found.seen->view == turned(5) && !found.sure;
+  good &= !found.sky;  // no sky in it
+  // The sky is turned as the level in one frame: it is to be trusted in the next, where only the ship is there.
+  std::vector<LevelView::Seen> open = {{{7, 10, 0, 30}, turned(3), false}, {{2000, 4, 0, 6}, turned(3), true}};
+  open[1].view[12] = 9;  // its place does not count
+  ship.push_back({{2000, 4, 0, 6}, turned(6), true});
+  good &= !view.Find(ship, false).sky;
+  good &= view.Find(open, false).sure;
+  found = view.Find(ship, false);
+  good &= found.seen->view == turned(5) && !found.sure && found.sky && found.sky->view == turned(6);
+  open[1].view = turned(8);  // one that turns by itself
+  view.Find(open, false);
+  good &= !view.Find(ship, false).sky;
   std::puts(good ? "ok" : "FAILED");
   return good ? 0 : 1;
 }

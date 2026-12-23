@@ -228,6 +228,10 @@ applies with type 1.
     changed or a whole frame did not draw it: dropping them all made the cave stand still for 0.4 s every other second.
   - The shade goes in before the shader's own fog, or the fog darkens too.
   - `native_renderer_view=4` shows the light on white, `5` where rays meet the surfaces drawn (yellow: right).
+  - Back sides are left out where the game asks for it (`DepthState`), which is most meshes. Not for the sky, which is also painted
+    mirrored on the box the rays read, nor for what has no indices, whose triangles are ours.
+  - Where nothing of the level is in the picture (`LevelView::Found::sure`) the camera's place is guessed from what is there most,
+    and its turn taken from the sky, if that was turned as the level when both were last seen.
   - Skinned meshes have an identity model matrix; they count as moving things by their bone weights.
     Their matrix is therefore the level's: they had the ground's motion until `level` asked for `!skinned` as well.
     tools/frame_replay moves figures by their matrix (`walk=`), which hid that.
@@ -569,8 +573,10 @@ the rest. The windows of house lamps have no glow in the game; they are known by
 Lamps of the level that glow by themselves, as the red ones in Flynn's cabin, have white paint and no colour in the game's data.
 Their colour is the mean of the light the artists baked into the vertices within 1 unit of them (`BakedAround`), and they give
 `kLampPower` times what they look: they are small for their room. That colour also tells such a lamp from a `dome`: around the
-lamps it is strongly red (0.58, 0.13, 0.18), around domes nearly grey. They do not light themselves (`least_glow` 1), or the game's
-shine on one of the three is white. A figure is never darker than half of what the game shows
+lamps it is strongly red (0.58, 0.13, 0.18), around domes nearly grey. They need not be the level's: in the
+opening film the ship flies, and all of it has a matrix of its own. They do not light themselves (`least_glow` 1) and are no metal
+(`shiny` 0), though their texture is that of the metal around them: the sun's glint made one of the three white. Their middle is
+nearly white, only the rim has the colour (`glow_tint.w`). A figure is never darker than half of what the game shows
 (`Lamps`), or Flynn would be a shadow in his own cabin.
 
 Rays are aimed at a ball around each lamp. The three bulbs of the cabin are one mesh, and a ball around all of them held the
