@@ -24,6 +24,11 @@
 // measured to, to wake it or let it sleep. Seen in the running game: one actor, the Skylander being played. An actor (class tfbActorInfo, vtable 0x820D83B0) has its place at +0x3C, and
 // its vtable's +108 (sub_821CA770: actor, three floats) puts it and what is attached to it elsewhere; the scripts' own
 // "teleport to" (OpTeleportTo, sub_821CD200) calls the same. Found 2026-12-23 in the code.
+//
+// The light goes with the place: a door's script fades it from outside to inside, and who is put past the door would stand
+// in a cave lit by the sun. The scripts write to the level's light objects (vtable 0x820E8980, up to 4 and 3), and
+// sub_82220430 copies those to the renderer's once a frame, each with sub_8221ED78: its r3 is the object. From +24 on nine
+// words: three colours of a byte each channel, and the angles. Nothing else writes them (watched in the running game).
 
 #include "hooks/where_hook.h"
 
@@ -40,6 +45,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -111,6 +117,10 @@ std::string g_adventure_level;
 constexpr uint32_t kActorClass = 0x820D83B0;  // tfbActorInfo's vtable
 constexpr uint32_t kActorSetPlace = 0x821CA770;
 
+constexpr uint32_t kLightClass = 0x820E8980;
+constexpr uint32_t kLightFirst = 24, kLightWords = 9;
+std::vector<uint32_t> g_lights;  // the level's light objects in the game's order, as of the last frame; the game's thread only
+
 enum class Wish { kNone, kSave, kGo };
 std::atomic<Wish> g_wish{Wish::kNone};
 std::filesystem::path g_places;  // set before the game runs
@@ -175,6 +185,9 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
       std::ofstream out(fresh, std::ios::trunc);
       out.precision(9);
       out << at[0] << ' ' << at[1] << ' ' << at[2] << '\n';
+      for (const uint32_t light : g_lights) {
+        for (uint32_t k = 0; k < kLightWords; ++k) out << Load32(base, light + kLightFirst + 4 * k) << (k + 1 < kLightWords ? ' ' : '\n');
+      }
       out.flush();
       written = out.good();
     }
@@ -194,6 +207,13 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
   }
   float from[3];
   for (int c = 0; c < 3; ++c) from[c] = LoadFloat(base, actor + kPlayerPosition + 4 * c);
+  // Places saved before 2026-12-23 have no light: it stays as it is.
+  std::vector<uint32_t> words_of_lights;
+  for (uint32_t word; in >> word;) words_of_lights.push_back(word);
+  const bool lights = !g_lights.empty() && words_of_lights.size() == g_lights.size() * kLightWords;
+  for (size_t i = 0; lights && i < words_of_lights.size(); ++i) {
+    rex::memory::store_and_swap<uint32_t>(base + g_lights[i / kLightWords] + kLightFirst + 4 * (i % kLightWords), words_of_lights[i]);
+  }
   const PPCContext before = ctx;
   ctx.r1.u64 -= 160;
   const uint32_t words = ctx.r1.u32 + 128;
@@ -202,8 +222,8 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
   ctx.r4.u64 = words;
   __imp__sub_821CA770(ctx, base);
   ctx = before;
-  REXLOG_INFO("Saved place: {} from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f}", level, from[0], from[1], from[2], at[0],
-              at[1], at[2]);
+  REXLOG_INFO("Saved place: {} from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f}, {}", level, from[0], from[1], from[2], at[0],
+              at[1], at[2], lights ? "with its light" : "the light as it was");
   std::memcpy(g_put, at, sizeof(g_put));
   g_put_frames = 10;
   skylanders::PostPortalToast("Back at your saved place.", "Zur\xC3\xBC" "ck am gespeicherten Ort.");
@@ -315,4 +335,17 @@ REX_HOOK_RAW(sub_821E93F8) {
     }
   }
   __imp__sub_821E93F8(ctx, base);
+}
+
+extern "C" void __imp__sub_82220430(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_8221ED78(PPCContext& __restrict ctx, uint8_t* base);
+
+REX_HOOK_RAW(sub_82220430) {
+  g_lights.clear();
+  __imp__sub_82220430(ctx, base);
+}
+
+REX_HOOK_RAW(sub_8221ED78) {
+  if (Load32(base, ctx.r3.u32) == kLightClass) g_lights.push_back(ctx.r3.u32);
+  __imp__sub_8221ED78(ctx, base);
 }

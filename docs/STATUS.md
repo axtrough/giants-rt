@@ -1257,6 +1257,14 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Different from the original:** the pools are softer and a little darker in the middle, and what lies between them is lighter.
 - **Not checked:** rooms of other levels.
 
+**2026-12-23, midday: F9 brings the light along.**
+
+- **Seen live, in both renderers:** a place saved in the crystal cave, then a fresh start of the game and F9 from the ship: the cave
+  is lit as a cave, with the light values it has through its door. Back out to a place on the ship: the sun is there. Through the
+  door afterwards: the light still changes as it should. Places saved before today have no light in their file and work as before.
+- **Known:** the camera is the scripts' own and starts from where it was, so it may look from another side until the next door.
+- **Not checked:** saving during the second in which a door fades the light.
+
 **Later that night: the crystal cave.**
 
 - **Seen live, right now:** the cave has the pools of lamp light its artists baked, now ray traced, so figures throw shadows from
