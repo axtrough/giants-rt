@@ -1240,14 +1240,22 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Open:** Flynn's deck is darker than the original's; coin bags with Ray Regeneration; the replay program crashed once in some 40
   runs of the same scene, never the game.
 
-### 2026-12-23, midday: the world's own matrix
+**2026-12-23, midday: the world's own matrix.**
 
 - **Black flashes after breaking things, fixed and seen live.** The level's meshes share one matrix, and the renderer took the
   one most meshes have. Close to a wall a bolt in three parts, or on the deck Flynn's ship, has more: for as long as that lasted the
   level counted as moving, its lamps hung in the wrong place and its motion was wrong. The renderer now remembers which meshes are
   the level's from the frames that have all of it (406 of them, the next most 72) and only those vote (`src/hooks/level_view.h`,
-  test `tools/frame_replay/level_view_test.cpp`). In 98 saved scenes they always agree on one matrix.
+  test `tools/frame_replay/level_view_test.cpp`). In the saved scenes they always agree on one matrix; in one none of them is in the picture.
 - Checked live: the same fight in the cave (0.9 s black before, none now), a walk on the deck. No other level.
+
+**2026-12-23, midday: rooms lit by their own lamps.**
+
+- **Seen live beside the original, in three rooms of Junkyard Isles:** the house has the warm pools of light its artists baked, now
+  ray traced, the room with the fireplace has brown planks, and the crystal cave has its golden pool and a shadow under the figure.
+  250 to 281 pictures a second with frame generation, 150 to 177 from the game.
+- **Different from the original:** the pools are softer and a little darker in the middle, and what lies between them is lighter.
+- **Not checked:** rooms of other levels.
 
 **Later that night: the crystal cave.**
 

@@ -1459,12 +1459,13 @@ class Renderer {
   const std::array<float, 3>& BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp);
   std::map<uint64_t, std::array<float, 3>> baked_around_;  // by the lamp's vertices
   std::map<uint64_t, int> baked_asked_;
-  // The lamps a cave's artists lit it with, as rays need them: a small ball each, that no picture shows but mirrors.
+  // The lamps a cave's artists lit it with, as rays need them: a small panel each, that no picture shows but mirrors, with a
+  // dark lid, as they shine down only.
   void AddHiddenLamps(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16], float inside);
   std::vector<BakedLamp> hidden_lamps_;
   std::future<std::vector<BakedLamp>> finding_lamps_;
   std::array<float, 3> lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
-  CapturedDraw bulb_;
+  CapturedDraw panel_, lid_;
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
                 UINT swizzle = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
   void HandOver();
@@ -2890,37 +2891,37 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
         const uint32_t packed = Load32(vertex + normal_at);  // three signed 10-bit numbers
         for (int k = 0; k < 3; ++k) point.normal[k] = float(int32_t(packed << (22 - 10 * k)) >> 22) / 511;
         for (int k = 0; k < 3; ++k) point.light[k] = std::pow(vertex[color_at + 1 + k] / 255.0f, 2.2f);
+        for (int k = 0; k < 3; ++k) point.cut[k] = point.light[k] > 0.98f;
         points.push_back(point);
       }
     }
     finding_lamps_ = std::async(std::launch::async, FindBakedLamps, std::move(points));
   }
   if (hidden_lamps_.empty()) return;
-  if (bulb_.vertex_data.empty()) {  // eight sides
-    constexpr float kCorners[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  if (panel_.vertex_data.empty()) {
+    constexpr float kCorners[8][3] = {{1, 0, 0}, {0, 0, 1}, {-1, 0, 0}, {0, 0, -1}, {1.1f, 0.1f, 0}, {0, 0.1f, 1.1f}, {-1.1f, 0.1f, 0}, {0, 0.1f, -1.1f}};
     for (const auto& corner : kCorners) for (const float one : corner) {
       const uint32_t word = _byteswap_ulong(std::bit_cast<uint32_t>(one));
-      bulb_.vertex_data.insert(bulb_.vertex_data.end(), reinterpret_cast<const uint8_t*>(&word), reinterpret_cast<const uint8_t*>(&word) + 4);
+      panel_.vertex_data.insert(panel_.vertex_data.end(), reinterpret_cast<const uint8_t*>(&word), reinterpret_cast<const uint8_t*>(&word) + 4);
     }
-    bulb_.format = {12, 0, {{2, 0, 0, 0}}};
-    for (uint16_t side = 0; side < 8; ++side) {
-      const uint16_t x = side & 1, y = 2 + (side >> 1 & 1), z = 4 + (side >> 2);
-      const bool turned = (side ^ side >> 1 ^ side >> 2) & 1;
-      bulb_.index_data.insert(bulb_.index_data.end(), {x, turned ? z : y, turned ? y : z});
-    }
-    bulb_.vertex_count = 6;
-    bulb_.first_index = 0;
-    bulb_.index_count = 24;
-    bulb_.primitive_type = 3;
-    bulb_.fetch_constants.assign(192, 0);
+    panel_.format = {12, 0, {{2, 0, 0, 0}}};
+    panel_.index_data = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    panel_.vertex_count = 8;
+    panel_.first_index = 0;
+    panel_.index_count = 6;
+    panel_.primitive_type = 3;
+    panel_.fetch_constants.assign(192, 0);
+    lid_ = panel_;
+    lid_.first_index = 6;
   }
   for (const BakedLamp& lamp : hidden_lamps_) {
-    const float world_from_bulb[16] = {kRadius, 0, 0, 0, 0, kRadius, 0, 0, 0, 0, kRadius, 0, lamp.at[0], lamp.at[1], lamp.at[2], 1};
-    float view_from_bulb[16];
-    Multiply(world_from_bulb, view_from_world, view_from_bulb);
+    const float world_from_panel[16] = {kRadius, 0, 0, 0, 0, kRadius, 0, 0, 0, 0, kRadius, 0, lamp.at[0], lamp.at[1], lamp.at[2], 1};
+    float view_from_panel[16];
+    Multiply(world_from_panel, view_from_world, view_from_panel);
     NativeShadows::Look look = {};
     for (int k = 0; k < 3; ++k) look.glow[k] = kHiddenPower * inside * lamp.light[k] / (kRadius * kRadius);
-    shadows_.AddRigid(bulb_, view_from_bulb, false, look);
+    shadows_.AddRigid(panel_, view_from_panel, false, look);
+    shadows_.AddRigid(lid_, view_from_panel, false, {});
   }
 }
 

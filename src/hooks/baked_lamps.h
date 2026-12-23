@@ -11,23 +11,25 @@
 #include <vector>
 
 struct LitPoint {
-  std::array<float, 3> at, normal, light;  // light: adds up, not as shown
+  std::array<float, 3> at, normal, light;  // light: adds up, not as shown; 1 is the most a vertex can hold
+  std::array<bool, 3> cut = {};  // there would be more
 };
 
-struct BakedLamp {
-  std::array<float, 3> at, light;  // what a surface that faces it gets from one unit away
+struct BakedLamp {  // shines down, to the side less and less, and not up
+  std::array<float, 3> at, light;  // what a surface that faces it gets from one unit below
 };
 
 inline std::vector<BakedLamp> FindBakedLamps(std::vector<LitPoint> points) {
-  constexpr float kReach = 20, kFurthest = 30;  // a lamp is fitted to what is this near, and taken off what is that near
-  constexpr size_t kMost = 8, kSample = 2000;
-  // One that explains less than half of the light around it is a guess, one this weak changes nothing.
-  constexpr float kExplains = 0.5f, kWeakest = 3;
+  constexpr float kReach = 20, kFurthest = 30, kAside = 6;  // a lamp is fitted to what is this near, and taken off what is that near
+  constexpr size_t kMost = 16, kSample = 2000, kEnough = 8;
+  // One that explains less than half of the light around it is a guess, one that lights nothing more than this changes nothing.
+  constexpr float kExplains = 0.5f, kWeakest = 0.1f;
   auto mean = [](const std::array<float, 3>& v) { return (v[0] + v[1] + v[2]) / 3; };
   auto apart = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
     return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
   };
-  // What a lamp of strength 1 there gives to a point.
+  // What a lamp of strength 1 there gives to a point. A flat one: the light on floors and walls goes better with that than
+  // with a bulb's, which gives the walls too much and the floor half.
   auto given = [](const std::array<float, 3>& lamp, const LitPoint& point) {
     float facing = 0, squared = 1e-6f;
     for (int k = 0; k < 3; ++k) {
@@ -35,7 +37,8 @@ inline std::vector<BakedLamp> FindBakedLamps(std::vector<LitPoint> points) {
       facing += d * point.normal[k];
       squared += d * d;
     }
-    return facing > 0 ? facing / std::sqrt(squared) / (squared + 1) : 0.0f;
+    const float above = lamp[1] - point.at[1];
+    return facing > 0 && above > 0 ? facing * above / squared / (squared + 1) : 0.0f;
   };
   std::vector<BakedLamp> lamps;
   if (points.size() < 100) return lamps;
@@ -71,7 +74,7 @@ inline std::vector<BakedLamp> FindBakedLamps(std::vector<LitPoint> points) {
           }
         }
         const double spread = gg - g * g / n, light_spread = ll - l[3] * l[3] / n, with = gl[3] - g * l[3] / n;
-        if (spread <= 1e-12 || light_spread <= 1e-12 || with <= 0) continue;
+        if (spread <= 1e-12 || light_spread <= 1e-6 * ll || with <= 0) continue;
         const float explains = float(with * with / (spread * light_spread));
         if (best && explains <= best->explains) continue;
         best = {explains, at, {}};
@@ -80,7 +83,34 @@ inline std::vector<BakedLamp> FindBakedLamps(std::vector<LitPoint> points) {
       if (!best) return lamps;
       center = best->at;
     }
-    if (best->explains >= kExplains && mean(best->light) >= kWeakest) lamps.push_back({best->at, best->light});
+    // Right under a lamp the light is cut off, far away there is that of other things. So how strong it is, is what most of the
+    // vertices say that are as near as can be but not cut off. Its colour is what is seen near it, whiter where it is cut off:
+    // a blue lamp whose floor the artists saw white is not to make brown planks blue.
+    float strongest = 0;
+    for (const LitPoint* point : around) strongest = std::max(strongest, given(best->at, *point));
+    std::array<float, 3> seen = {};
+    for (const LitPoint* point : around) if (given(best->at, *point) >= 0.2f * strongest) for (int k = 0; k < 3; ++k) seen[k] += point->light[k];
+    for (float near_by = 0.3f; near_by > 0.05f; near_by /= 2) {
+      std::array<std::vector<float>, 3> says;
+      std::array<float, 3> strength = {};
+      for (const LitPoint* point : around) {
+        const float much = given(best->at, *point);
+        if (much < near_by * strongest) continue;
+        for (int k = 0; k < 3; ++k) if (!point->cut[k]) says[k].push_back(point->light[k] / much);
+      }
+      if (says[0].size() < kEnough || says[1].size() < kEnough || says[2].size() < kEnough) continue;
+      for (int k = 0; k < 3; ++k) {
+        std::nth_element(says[k].begin(), says[k].begin() + says[k].size() / 2, says[k].end());
+        strength[k] = says[k][says[k].size() / 2];
+      }
+      for (int k = 0; k < 3; ++k) best->light[k] = seen[k] * mean(strength) / std::max(mean(seen), 1e-6f);
+      break;
+    }
+    if (best->explains < kExplains || mean(best->light) * strongest < kWeakest) {  // something else lit this place: look elsewhere
+      for (LitPoint& point : points) if (apart(point.at, peak) < kAside * kAside) point.light = {};
+      continue;
+    }
+    lamps.push_back({best->at, best->light});
     for (LitPoint& point : points) {
       if (apart(point.at, best->at) > kFurthest * kFurthest) continue;
       const float much = given(best->at, point);
