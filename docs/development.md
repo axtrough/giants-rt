@@ -172,6 +172,10 @@ timeline (`PrintWindow`, so other windows in front don't matter):
     just scripted -OutDir logs\shots -Shots "wait 50; shot card; full card_big" `
         -GameArgs "--user_data_root=C:\path\to\test-userdata --input_script=card.txt --portal_mode=software"
 
+`tools/play/play.py` plays step by step instead of on a timeline: start the game on copies of the saves, send some lines, look
+at the picture, send the next ones. It has a list of its commands at its top. The copies, the log and the pictures are in the
+gitignored `out/play`.
+
 ### Graphics debugging with RenderDoc
 
 For rendering bugs that only one render target path shows (RTV vs ROV), compare RenderDoc captures

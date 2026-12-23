@@ -491,18 +491,20 @@ void NativeShadows::AddCaster(const Mesh& mesh, const float view_from_model[16])
   casters_.back().glow_slot = mesh.look.glow_slot;
   casters_.back().least_glow = mesh.look.least_glow;
   if (mesh.look.glow[0] + mesh.look.glow[1] + mesh.look.glow[2] > 0) {
-    std::array<float, 4> ball = {view_from_model[12], view_from_model[13], view_from_model[14], 0};
-    for (int i = 0; i < 3; ++i) {
-      const float* axis = view_from_model + i * 4;
-      const float middle = (mesh.low[i] + mesh.high[i]) / 2, half = (mesh.high[i] - mesh.low[i]) / 2;
-      for (int k = 0; k < 3; ++k) ball[k] += axis[k] * middle;
-      ball[3] += half * half * (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
-    }
-    ball[3] = std::sqrt(ball[3]);
     // Cracks and other glowing parts are about a sixteenth of their mesh.
     const float share = mesh.look.cut < 0 || mesh.look.glow_slot ? 1 / 16.0f : 1;
     const float glow[3] = {mesh.look.glow[0] * share, mesh.look.glow[1] * share, mesh.look.glow[2] * share};
-    AddLamp(ball, glow);
+    for (const auto& box : mesh.pieces) {
+      std::array<float, 4> ball = {view_from_model[12], view_from_model[13], view_from_model[14], 0};
+      for (int i = 0; i < 3; ++i) {
+        const float* axis = view_from_model + i * 4;
+        const float middle = (box[i] + box[i + 3]) / 2, half = (box[i + 3] - box[i]) / 2;
+        for (int k = 0; k < 3; ++k) ball[k] += axis[k] * middle;
+        ball[3] += half * half * (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+      }
+      ball[3] = std::sqrt(ball[3]);
+      AddLamp(ball, glow);
+    }
   }
 }
 
@@ -553,6 +555,37 @@ void NativeShadows::AddLevel(const float view_from_world[16]) {
   for (const auto& [key, mesh] : meshes_) {
     if (mesh->level && !mesh->merged) AddInstance(*mesh, view_from_world, kLevelMask);
   }
+}
+
+// The boxes of the parts of a mesh that don't touch: one around all bulbs of a room would be the room, and no ray could aim
+// at it. More than eight: the whole.
+static std::vector<std::array<float, 6>> Pieces(const std::vector<uint16_t>& indices, const std::vector<float>& positions) {
+  std::vector<uint32_t> first(positions.size() / 3);  // of the vertices that belong together
+  auto root = [&](uint32_t i) {
+    while (first[i] != i) i = first[i] = first[first[i]];
+    return i;
+  };
+  std::map<std::array<float, 3>, uint32_t> at;  // seams have a vertex for each side
+  for (uint32_t i = 0; i < first.size(); ++i) first[i] = at.try_emplace({positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]}, i).first->second;
+  for (size_t i = 0; i + 3 <= indices.size(); i += 3) {
+    first[root(indices[i + 1])] = root(indices[i]);
+    first[root(indices[i + 2])] = root(indices[i]);
+  }
+  constexpr std::array<float, 6> kNone = {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
+  std::map<uint32_t, std::array<float, 6>> boxes;
+  std::array<float, 6> whole = kNone;
+  for (const uint16_t index : indices) {
+    for (auto* box : {&boxes.try_emplace(root(index), kNone).first->second, &whole}) {
+      for (int k = 0; k < 3; ++k) {
+        (*box)[k] = std::min((*box)[k], positions[index * 3 + k]);
+        (*box)[k + 3] = std::max((*box)[k + 3], positions[index * 3 + k]);
+      }
+    }
+  }
+  if (boxes.size() > 8) return {whole};
+  std::vector<std::array<float, 6>> pieces;
+  for (const auto& [i, box] : boxes) pieces.push_back(box);
+  return pieces;
 }
 
 void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_model[16], bool level,
@@ -616,6 +649,14 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
   if (level) mesh->level_frame = frame_;
   if (level && !mesh->level) last_new_ = frame_;
   mesh->look = look;
+  if (mesh->pieces.empty() && look.glow[0] + look.glow[1] + look.glow[2] > 0) {
+    std::vector<float> positions(size_t(draw.vertex_count) * 3);
+    const size_t offset = draw.format.Offset(*position, draw.vertex_count), stride = draw.format.Stride(*position);
+    for (size_t i = 0; i < positions.size(); ++i) positions[i] = std::bit_cast<float>(Load32(&draw.vertex_data[offset + i / 3 * stride + i % 3 * 4]));
+    // Of cracks and painted lights only a part of the mesh glows: the whole.
+    if (look.cut < 0 || look.glow_slot || draw.vertex_count > 4096) mesh->pieces = {{mesh->low[0], mesh->low[1], mesh->low[2], mesh->high[0], mesh->high[1], mesh->high[2]}};
+    else mesh->pieces = Pieces(Triangles(draw), positions);
+  }
   mesh->last_frame = frame_;
   mesh->level |= level;
   ++(level ? level_drawn_ : moving_);

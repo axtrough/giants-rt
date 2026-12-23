@@ -95,23 +95,24 @@ for _kind, _names in {
         ship_pipevalvehandle_01 ship_porthole_01 ship_propeller_bow_01 ship_propeller_masthead ship_propeller_tailprop_01
         ship_propeller_tailpropblade_01 ship_railmainback_01 ship_rivet_01 ship_rustypipe_01 ship_stormwindow_01
         ship_towerint_cntrlpnlbase_01 ship_towerint_floor_01 ship_towerint_floorcntr_01 ship_ventdetailred_01 stainless_metal
-        start_area_metal_post steampunk_tankl3_diffuse steampunk_turretl1_diffuse steampunk_turretl2_diffuse steel_support
+        start_area_metal_post steampunk_turretl1_diffuse steampunk_turretl2_diffuse steel_support
         suitofarmor_diffuse tank_02 tech_slicer_blade toy_anvil_portal_01 toy_cannon toy_shield_01 treasure_coinhole_c
         treasure_smallcoin troll_bolt_new troll_coin_gold troll_coin_silver_new troll_pipe_stack01 trophy_silver_new
-        vfx_turret_ball_outer water_area_metal waterdragon2_tank_diffuse whale_armor_l1 whale_chain
+        vfx_turret_ball_outer water_area_metal waterdragon2_tank_diffuse whale_chain
         ao_spearheadupgrade1_diffuse dinorangarmorupgrade_new eagleweapon_diffuse eagleweapon_diffuse_lgnd
         eagleweapon_l2_diffuse eagleweapon_l2_diffuse_lgnd eagleweapon_l3_diffuse eagleweapon_l3_diffuse_lgnd elfheavyshield_b
         elfnear_armor elves_coin_copper_c flameknightweapons flameknightweapons_lgnd giantfire_armor_diffuse
         giantmagic_swordl1_diffuse_alt giantmagic_swordl2_diffuse giantmagic_swordl3_diffuse grillgruntcolor_weapona1_diffuse
         grillgruntweapon_v3 icevalkyrie_helmetl2 icevalkyrie_helmetl2_lgnd spyrojr_armor_diffuse steampunkattachment_diffuse
-        steampunkwrench_diffuse teethhelmet_color''',
+        steampunkwrench_diffuse teethhelmet_color
+        steampunkwrench_l2_diffuse undeadriderweaphon_diffuse undeadriderweaphonl1_diffuse whale_weapon_diffuse golden_cheat_coin''',
     'dark': 'bomb bomb_red bomb_ball',
     'armor': '''
         pandoranguard pandoranguard_diffuse pandoranguardlegendary flameknightcolor_lgnd flameknightcolor_new
         cyclopsnear2_armor ship_propeller_wingprop_01 ship_fin_01''',
     'grey': '''
         barrel barrel_top_blue barrel_top_green barrel_top_yellow barrel_explo dynamitebarrel_diffuse metal_bridge_01 hammer
-        hat_minion_kight_helm giantmagic_swordl1_diffuse clock_ship chest_gear
+        hat_minion_kight_helm clock_ship chest_gear
         ship_crane_01 ship_wheel_01 rigging_block titanlife_armorl3_diffuse''',
     'gold': 'crown_c rotating_platform_gear shipwheel barreltop airship_music_player',
 }.items():
@@ -140,6 +141,45 @@ METAL.update({
         (0, .665, .36, .785), (.1, .785, .36, 1), (.38, .94, .52, 1), (.52, .85, .84, 1), (.835, .59, 1, 1))],
     # Bouncer: his finger guns, not the rubber of his wheel.
     'robogiant2_att_weel_diffuse': [((.05, 0, .65, .42), 'all')],
+    # Dino-Rang: the golden edges and plates of his armour, not the leather and the scales.
+    'dinorang_diffuse': [(box, 'gold') for box in (
+        (0, 0, .48, .05), (.46, 0, .86, .2), (.05, .19, .4, .235), (.37, .15, .5, .27), (.12, .22, .31, .31),
+        (.12, .385, .23, .53), (.08, .5, .26, .62))],
+    # Gill Grunt: the brass of his harpoon gun, its gauge and the buckles.
+    'gillgrunt_diffuse': [((.19, 0, .215, .23), 'all'), ((.25, .06, .42, .1), 'all'), ((.28, .16, .4, .25), 'gold'),
+                          ((.41, .15, .53, .27), 'all'), ((.54, .12, .65, .17), 'gold'), ((.52, .17, .64, .25), 'all'),
+                          ((.56, .36, .63, .42), 'grey'), ((.8, .63, .87, .69), 'grey'), ((.11, .36, .17, .42), 'grey')],
+    'grillgruntweapon_v2': [((.68, .2, 1, .9), 'all')],
+    # Wham-Shell: the golden edges of his shell.
+    'crustbuckler_diffuse': [((.17, .07, .43, .29), 'gold'), ((0, .48, .29, 1), 'gold'), ((.72, .34, .86, .62), 'gold')],
+    # Lightning Rod: his belt.
+    'stormgiant_diffuse': [((.4, 0, .98, .12), 'gold')],
+    # Stealth Elf: her blades.
+    'stealthelf_diffuse': [((.06, 0, .44, .11), 'all')],
+    'knifeupgrades': [((.37, .43, 1, 1), 'all')],
+    # Flameslinger: the fittings of his bow.
+    'firearcherweapon_01_diffuse': [((0, 0, 1, .3), 'all')],
+    'firearcherweapon_01': [((0, 0, 1, .3), 'all')],
+    # Eye Brawl: the silver of his shoulders and the golden edges.
+    'cyclopsgiant_diffuse': [((.13, .58, .35, 1), 'all'), ((.65, .58, .88, 1), 'all')] + [(box, 'gold') for box in (
+        (0, .08, .3, .36), (.7, .08, 1, .36), (.25, .2, .41, .36), (.32, .26, .68, .42), (.59, .2, .75, .36), (.02, .47, .16, .53),
+        (.85, .47, .98, .53), (.26, .46, .4, .67), (.61, .46, .75, .67), (.29, .7, .43, .87), (.6, .7, .71, .87), (.25, .88, .75, 1))],
+    # Jet-Vac, Chill, Shroomboom, Voodood, Pop Fizz: what they carry.
+    'eaglebackpack_l2_diffuse': [((.38, 0, 1, 1), 'all')],
+    'icevalkyrieshield_l2_diffuse': [((.02, .1, .47, .68), 'all'), ((.66, 0, 1, 1), 'all')],
+    'giantmagic_bottlel2_diffuse': [((0, .25, .82, 1), 'all')],
+    'earthgiant_armorl1_diffuse': [((0, .3, .34, 1), 'all'), ((.46, .38, 1, 1), 'all')],
+    'icevalkyrie_weaponl2': [((.5, 0, 1, 1), 'all')],
+    'shroomy_slingshotl2_diffuse': [((0, 0, .57, .27), 'all')],
+    'upgradeweapons_01': [((.6, 0, 1, 1), 'all')],
+    'alchemistbackpack_diffuse': [((.6, .38, 1, .78), 'gold')],
+    # Ninjini: the blades and hilts of her first swords, not the braid around the grip.
+    'giantmagic_swordl1_diffuse': [((0, 0, .335, 1), 'all'), ((.33, 0, 1, .25), 'all'), ((.33, .68, .9, 1), 'all')],
+    # Fright Rider: his later spears, not their ropes and skulls.
+    'undeadriderweaphonl2_diffuse': [((0, 0, .76, 1), 'all')],
+    'undeadriderweaphonl3_diffuse': [((0, 0, 1, .5), 'all')],
+    # Sprocket's tank, not herself in it.
+    'steampunk_tankl3_diffuse': [((0, .22, .65, 1), 'all'), ((.65, .43, 1, 1), 'all')],
 })
 
 
@@ -156,6 +196,9 @@ METALLIC = ('rim_metal', 'rimmetal', 'metalenv', 'metal_env', 'metalbot_rims', '
 
 # Those of wet or furry skin, whose contrast is that of metal.
 SKIN = {'whale_reflection', 'rimsoft3', 'spyro1', 'longgray'}
+
+# Paint without metal under a ball of METALLIC: feathers.
+FEATHERS = {'phoenixdragon_diffuse'}
 
 
 def smoothstep(low, high, x):
@@ -354,9 +397,9 @@ def make(source, target):
         packed = np.round(packed * 255).astype('u1')
         with open(os.path.join(target, key + '.gmat'), 'wb') as file:
             # "GMAT", width, height, texels from the lowest (0) to the highest (255) height, 1 if the
-            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC, 7: SKIN, 8: SHINES), then RGBA8 rows: height, roughness, metal,
+            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC, 7: SKIN, 8: SHINES, 9: FEATHERS), then RGBA8 rows: height, roughness, metal,
             # 255 less how much it glows.
-            file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, 2 if name in WATER else turned))
+            file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, 2 if name in WATER else 9 if name in FEATHERS else turned))
             file.write(packed.tobytes())
         label = name if name not in seen else f'{name}_{key[:4]}'
         seen.add(name)

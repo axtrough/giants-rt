@@ -132,6 +132,7 @@ class NativeShadows {
     bool merged = false;  // see merged_
     bool built = false, level = false;
     float low[3] = {}, high[3] = {};  // the corners of its box
+    std::vector<std::array<float, 6>> pieces;  // of what glows: the corners of the box of each
   };
   struct Thing {  // a rigid mesh outside the level's
     uint64_t mesh;  // its key

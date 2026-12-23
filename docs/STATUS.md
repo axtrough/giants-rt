@@ -1222,3 +1222,20 @@ above and docs/roadmap.md.
 - **Behind Chill's glass shield** the light belongs to the floor, not to the shield, so her shadow no longer ends at its rim.
 - **Built, not run in the game yet:** all of the above, and F5 / F9: what was taken for the player was the camera. Whether going
   back really moves the player has not been seen; the log says where they are 10 frames later.
+
+## 2026-12-23, night: played with the new tool, all 37 figures beside the original
+
+`tools/play/play.py` starts the game on copies of the saves, steers it and takes pictures. With it every figure was put on Flynn's
+deck in both renderers, and Junkyard Isles was played from the cabin through the first wall and its fights.
+
+- **Seen live, right now:** the metal of all figures; Sunburn's stripe is gone; F5 / F9 put the player back, also after a restart;
+  the red lamps light Flynn's cabin steadily; Trigger Happy's gold is golden; Sunburn is orange with a brown belly; Hex's eyes
+  shine; dust no longer ends in a hard line; Double Trouble's orb and Swarm's sting look as in the original; Bouncer and Chill
+  have their gloss.
+- **Seen in a replay only:** the violet crystals of the cave, which were washed out.
+- **Causes:** docs/native-renderer.md, "Light inside" and "Light on characters".
+- **Measured live at 2560x1440 with FSR Quality:** 107 to 121 pictures a second from the game in a fight, 230 to 241 with frame
+  generation; the slowest picture in those minutes took 14 ms. The first start after a new build compiles for up to 18 s, the
+  second start does not.
+- **Open:** Flynn's deck is darker than the original's; coin bags with Ray Regeneration; the replay program crashed once in some 40
+  runs of the same scene, never the game.

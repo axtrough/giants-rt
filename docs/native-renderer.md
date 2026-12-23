@@ -490,7 +490,8 @@ pack has for its paint (`ReliefOf`), else a relief from the brightness of the pa
 No measurable cost.
 
 - **Bush leaves** write no depth in the game but have normal maps. They count as solid here; else they show the light of what
-  is behind them.
+  is behind them. Clouds of dust have a normal map too, but no hard edge in their alpha: as solid they ended in a line
+  where they met the ground. They are kind 8 in the pixel shader, lit as the air they hang in.
 - **Layers of grass** use their own normal. With that of the solid surface under them the stones bulge through.
 
 ## Light on characters
@@ -508,7 +509,19 @@ Loose things (barrels, jars, gates, fruit) have the lamps too and are lit the sa
 shadow, which the game does not have there.
 
 What glows all over, as Hot Dog, is never darker than its paint under the game's lamps. With the bare paint as the limit its
-face was one flat red.
+face was one flat red. A whole body with a glow below 1 (Sunburn, 0.44) shows 0.6 of it, or its paint is all yellow.
+
+Metal takes the hue of its paint for the ball the game adds to it, too: gold was pale. Paint without any metal under a ball of
+metal, as Sunburn's feathers, is listed in `FEATHERS` (kind 9), else the whole figure mirrors. Mist is never brighter than its
+paint: Eye Brawl's violet was a pale pink.
+
+Of a figure's metal 0.7 of what it throws back is the game's own ball, 0.3 what one ray meets, and dark metal is lifted by 2.5
+at most. With half and 4 Bouncer was pale and flat and Chill's navy was teal.
+
+Things that move, have a shiny ball, no lamps, no normal map and bright vertex colours (`PaintedColors`: 98 to 247 of 255, baked
+shade has at most 82) shine by themselves and stay as the game paints them: the crystals of the caves, the orb of Double
+Trouble's staff, Swarm's sting. Taken for baked surfaces the crystals were washed out and the sting flashed white. The tyres
+and the propeller of Flynn's ship have the same shader, but dark colours: those are baked.
 
 ## Replays on another card
 
@@ -538,6 +551,15 @@ Rooms and caves have no roof for the camera, so a sun ray reaches everything in 
 0.37 inside against 0.73 and more outside. Below 0.6 the renderer turns the sun and the sky down (`inside`), and what glows does
 the rest. The windows of house lamps have no glow in the game; they are known by their pair of textures (`kLampPaint`,
 `kLampGloss`) and give more light than they look, because they are small.
+
+Lamps of the level that glow by themselves, as the red ones in Flynn's cabin, have white paint and no colour in the game's data.
+Their colour is the mean of the light the artists baked into the vertices within 1 unit of them (`BakedAround`), and they give
+`kLampPower` times what they look: they are small for their room. A figure is never darker than half of what the game shows
+(`Lamps`), or Flynn would be a shadow in his own cabin.
+
+Rays are aimed at a ball around each lamp. The three bulbs of the cabin are one mesh, and a ball around all of them held the
+whole ceiling, so they were met by chance only: `Remember` cuts such rare bright samples, and the red light sank within a
+second. A glowing mesh now has a ball for each of its parts that don't touch, up to eight (`Pieces`).
 
 A jump pad has two paints, and the second one shines by itself: its maps are of kind 8 (SHINES), the shader gets `cracks = -1`,
 and the light it gives is the average colour of that paint.
