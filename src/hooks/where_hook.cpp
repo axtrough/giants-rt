@@ -5,8 +5,9 @@
 // which load beside a level). The game asks for them in lower case; the names are spelled as on the
 // disc.
 //
-// The player: the static word 0x826710BC holds an object whose +0x50 points at the one with the
-// player's position at +0x3C (Trap Team's chain has the same shape). Found 2026-10-29 from memory
+// The place: the static word 0x826710BC holds an object whose +0x50 points at the one with it at
+// +0x3C (Trap Team's chain has the same shape). It is the camera's (tfbViewportInfo by the game's own
+// class names, seen 2026-12-23), some 10 to 15 from the player. Found 2026-10-29 from memory
 // snapshots on the ship of the owner's save (Level_214) while walking; the same in a fresh run and
 // in the hub's first stage. That object stays over a level change, with the old level's place while
 // the new one loads, so a new level's place counts once the player was put at the level's start (a
@@ -20,7 +21,7 @@
 //
 // Save anywhere (SavePlace, GoToSavedPlace). The players: the script system (sub_821E93F8's r3) has a list of lists of
 // actors at +8, and the first of them that is there holds the players: it is what every other actor's distance is
-// measured to, to wake it or let it sleep. An actor (class tfbActorInfo, vtable 0x820D83B0) has its place at +0x3C, and
+// measured to, to wake it or let it sleep. Seen in the running game: one actor, the Skylander being played. An actor (class tfbActorInfo, vtable 0x820D83B0) has its place at +0x3C, and
 // its vtable's +108 (sub_821CA770: actor, three floats) puts it and what is attached to it elsewhere; the scripts' own
 // "teleport to" (OpTeleportTo, sub_821CD200) calls the same. Found 2026-12-23 in the code.
 
@@ -114,10 +115,10 @@ enum class Wish { kNone, kSave, kGo };
 std::atomic<Wish> g_wish{Wish::kNone};
 std::filesystem::path g_places;  // set before the game runs
 
-// The player's actor: of the players' list the one nearest to `place`; 0 without one within 3 (a scene's camera).
-uint32_t PlayerActor(uint8_t* base, uint32_t scripts, const float (&place)[3]) {
+// The player's actor: of the players' list the one nearest to the camera; 0 without one.
+uint32_t PlayerActor(uint8_t* base, uint32_t scripts, const float (&camera)[3]) {
   uint32_t found = 0;
-  float nearest = 9;
+  float nearest = 0;
   const uint32_t lists = Readable(scripts + 8, 4) ? Load32(base, scripts + 8) : 0;
   if (!Readable(lists + 8, 16)) return 0;
   const uint32_t count = Load32(base, lists + 8), items = Load32(base, lists + 20);
@@ -131,10 +132,10 @@ uint32_t PlayerActor(uint8_t* base, uint32_t scripts, const float (&place)[3]) {
       if (!Readable(actor, 160) || Load32(base, actor) != kActorClass) continue;
       float away = 0;
       for (int c = 0; c < 3; ++c) {
-        const float d = LoadFloat(base, actor + kPlayerPosition + 4 * c) - place[c];
+        const float d = LoadFloat(base, actor + kPlayerPosition + 4 * c) - camera[c];
         away += d * d;
       }
-      if (away < nearest) nearest = away, found = actor;
+      if (!found || away < nearest) nearest = away, found = actor;
     }
     break;  // only the first list that is there
   }
@@ -147,13 +148,17 @@ extern "C" void __imp__sub_821CA770(PPCContext& __restrict ctx, uint8_t* base);
 
 namespace {
 
+// Where the player was put, to see some frames later whether the game left them there.
+float g_put[3];
+int g_put_frames = 0;
+
 // On the game's thread, in a level with its player.
-void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const std::string& level, const float (&place)[3]) {
-  const uint32_t actor = PlayerActor(base, scripts, place);
+void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const std::string& level, const float (&camera)[3]) {
+  const uint32_t actor = PlayerActor(base, scripts, camera);
   if (!actor || Load32(base, kActorClass + 108) != kActorSetPlace) {
-    REXLOG_WARN("Saved place: no player's actor near {:.2f} {:.2f} {:.2f} in {}", place[0], place[1], place[2], level);
-    skylanders::PostPortalToast("That does not work here. Try again in a moment.",
-                                "Das geht hier nicht. Versuch es gleich noch einmal.");
+    REXLOG_WARN("Saved place: no player's actor, the camera at {:.2f} {:.2f} {:.2f} in {}", camera[0], camera[1], camera[2], level);
+    skylanders::PostPortalToast("Your Skylander was not found, so nothing was saved or moved.",
+                                "Dein Skylander wurde nicht gefunden: nichts gespeichert, niemand versetzt.");
     return;
   }
   const std::filesystem::path file = g_places / (level + ".txt");
@@ -187,6 +192,8 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
                                 "In diesem Level ist noch kein Ort gespeichert.");
     return;
   }
+  float from[3];
+  for (int c = 0; c < 3; ++c) from[c] = LoadFloat(base, actor + kPlayerPosition + 4 * c);
   const PPCContext before = ctx;
   ctx.r1.u64 -= 160;
   const uint32_t words = ctx.r1.u32 + 128;
@@ -195,8 +202,10 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
   ctx.r4.u64 = words;
   __imp__sub_821CA770(ctx, base);
   ctx = before;
-  REXLOG_INFO("Saved place: {} from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f}", level, place[0], place[1], place[2], at[0],
+  REXLOG_INFO("Saved place: {} from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f}", level, from[0], from[1], from[2], at[0],
               at[1], at[2]);
+  std::memcpy(g_put, at, sizeof(g_put));
+  g_put_frames = 10;
   skylanders::PostPortalToast("Back at your saved place.", "Zur\xC3\xBC" "ck am gespeicherten Ort.");
 }
 
@@ -274,6 +283,14 @@ REX_HOOK_RAW(sub_821E93F8) {
       player = settled && idle && now - idle_since >= std::chrono::seconds(2) && level != "Title";
     }
     skylanders::dev::ReportPlace(level, player, place[0], place[1], place[2]);
+    if (g_put_frames > 0 && --g_put_frames == 0) {
+      if (const uint32_t actor = PlayerActor(base, ctx.r3.u32, place)) {
+        float now_at[3];
+        for (int c = 0; c < 3; ++c) now_at[c] = LoadFloat(base, actor + kPlayerPosition + 4 * c);
+        REXLOG_INFO("Saved place: 10 frames later the player is at {:.2f} {:.2f} {:.2f}, put at {:.2f} {:.2f} {:.2f}", now_at[0],
+                    now_at[1], now_at[2], g_put[0], g_put[1], g_put[2]);
+      }
+    }
     if (const Wish wish = g_wish.exchange(Wish::kNone); wish != Wish::kNone) {
       if (player) {
         DoWish(ctx, base, wish, ctx.r3.u32, level, place);

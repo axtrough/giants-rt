@@ -238,7 +238,8 @@ int main(int count, char** arguments) {
   bool debugged = false;
   float pan = 0, walk = 0, back = 0, camera[5] = {};  // the camera: a place in the level, and where it looks in degrees: around, up
   bool moved = false;
-  int frames = 1, only = -1, skip = -1, hide_first = -1, hide_last = -1;
+  std::set<int> skip;
+  int frames = 1, only = -1, hide_first = -1, hide_last = -1;
   FLAG_native_renderer_shot = arguments[2];
   for (int i = 3; i < count; ++i) {
     const std::string text = arguments[i], value = text.substr(text.find('=') + 1);
@@ -263,7 +264,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("back=")) back = std::stof(value);  // with pan= and walk=: the last one is that part of a frame earlier, to compare .between with
     if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
     if (text.starts_with("only=")) only = std::stoi(value);
-    if (text.starts_with("skip=")) skip = std::stoi(value);
+    if (text.starts_with("skip=")) skip.insert(std::stoi(value));  // more than one: a figure is in the shadow map too
     if (text.starts_with("again=")) {
       hide_first = std::stoi(value);
       hide_last = std::stoi(value.substr(value.find('-') + 1));
@@ -272,7 +273,7 @@ int main(int count, char** arguments) {
   CapturedFrame frame = {};
   if (!ReadDraws(arguments[1], frame.draws)) return std::puts("no such frame"), 1;
   if (only >= 0) frame.draws = {frame.draws.at(only)};
-  if (skip >= 0) frame.draws.erase(frame.draws.begin() + skip);
+  for (auto i = skip.rbegin(); i != skip.rend(); ++i) frame.draws.erase(frame.draws.begin() + *i);
   std::string beside = arguments[1];
   beside.resize(beside.rfind('.'));
   if (only < 0 && ReadDraws(beside + ".passes", frame.passes)) {

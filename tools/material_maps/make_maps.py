@@ -74,7 +74,7 @@ for _kind, _names in {
         fan_blades_sm_lgnd flameknight_armor1 flameknight_armor1_lgnd gatespike_arkeyan gatlin_new gear gear2 gear5 gear_a gear_b
         gear_bg gear_c gear_d gear_side gearbutton gearcenter gearcorner geartooth ghost_machinegear ghosteaterchain_v2
         ghostship_grate ghostship_metal_fixtures ghostship_metal_fixtures_b giantrobot_diffuse2 gold gold_railing goldencheat_coinbig
-        goldencheat_guns_c goldenpot grate_metal iron_gate_02_keyless iron_post jg_anvil kaosrobot_diffuse kaosrobot_face_diffuse
+        goldencheat_guns_c goldenpot goldensafe grate_metal iron_gate_02_keyless iron_post jg_anvil kaosrobot_diffuse kaosrobot_face_diffuse
         landshark_brass_knuckles lantern_ship legendary_golden_floss_gold lock02 lock_gold lock_slim_new lockcasing2 metal_base
         metal_fixtures_tech metal_floor metal_floor_01 metal_gear_rotate metal_gears_tech metal_overlay metal_pan2 metal_pan4
         metal_pan5 metal_post metal_post_02 metal_redb metal_sheeting_tech metal_silver metal_wallc metal_walls_tech
@@ -111,11 +111,36 @@ for _kind, _names in {
         cyclopsnear2_armor ship_propeller_wingprop_01 ship_fin_01''',
     'grey': '''
         barrel barrel_top_blue barrel_top_green barrel_top_yellow barrel_explo dynamitebarrel_diffuse metal_bridge_01 hammer
-        hat_minion_kight_helm giantmagic_swordl1_diffuse goldensafe metaldragon_diffuse metaldragoncolor clock_ship chest_gear
+        hat_minion_kight_helm giantmagic_swordl1_diffuse clock_ship chest_gear
         ship_crane_01 ship_wheel_01 rigging_block titanlife_armorl3_diffuse''',
     'gold': 'crown_c rotating_platform_gear shipwheel barreltop airship_music_player',
 }.items():
     METAL.update(dict.fromkeys(_names.split(), _kind))
+# Those with metal in some places only: boxes (left, top, right, bottom, as shares of the texture) and what in them is
+# metal: all, the golden parts, or those and the blue ones.
+METAL.update({
+    # Sprocket: the straps of her cuffs, belt and boots, the riveted boots and the badge; her dress has seams, it is cloth.
+    'steampunk_diffuse': [((.01, 0, .33, .065), 'gold'), ((.02, .2, .65, .325), 'gold'), ((.515, .425, .69, .765), 'blue'),
+                          ((.69, .615, .745, .685), 'blue'), ((.54, .765, .88, .985), 'blue'), ((.885, .48, 1, .6), 'blue')],
+    # Fright Rider: the plates of his armour, not his skin, the leather and the plume.
+    'undeadriderbody_diffuse': [((0, 0, .365, .215), 'all'), ((.365, .14, .4, .215), 'all'), ((0, .215, .505, .37), 'all'),
+                                ((0, .29, .175, .5), 'all'), ((0, .49, .46, .705), 'all'), ((.46, .49, .52, .68), 'all'),
+                                ((.52, .44, .795, .69), 'all'), ((0, .7, .325, .775), 'all'), ((.89, .72, 1, .825), 'all')],
+    # Flameslinger: his golden scales, plate and buckle, not the leather straps.
+    'firearcher_diffuse': [((.5, .4, .79, .65), 'gold'), ((.545, .815, .7, .93), 'gold'), ((.67, .55, 1, .905), 'gold'),
+                           ((.7, .32, 1, .62), 'gold')],
+    # Drobot: his blue and golden plates, not the scaly skin, the claws and the teeth.
+    'metaldragon_diffuse': [(box, 'all') for box in (
+        (0, .28, .185, .7), (.185, .36, .225, .6), (.215, .32, .345, .52), (.345, .39, .46, .52), (.455, .405, .6, .55),
+        (.59, .46, .745, .615), (.69, .235, .84, .385), (.13, .27, .315, .32), (.3, .5, .53, .87), (.22, .5, .3, .6),
+        (.21, .79, .3, .86), (.01, .69, .175, .855), (.535, .555, .665, .89), (.59, .89, .665, .99), (.655, .44, .86, .88),
+        (.79, .255, 1, .865), (.64, .865, 1, 1))],
+    'metaldragoncolor': [(box, 'all') for box in (
+        (0, 0, .5, .47), (.05, .47, .33, .58), (.06, .58, .11, .63), (.5, 0, .77, .29), (.77, 0, 1, .42),
+        (0, .665, .36, .785), (.1, .785, .36, 1), (.38, .94, .52, 1), (.52, .85, .84, 1), (.835, .59, 1, 1))],
+    # Bouncer: his finger guns, not the rubber of his wheel.
+    'robogiant2_att_weel_diffuse': [((.05, 0, .65, .42), 'all')],
+})
 
 
 # Diffuse textures of water surfaces, and of the puddles Thumpback leaves. Not of falls, foam and glimmer, which are layers over them.
@@ -214,6 +239,15 @@ def metal_map(name, diffuse):
         return np.zeros(diffuse.shape[:2])
     if kind == 'all':
         return np.ones(diffuse.shape[:2])
+    if isinstance(kind, list):
+        result = np.zeros(diffuse.shape[:2])
+        height, width = result.shape
+        for (left, top, right, bottom), pick in kind:
+            part = np.s_[int(top * height):int(np.ceil(bottom * height)), int(left * width):int(np.ceil(right * width))]
+            red_over_blue = diffuse[part][..., 0] - diffuse[part][..., 2]
+            gold, blue = smoothstep(0.3, 0.45, red_over_blue), smoothstep(0.1, 0.2, -red_over_blue)
+            result[part] = 1 if pick == 'all' else np.maximum(gold, blue) if pick == 'blue' else gold
+        return result
     small = Image.fromarray((diffuse[..., :3] * 255).astype('u1'))
     size = small.size
     blurred = small.resize((size[0] // 4, size[1] // 4), Image.BOX).resize(size, Image.BILINEAR)
@@ -236,7 +270,7 @@ def metal_map(name, diffuse):
     if kind == 'grey':
         return smoothstep(0.32, 0.2, saturation) * smoothstep(0.1, 0.2, top)
     yellow = c[..., 1] / np.maximum(c[..., 0], 1e-3)  # brown wood has less green than gold
-    return smoothstep(0.5, 0.58, saturation) * smoothstep(0.7, 0.76, yellow) * smoothstep(0.45, 0.55, top)
+    return smoothstep(0.5, 0.58, saturation) * smoothstep(0.7, 0.76, yellow) * smoothstep(0.45, 0.55, top) * (c[..., 0] > c[..., 2])
 
 
 def load(folder, key, size=None):

@@ -1205,3 +1205,20 @@ above and docs/roadmap.md.
 - **setup.bat failed from a fresh clone** on this PC: CMake took the python3.exe that Windows keeps for its Store. It now looks for
   a Python that starts.
 - The summon scene is black in the replay only: its file lacks 12 textures the renderer already had when F7 was pressed.
+
+## 2026-12-23, later: metal of the characters, contact, Sunburn's stripe
+
+- **Seen live, the faults:** F5 always said that it does not work here; pale and golden armour dark or without gloss on Flynn's
+  ship (Chill, Warnado, Bouncer, Cynder and others); Voodood's arms blotchy green; a long orange stripe from Sunburn over the
+  deck; figures and crates that seem to float.
+- **Seen only in replays of the player's saved scenes:** half of what a figure's metal throws back now comes from all around, not
+  from what one ray meets; the sheen of skin and cloth is no longer taken for metal, which made Voodood green; metal maps for
+  Sprocket, Trigger Happy and his safe, Fright Rider, Flameslinger, Drobot and Bouncer's hands; the floor beside a crate or a
+  foot is 8 to 9 % darker than before, whole pictures 1 to 3 %.
+- **Cause of the stripe:** the game draws the player's figure a second time for its depth alone, close to the camera. Where it
+  glows, the renderer took that copy for a lamp, so puddles mirrored it and it gave light. Eyes of all figures were in twice too.
+- **Cause of the floating:** the game's paint is twice as bright as things are, so what stands on the floor threw back nearly all
+  the light it kept off it. What is met within 3 units now throws back less (kContactReach in native_light.hlsl).
+- **Behind Chill's glass shield** the light belongs to the floor, not to the shield, so her shadow no longer ends at its rim.
+- **Built, not run in the game yet:** all of the above, and F5 / F9: what was taken for the player was the camera. Whether going
+  back really moves the player has not been seen; the log says where they are 10 frames later.

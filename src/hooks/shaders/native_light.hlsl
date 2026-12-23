@@ -467,6 +467,7 @@ void KeepCell(uint cell) {  // once a frame
 
 static uint path = number;  // for its random numbers
 static float first_along = 0;  // how far the first ray of Arriving() went
+static const float kContact = 0, kContactReach = 3;
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
   float3 sum = 0, through = 1;
   // Of the cells it starts in and first meets. What figures and sparks give is left out: they move on, cells remember.
@@ -504,7 +505,9 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
       sum += through * Sky(direction);
       break;
     }
-    through *= hit.albedo;
+    // The game paints twice as bright as things are: what stands on the floor would throw back all the light it keeps
+    // off it, and seem to float. Close by, up to the height of a crate, it throws back less.
+    through *= hit.albedo * (bounce == 0 ? lerp(kContact, 1, smoothstep(0, kContactReach, hit.along)) : 1);
     normal = hit.normal;
     origin += direction * hit.along;
     float4 known;

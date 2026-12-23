@@ -374,6 +374,9 @@ float4 Mirror(float multiplied, float2 uv) {
     return float4((shiny == 3 ? added * (1 - around.a) : added) + coat * around.a / max(shade, 0.1), painted.a);
   }
   if (multiplied < 0.5 && shiny != 2 && shiny != 4) return float4(added, painted.a);
+  // On a figure the rest are the sheen of skin, bone and cloth: Voodood's yellow scales, taken for metal, were as green
+  // as the deck below.
+  if (figure && !shiny) return painted;
   float3 sum = 0;
   float low = 1, high = 1e-3;
   for (int i = 0; i < 16; ++i) {
@@ -402,7 +405,11 @@ float4 Mirror(float multiplied, float2 uv) {
   // Not the bones between a figure's armour, where its map tells them apart.
   mirror = shiny == 2 ? (water == 3 ? heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0).b : 1) : smoothstep(0.55, 0.48, low / high);  // metals and gems have up to 0.47, the sheen of wood 0.59
   // Matched by eye with the brightness of the game's; shade is multiplied in after it.
-  return lerp(multiplied < 0.5 ? float4(added, painted.a) : painted, float4(sum * 1.3 * Shown(around.rgb) / max(shade, 0.1), painted.a), mirror * around.a);
+  float3 thrown_back = sum * 1.3 * Shown(around.rgb) / max(shade, 0.1);
+  // A figure's metal is brushed, not polished: half of what it throws back comes from all around, which is the light
+  // that gets there, on the game's own ball. By what one ray meets alone, a pale shell over a dark deck is black.
+  if (shiny == 2 && figure) thrown_back = lerp(thrown_back, multiplied < 0.5 ? sum * 1.3 : max(painted.rgb, sum * 0.6) * 1.3, 0.5);
+  return lerp(multiplied < 0.5 ? float4(added, painted.a) : painted, float4(thrown_back, painted.a), mirror * around.a);
 }
 #include "shader"
 // A footprint. The game lays a flat brown picture of one over the ground; this keeps its earth and
@@ -595,6 +602,9 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
 #endif
   clip(o[0].a - alpha_cut);
   if (kind == 3) {
+    // A figure's glass, as Chill's shield: the light is kept for one surface a pixel, and that must be the floor behind
+    // it, or her shadow ends at its rim.
+    if (figure && shiny == 3) clip(o[0].a - 0.5);
     float3 normal = any(mapped != 0) ? normalize(mapped) : any(v.normal != 0) ? n : toward;
     if (painted_relief > 0 && !any(mapped != 0) && any(v.normal != 0)) normal = PaintedNormal(v, n);
     if (water == 2) normal = PuddleNormal(v.values[0].xy, normal, t, b);
@@ -3672,8 +3682,9 @@ void Renderer::Render(CapturedFrame& frame) {
         if (constants.water) constants.baked_offset = -1;
         continue;
       }
-      // The map knows better than the ball: the same one lights Chop Chop's armour and Tree Rex's bark.
-      if (!i && maps.metal > 0.1f && opaque && solid && constants.traced && (!constants.shiny || constants.shiny == 2)) {
+      // The map knows better than the ball: the same one lights Chop Chop's armour and Tree Rex's bark, and that of
+      // wet skin is on Bouncer's finger guns too.
+      if (!i && maps.metal > 0.1f && opaque && solid && constants.traced && constants.shiny != 1 && constants.shiny != 3) {
         constants.water = 3;
         if (contents[3]) constants.shiny = 2;
       }
@@ -3765,8 +3776,10 @@ void Renderer::Render(CapturedFrame& frame) {
       std::fill_n(sky.back().constants.jitter, 2, 0.0f);
       sky.back().constants.far_sky = 0;  // the light it gives is the same without HDR
     }
-    // Eyes are drawn without light, but give some.
-    const bool lamp = strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6 && draw.depth_offset <= kSkyDepth;
+    // Eyes are drawn without light, but give some. Not without colour: the game draws the player's figure once more, for its
+    // depth alone and close to the camera. As a lamp that copy lay as a long stripe in puddles.
+    const bool lamp = strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6 && (draw.color_mask & 7) &&
+                      draw.depth_offset <= kSkyDepth;
     // Those that move with bones too: for the rays, but above all so that where they were is kept.
     if (!solid && !lamp && !(skinned && only_moves)) continue;
     NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],

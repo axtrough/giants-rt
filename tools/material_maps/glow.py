@@ -88,8 +88,8 @@ GLOW = {
     'weapon_staff_l1': [(ALL, 'lava', .5)],
     'alchemistpotion_diffuse': [((0, .3, .32, .92), 'colour', .4), ((.6, 0, 1, .92), 'colour', .4)],
     # Tech
-    'metaldragon_diffuse': [((.22, .47, .4, .54), 'hot', .6), ((.49, .89, .59, 1), 'hot', .6)],
-    'metaldragoncolor': [((.78, .2, .99, .4), 'hot', .6), ((.9, .38, 1, .59), 'hot', .6)],
+    'metaldragon_diffuse': [((.22, .47, .4, .54), 'hot', .25), ((.49, .89, .59, 1), 'hot', .8)],
+    'metaldragoncolor': [((.78, .2, .99, .4), 'hot', .8), ((.9, .38, 1, .59), 'hot', .25)],
     'drillbot_diffuse': [((.41, .1, .49, .19), 'bright', .7), ((.08, .49, .15, .56), 'white', .8),
                          ((.86, .52, .935, .65), 'bright', .8), ((.82, .69, .91, .78), 'bright', .7)],
     'drillbotcolor_new': [((.17, .66, .33, .83), 'white', .8), ((.03, .42, .13, .52), 'bright', .7)],
