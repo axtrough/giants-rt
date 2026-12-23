@@ -48,6 +48,7 @@
 
 #include "../../thirdparty/fidelityfx/antilag2/ffx_antilag2_dx12.h"
 #include "baked_lamps.h"
+#include "level_view.h"
 #include "mip_levels.h"
 #include "native_frame_capture.h"
 #include "native_ngx.h"
@@ -1536,6 +1537,7 @@ class Renderer {
   std::map<std::array<uint32_t, 4>, Placed> old_meshes_;
   float old_view_from_world_[16] = {};
   bool old_known_ = false;  // the last frame had a scene
+  LevelView level_view_;
   uint64_t figures_then_ = 0, effects_then_ = 0;
   int stood_ = 0;
   bool regeneration_ = false, caching_ = false;  // as native_renderer_regeneration and ..._caching say
@@ -3355,17 +3357,22 @@ void Renderer::Render(CapturedFrame& frame) {
   // The camera: the level's meshes are in world space, all others have matrices of their own.
   float view_from_world[16] = {};
   if (lights.found) {
-    std::map<std::array<float, 16>, size_t> views;
-    size_t most = 0;
+    std::vector<LevelView::Seen> meshes;
     for (const CapturedDraw& draw : frame.draws) {
       if (!in_scene(draw) || draw.format.first_stream_stride) continue;
-      std::array<float, 16> view;
+      LevelView::Matrix view;
       Multiply(draw.model, draw.view, view.data());
-      // The sky's pieces stand around the camera: they only count if there is nothing else, as on the title screen. In a
-      // small room they are more than the level's.
-      if (const size_t count = views[view] += draw.depth_offset > kSkyDepth ? 1 : 1000; count > most) {
-        most = count;
-        std::copy(view.begin(), view.end(), view_from_world);
+      meshes.push_back({{draw.fetch_constants[95 * 2], draw.vertex_count, draw.first_index, draw.index_count}, view, draw.depth_offset > kSkyDepth});
+    }
+    if (const auto found = level_view_.Find(meshes, frame.whole); found.seen) {
+      std::copy_n(found.seen->view.begin(), 16, view_from_world);
+      // Nothing of the level in the picture, as on Flynn's ship: the camera moved as it did seen from what is there most.
+      const LevelView::Key& mesh = found.seen->mesh;
+      const auto before = old_meshes_.find({mesh[0], mesh[2], mesh[3], 0});
+      float model_from_view[16], then_from_now[16];
+      if (!found.sure && old_known_ && before != old_meshes_.end() && Invert(before->second.view_from_model, model_from_view)) {
+        Multiply(model_from_view, found.seen->view.data(), then_from_now);
+        Multiply(old_view_from_world_, then_from_now, view_from_world);
       }
     }
     shadows_.Begin();

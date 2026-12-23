@@ -1240,6 +1240,15 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Open:** Flynn's deck is darker than the original's; coin bags with Ray Regeneration; the replay program crashed once in some 40
   runs of the same scene, never the game.
 
+### 2026-12-23, midday: the world's own matrix
+
+- **Black flashes after breaking things, fixed and seen live.** The level's meshes share one matrix, and the renderer took the
+  one most meshes have. Close to a wall a bolt in three parts, or on the deck Flynn's ship, has more: for as long as that lasted the
+  level counted as moving, its lamps hung in the wrong place and its motion was wrong. The renderer now remembers which meshes are
+  the level's from the frames that have all of it (406 of them, the next most 72) and only those vote (`src/hooks/level_view.h`,
+  test `tools/frame_replay/level_view_test.cpp`). In 98 saved scenes they always agree on one matrix.
+- Checked live: the same fight in the cave (0.9 s black before, none now), a walk on the deck. No other level.
+
 **Later that night: the crystal cave.**
 
 - **Seen live, right now:** the cave has the pools of lamp light its artists baked, now ray traced, so figures throw shadows from
