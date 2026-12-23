@@ -346,7 +346,7 @@ bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
                                                            : DXGI_FORMAT_R16G16B16A16_FLOAT;
     const bool air = i == kAir || i == kNewAir;  // the sizes as in the shader
     desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : i >= kHalfDepth && i != kNewMirror ? width / 2 : width;
-    desc.Height = i == kSkyAverage ? 1 : i == kLamps ? 2 : air ? 36 * 4 : i >= kHalfDepth && i != kNewMirror ? height / 2 : height;
+    desc.Height = i == kSkyAverage ? 1 : i == kLamps ? 2 : air ? 36 * 8 : i >= kHalfDepth && i != kNewMirror ? height / 2 : height;
     states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
                                           IID_PPV_ARGS(&pictures_[i])));
@@ -504,6 +504,9 @@ void NativeShadows::AddCaster(const Mesh& mesh, const float view_from_model[16])
       }
       ball[3] = std::sqrt(ball[3]);
       AddLamp(ball, glow);
+      // The ball around those eight faces covers 1 / 0.184 as much of the view as they do. Half of it: by eye, or the bowl
+      // glows red from the curtains under it.
+      if (mesh.look.in_bowl) for (int k = 0; k < 3; ++k) lamps_.back().through[k] = 0.5f * 0.184f * glow[k];
     }
   }
 }
@@ -1019,7 +1022,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     float lamps[kMostLamps][4], brightness[kMostLamps][4];
     UINT lamp_count;
     float jitter[2];
-    UINT unused_too;
+    UINT bowls;
     float old_jitter[2];
     UINT paths;
     UINT motion_slot;
@@ -1042,6 +1045,8 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
   for (size_t i = 0; i < lamps_.size(); ++i) {
     std::copy_n(lamps_[i].ball.data(), 4, constants.lamps[i]);
     constants.brightness[i][0] = lamps_[i].brightness;
+    std::copy_n(lamps_[i].through.data(), 3, &constants.brightness[i][1]);
+    constants.bowls |= lamps_[i].through[0] > 0;
   }
   std::memcpy(constants.world_from_view, world_from_view, 64);
   std::memcpy(constants.old_from_view, Product(world_from_view, old_view_from_world_).data(), 64);
@@ -1108,7 +1113,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     list->SetPipelineState(pipelines_[step.mode].Get());
     list->SetComputeRoot32BitConstants(1, 5, &step, 0);
     list->Dispatch(step.mode == 16 ? 512 : one ? 1 : lamps ? kMostLamps : air ? 64 : step.mode == 11 || step.mode == 13 || step.mode == 15 ? (width_ + 15) / 16 : (width_ + 7) / 8,
-                   step.mode == 16 ? kCells / 64 / 512 : one || lamps ? 1 : air ? 36 * 4 / 8 : step.mode == 11 || step.mode == 13 || step.mode == 15 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
+                   step.mode == 16 ? kCells / 64 / 512 : one || lamps ? 1 : air ? 36 * (step.mode == 9 ? 4 : 8) / 8 : step.mode == 11 || step.mode == 13 || step.mode == 15 ? (height_ + 15) / 16 : (height_ + 7) / 8, 1);
     static constexpr const char* kNames[] = {"rays: sun", "rays: check", "rays: smooth sun", "rays: remember", "rays: smooth",
                                              "rays: distances", "rays: sky", "rays: mirrors", "rays: lamps", "rays: air",
                                              "rays: keep air", "rays: light", "rays: sun's edges",

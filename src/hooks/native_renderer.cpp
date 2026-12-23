@@ -158,7 +158,7 @@ cbuffer Draw : register(b0) {
   float2 projection;  // its scale
   float alpha_cut;
   uint view;
-  uint4 textures[16];  // x: slot, y: sampler
+  uint4 textures[16];  // x: slot, y: sampler, z: the blur reads its own picture, which has twice the pixels each way of the game's
   uint4 stream_base;   // byte offsets of the vertex streams
   int normal_offset, tangent_offset;  // in bytes, -1: none
   uint vertex_stride, vertex_bytes;
@@ -361,6 +361,12 @@ float4 Fetch(int sampler_index, float2 uv) {
   }
   uint4 which = textures[sampler_index];
   float4 t = heap[which.x].SampleGrad(samplers[which.y], uv, dx, dy);
+  if (sampler_index == 0 && which.z) {
+    // Its steps are two of the game's pixels: as wide as one of those each, or a fine grid stays between them.
+    const float2 half_pixel = float2(0.5 / 632, 0.5 / 352);
+    t = 0;
+    for (int i = 0; i < 4; ++i) t += heap[which.x].SampleLevel(samplers[which.y], uv + half_pixel * float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1), 0) / 4;
+  }
   if (brightest > 0) t = min(t, brightest);
   if (cracks < 0 && sampler_index == 1) t.rgb /= max(shade, 0.1);  // shade is multiplied in after it: none on this
   return t;
@@ -535,7 +541,7 @@ float4 Air(V v) {
   float4 light[2];
   for (uint i = 0; i < 2; ++i) {
     const uint slice = min(uint(layer) + i, 31);
-    light[i] = heap[air_slot].SampleLevel(samplers[8], (inside + float2(slice % 8, slice / 8) * kCells.xy) / (kCells.xy * float2(8, 4)), 0);
+    light[i] = heap[air_slot].SampleLevel(samplers[8], (inside + float2(slice % 8, slice / 8) * kCells.xy) / (kCells.xy * float2(8, 8)), 0);
   }
   return lerp(light[0], light[1], frac(layer));
 }
@@ -3074,6 +3080,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     Multiply(world_from_panel, view_from_world, view_from_panel);
     NativeShadows::Look look = {};
     for (int k = 0; k < 3; ++k) look.glow[k] = kHiddenPower * inside * lamp.light[k] / (kRadius * kRadius);
+    look.in_bowl = lamp.all_sides;
     shadows_.AddRigid(lamp.all_sides ? bulb_ : panel_, view_from_panel, false, look);
     if (!lamp.all_sides) shadows_.AddRigid(lid_, view_from_panel, false, {});
   }
@@ -3368,10 +3375,15 @@ void Renderer::Render(CapturedFrame& frame) {
     }
   }
   // The portal paints everything a second time for it, blended. A game that starts there has seen no level yet.
+  // One shader does all of that and nothing else: figures paint some parts twice with their own, and every other figure
+  // with that shader would be gone from then on.
   std::set<std::array<uint32_t, 2>> painted_once;
+  std::map<uint64_t, std::array<size_t, 2>> painted;  // by pixel shader: what it painted first, and what once more
   for (const CapturedDraw& draw : frame.draws) {
-    if (portal && same(*scene->first, draw) && !painted_once.insert({draw.fetch_constants[95 * 2], draw.first_index}).second) glow_shaders_.insert(Hash(draw.pixel_shader));
+    if (!portal || !same(*scene->first, draw)) continue;
+    ++painted[Hash(draw.pixel_shader)][!painted_once.insert({draw.fetch_constants[95 * 2], draw.first_index}).second];
   }
+  for (const auto& [shader, times] : painted) if (!times[0] && times[1] >= 4 && times[1] * 2 >= painted_once.size()) glow_shaders_.insert(shader);
 
   turn_ ^= 1;
   allocators_[turn_]->Reset();
@@ -3433,7 +3445,8 @@ void Renderer::Render(CapturedFrame& frame) {
   }
 
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv = DepthView(0), final_dsv = DepthView(2);
-  const float background[4] = {0.2f, 0.2f, 0.25f, 1};
+  // The portal's clouds do not cover all of the picture.
+  const float background[4] = {portal ? 0 : 0.2f, portal ? 0 : 0.2f, portal ? 0 : 0.25f, 1};
   const float nothing[4] = {};
   for (UINT place = 0; place < kPlaces; ++place) {
     list_->ClearRenderTargetView(PlaceView(place), place == kScene ? background : nothing, 0, nullptr);
@@ -3948,6 +3961,7 @@ void Renderer::Render(CapturedFrame& frame) {
       }
     }
     constants.brightest = Brightest(pass);
+    if (place == kHalf && constants.textures[0][0] == kPlaceSlots + UINT(kHalf)) constants.textures[0][2] = 1;
     // The bloom takes what the game's does: nothing above white.
     if (constants.brightest > 1 && place != kScene && place != kDone && place != kFinal) constants.brightest = 1;
     if (place == kScene || place == kGlow) set_place(constants);

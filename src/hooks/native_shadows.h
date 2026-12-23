@@ -50,6 +50,7 @@ class NativeShadows {
     UINT glow_slot = 0;  // not 0: times the square of what these maps say for each texel, or least_glow
     float least_glow = 0;
     const GlowMap* glow_map = nullptr;  // the same for the CPU
+    bool in_bowl = false;  // a lamp whose own bowl keeps none of its light off the room
   };
 
   // False if the GPU can't do it.
@@ -238,6 +239,7 @@ class NativeShadows {
   struct Lamp {
     std::array<float, 4> ball;
     float brightness;
+    std::array<float, 3> through = {};  // of one in a bowl: its light, for what the bowl would hide
   };
   std::vector<Lamp> lamps_;
   // The glowing parts of deformed meshes: which vertices are around each, and how brightly it glows on average.

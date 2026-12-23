@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <optional>
+#include <tuple>
 #include <vector>
 
 struct LitPoint {
@@ -40,7 +42,9 @@ inline std::vector<BakedLamp> FindBakedLamps(std::vector<LitPoint> points, bool 
   constexpr float kFurthest = 30, kAside = 6;  // a lamp is fitted to what is this near, and taken off what is that near
   constexpr size_t kMost = 16, kSample = 2000, kEnough = 8;
   // One that explains less than half of the light around it is a guess, one that lights nothing more than this changes nothing.
-  constexpr float kExplains = 0.5f, kWeakest = 0.1f;
+  // Bowls on chains overlap: beside its neighbours one of six explained 0.36, what was none 0.30 at most.
+  const float kExplains = all_sides ? 0.33f : 0.5f;
+  constexpr float kWeakest = 0.1f;
   auto mean = [](const std::array<float, 3>& v) { return (v[0] + v[1] + v[2]) / 3; };
   auto apart = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
     return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
@@ -48,17 +52,32 @@ inline std::vector<BakedLamp> FindBakedLamps(std::vector<LitPoint> points, bool 
   auto given = [all_sides](const std::array<float, 3>& lamp, const LitPoint& point) { return GivenBy(lamp, point, all_sides); };
   std::vector<BakedLamp> lamps;
   if (points.size() < 100) return lamps;
+  // The game hands the meshes over in another order at every visit; the same room is to get the same lamps.
+  if (all_sides) std::sort(points.begin(), points.end(), [](const LitPoint& a, const LitPoint& b) { return std::tie(a.at, a.normal, a.light) < std::tie(b.at, b.normal, b.light); });
   for (size_t turn = 0; turn < kMost; ++turn) {
     // The place with the most light around it, not just one bright vertex.
     const size_t bright = std::min(points.size(), points.size() / 200 + 20);
-    std::partial_sort(points.begin(), points.begin() + bright, points.end(),
-                      [&](const LitPoint& a, const LitPoint& b) { return mean(a.light) > mean(b.light); });
+    std::vector<LitPoint> brightest;
+    if (all_sides) {  // of the many that are equally bright some from everywhere
+      std::vector<float> lights;
+      for (const LitPoint& point : points) lights.push_back(mean(point.light));
+      std::nth_element(lights.begin(), lights.begin() + (bright - 1), lights.end(), std::greater<>());
+      const float least = lights[bright - 1];
+      for (const LitPoint& point : points) if (mean(point.light) >= least) brightest.push_back(point);
+      const size_t pace = brightest.size() / 1000 + 1;
+      for (size_t i = 0; i * pace < brightest.size(); ++i) brightest[i] = brightest[i * pace];
+      brightest.resize((brightest.size() + pace - 1) / pace);
+    } else {
+      std::partial_sort(points.begin(), points.begin() + bright, points.end(),
+                        [&](const LitPoint& a, const LitPoint& b) { return mean(a.light) > mean(b.light); });
+      brightest.assign(points.begin(), points.begin() + bright);
+    }
     std::array<float, 3> peak = {};
     float most = -1;
-    for (size_t i = 0; i < bright; ++i) {
+    for (const LitPoint& one : brightest) {
       float sum = 0;
-      for (size_t j = 0; j < bright; ++j) if (apart(points[i].at, points[j].at) < 16) sum += mean(points[j].light);
-      if (sum > most) most = sum, peak = points[i].at;
+      for (const LitPoint& other : brightest) if (apart(one.at, other.at) < 16) sum += mean(other.light);
+      if (sum > most) most = sum, peak = one.at;
     }
     std::vector<const LitPoint*> around;
     for (const LitPoint& point : points) if (apart(point.at, peak) < kReach * kReach) around.push_back(&point);
@@ -149,5 +168,24 @@ inline std::vector<BakedLamp> FindBakedLamps(const std::vector<LitPoint>& points
   std::vector<BakedLamp> lamps = FindBakedLamps(points, false);
   if (Explained(points, lamps) >= 0.5f) return lamps;
   std::vector<BakedLamp> others = FindBakedLamps(points, true);
-  return Explained(points, others) >= 0.5f ? others : lamps;
+  if (Explained(points, others) < 0.5f) return lamps;
+  // What lies nearest is the bowl itself and its chains, which are painted white-hot: how strong these lamps are and in which
+  // colour, the rest of the room says, all of them together.
+  std::array<double, 3> n = {}, g = {}, gg = {}, l = {}, gl = {};
+  for (const LitPoint& point : points) {
+    std::array<float, 3> sum = {};
+    float nearest = 1e30f;
+    for (const BakedLamp& lamp : others) {
+      const float much = GivenBy(lamp.at, point, true);
+      for (int k = 0; k < 3; ++k) sum[k] += lamp.light[k] * much;
+      nearest = std::min(nearest, std::hypot(lamp.at[0] - point.at[0], lamp.at[1] - point.at[1], lamp.at[2] - point.at[2]));
+    }
+    if (nearest < 3 || nearest > 12) continue;
+    for (int k = 0; k < 3; ++k) if (!point.cut[k]) n[k] += 1, g[k] += sum[k], gg[k] += sum[k] * sum[k], l[k] += point.light[k], gl[k] += point.light[k] * sum[k];
+  }
+  for (int k = 0; k < 3; ++k) {  // beside light that is the same everywhere
+    const double spread = gg[k] * n[k] - g[k] * g[k];
+    if (spread > 1e-9) for (BakedLamp& lamp : others) lamp.light[k] *= float(std::clamp((gl[k] * n[k] - g[k] * l[k]) / spread, 0.2, 6.0));
+  }
+  return others;
 }

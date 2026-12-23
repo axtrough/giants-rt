@@ -26,7 +26,7 @@ from glow import GLOW, glow_map
 # frame, and the disc files store 5, 10 and 20 but hardly ever 1.
 DEFAULT_EXPONENT = 1.0
 # Painted metal whose files say nothing about its shine, neither an exponent nor a specular map, by eye.
-EXPONENT = {'barreljunk': 10, 'junkbarrel': 10}
+EXPONENT = {'barreljunk': 10, 'junkbarrel': 10, 'ship_fairyrm_lamps_01': 10}
 
 # File name of the diffuse texture -> which texels are metal: all, the grey ones, the golden ones, or painted armour:
 # all but what is pale, as bone and cloth, or the dark ones: bombs, not their fuses and signs.
@@ -91,7 +91,7 @@ for _kind, _names in {
         ship_anchor_01 ship_bilgepump_01 ship_boltdetail_01 ship_bracket_01 ship_caliroom_cabhandlehinge_01
         ship_caliroom_woodstove_01 ship_cannon_01 ship_deck_01_paintb ship_dragon_enginetile_01 ship_dragon_head_01
         ship_dragon_scales_01 ship_dragon_scales_02 ship_dragon_tail_01 ship_dragon_top_01 ship_dragon_wingribs_01
-        ship_fairyrm_lamps_01 ship_fincoupling_01 ship_flynnroom_desktop_01 ship_flynnroom_hologrambase_01
+        ship_fincoupling_01 ship_flynnroom_desktop_01 ship_flynnroom_hologrambase_01
         ship_flynnroom_hologramprojector_01 ship_gally_stove_01 ship_gameroom_barpole_01 ship_instruments_01 ship_interiorwalls_01
         ship_interiorwalls_02 ship_lightfixture_01 ship_pilothouseext_rust ship_pilothouseext_tile ship_pipes_02 ship_pipevalve_01
         ship_pipevalvehandle_01 ship_porthole_01 ship_propeller_bow_01 ship_propeller_masthead ship_propeller_tailprop_01
@@ -183,6 +183,8 @@ METAL.update({
     # A barrel full of scrap: its pipes, springs and plates, not the piece of wood; and the hoops of the barrel.
     'barreljunk': [((0, 0, 1, .655), 'all'), ((0, .655, .12, 1), 'all'), ((.445, .655, 1, 1), 'all'), ((.12, .92, .445, 1), 'all')],
     'junkbarrel': [((0, 0, 1, .075), 'all')],
+    # The bowls on chains in the fairy's room, not the candles in them.
+    'ship_fairyrm_lamps_01': [((0, 0, 1, .4), 'all'), ((.33, .4, 1, .62), 'all'), ((0, .62, 1, 1), 'all')],
     # Sprocket's tank, not herself in it.
     'steampunk_tankl3_diffuse': [((0, .22, .65, 1), 'all'), ((.65, .43, 1, 1), 'all')],
 })

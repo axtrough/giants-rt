@@ -589,6 +589,12 @@ instead of 20, and those are taken if they explain more than half. In that room 
 finds the six bowls; in the approved rooms and the cave lamps from above explain 0.63 to 0.83 and nothing changed. They become
 small balls instead of panels (`bulb_`).
 
+The game hands the meshes over in another order at each visit, and among hundreds of vertices that are equally white the search took the
+first: none, some or all of the bowls were found. For lamps to all sides the points are sorted now and all of the brightest count.
+What lies nearest to such a lamp is its own bowl, painted white-hot, which made the lamps white and four times too weak: strength and
+colour are fitted once more to all points 3 to 12 units away, for all lamps together. And the bowl would keep all light off what is
+below it, where the artists painted it: a ray that meets the bowl on its way to its fire still gets half of the light (`ThroughBowl`).
+
 A vertex holds no more light than 1, so under a lamp the light is cut off, and white. How strong a lamp is comes from vertices
 that are near but not cut off. Its colour comes from all that are near, white ones too: over the planks beside the fireplace hangs
 a blue lamp, but the artists saw a white floor under it, and with the blue of the uncut light the planks turned grey.
@@ -622,8 +628,18 @@ its camera's y axis points down while its normals and lamps have y up, and it us
 sky in a level. The first flat sheet of the disc is a lamp in the element's colour (`tint_of`) and glass (`water == 5`); the other
 sheets stay out of the rays' scene, or they would hide the figure from the first. The clouds are drawn into the sky's box too.
 Everything is painted a second time for the glow mask: the same mesh again, with a shader that then counts as one of `glow_shaders_`.
+Only a shader that paints nothing else, and at least half of the meshes, is that one: figures paint some parts twice with their own
+shader, and once that counted as glow, everything with it was gone from the portal and the menus until the next start.
 
 `constants.baked_offset` is -1 for skinning: with 0 the shader took positions for a colour and gave broken vertices.
+
+## The blur of bloom and menus
+
+Its steps are two pixels of the game's half-size picture (632 wide). Ours has twice as many, so a fine grid stayed between them: where
+that blur reads its own picture, `Fetch` takes the average of one of the game's pixels.
+
+The light in the air is kept in cells of 40 pixels, which showed as squares in smoke. What sprites read is smoothed over 5 by 5 cells
+(`SmoothAir`), what is remembered from picture to picture is not.
 
 ## The picture without the interface
 

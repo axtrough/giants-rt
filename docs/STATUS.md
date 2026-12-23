@@ -1240,6 +1240,20 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Open:** Flynn's deck is darker than the original's; coin bags with Ray Regeneration; the replay program crashed once in some 40
   runs of the same scene, never the game.
 
+**2026-12-23, evening: the portal, the pause menu and the fairy's room.**
+
+- **Seen live, nine figures one after the other on the portal:** backgrounds and all parts of the figures are there (Sprocket's wrench and
+  gears, Thumpback's anchor and sea, Voodood's stars). Before, Sprocket or Ninjini made them vanish for every figure after them.
+- **Seen live beside the original:** the turning rays of light behind the chosen button in the pause menu; for the same reason only
+  their blurred glow was left, a flicker around the menu. The fine grid in the blurred background is gone.
+- **Seen live, on three visits and after two fresh starts:** the fairy's room is lit by its six bowls, with the same values each time
+  (seven searches), in the warm red of the original. 227 to 232 pictures a second with frame generation, 114 to 117 from the game. With
+  the camera still nothing in the room flickers but a little on the chains, without Ray Regeneration too.
+- **Seen live:** Ninjini's smoke is smooth, without squares.
+- **Different from the original:** the middle of the room's floor is much darker, the sofas are brighter.
+- **Known:** F9 out of that room while the fairy talks leaves it dark until the talk ends, and its door shut until the next start.
+- **Not checked:** the metal pipes of the scrap barrels in the game; the portal with two figures.
+
 **2026-12-23, evening: the portal, slow pictures, developer page.**
 
 - **Seen in replays of saved scenes only, built, not seen live yet:**

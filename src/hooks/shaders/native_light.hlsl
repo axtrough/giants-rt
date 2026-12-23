@@ -22,10 +22,11 @@ cbuffer Frame : register(b0) {
   uint depth_slot, normals_slot, sky_slot, first_slot;
   // Balls around what glows. x, y, z, radius; if the radius is negative the first two are, as whole numbers,
   // where its deformed vertices are and how many; below -1 the third says where the list of those that count is, and the
-  // second how long it is. x of the other: how bright it is.
+  // second how long it is. x of the other: how bright it is; the rest: the light of one in a bowl.
   float4 glowing[16], brightness[16];
   uint glowing_count;
-  float2 jitter;      // how far the picture is shifted right and down, in pixels
+  float2 jitter;  // how far the picture is shifted right and down, in pixels
+  uint bowls;  // 1: some of them are in bowls
   float2 old_jitter;  // the same of the frame before
   uint paths;  // of light for each pixel that is traced
   uint motion_slot;
@@ -467,6 +468,19 @@ void KeepCell(uint cell) {  // once a frame
   cells.Store4(cell + 48, uint4(asuint(way), 0));
 }
 
+// A fire in a bowl lights the room below as well, in the paint of the artists too: the bowl throws light back, but what is
+// on its way from the fire through it still arrives. Not at the bowl itself.
+float3 ThroughBowl(float3 origin, float3 at, float3 direction) {
+  for (uint i = 0; i < glowing_count; ++i) {
+    if (brightness[i].y <= 0) continue;
+    const float4 ball = Picture(kLamps, int2(i, 0));
+    const float3 to = ball.xyz - at, off = cross(direction, to);
+    const float along = dot(direction, to);
+    if (along > ball.w && dot(to, to) < 4 && length(ball.xyz - origin) > 2 && dot(off, off) < ball.w * ball.w) return brightness[i].yzw;
+  }
+  return 0;
+}
+
 static uint path = number;  // for its random numbers
 static float first_along = 0;  // how far the first ray of Arriving() went
 static const float kContact = 0, kContactReach = 3;
@@ -498,7 +512,8 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     if (bounce == 1) next_way = direction;
     if (share <= 0) break;
     through *= share;
-    const Surface hit = Nearest(origin, direction, 3);
+    Surface hit = Nearest(origin, direction, 3);
+    if (bowls && hit.along > 0 && !any(hit.glow > 0)) hit.glow = ThroughBowl(origin, origin + direction * hit.along, direction);
     if (bounce == 0) first_along = hit.along > 0 ? hit.along : 60000;
     const float3 sparks = Sprites(origin, direction, hit.along);
     sum += through * (sparks + hit.glow);
@@ -781,14 +796,14 @@ float MovingLight(float3 origin, float3 normal) {
 
 // The light in the air, for what is see-through: 64 x 36 columns of the picture, each cut into 32 pieces, longer
 // with the distance; the layers lie side by side, 8 in a row. As in kPixelShader. rgb: from all around, a: how
-// much of the sun is seen.
+// much of the sun is seen. Under them in kAir the same once more, as they are: those to look at are smoothed.
 static const float3 kAirCells = float3(64, 36, 32);
 static const float kAirNear = 2, kAirReach = 500;  // times as far
 float AirDistance(float layer) { return kAirNear * pow(kAirReach, layer / kAirCells.z); }
 float4 AirLayer(float2 at, float layer) {
   const float2 inside = clamp(at * kAirCells.xy, 0.5, kAirCells.xy - 0.5);
   return textures[NonUniformResourceIndex(first_slot + kAir)].SampleLevel(
-      samplers[8], (inside + float2(uint(layer) % 8, uint(layer) / 8) * kAirCells.xy) / (kAirCells.xy * float2(8, 4)), 0);
+      samplers[8], (inside + float2(uint(layer) % 8, uint(layer) / 8 + 4) * kAirCells.xy) / (kAirCells.xy * float2(8, 8)), 0);
 }
 void Air(uint2 pixel) {
   const float3 cell = float3(pixel % uint2(kAirCells.xy), pixel.y / uint(kAirCells.y) * 8 + pixel.x / uint(kAirCells.x));
@@ -821,6 +836,22 @@ void Air(uint2 pixel) {
   light = Sound(light);
   if (known) light = lerp(Sound(old_light), light, 1.0 / 32);
   pictures[kNewAir][pixel] = light;
+}
+// In smoke beside something that glows single cells were bright squares, 40 pixels wide.
+float4 SmoothAir(uint2 pixel) {
+  const int2 cells = int2(kAirCells.xy), first = pixel / cells * cells;
+  float4 sum = 0;
+  float weights = 0;
+  for (int y = -2; y <= 2; ++y) {
+    for (int x = -2; x <= 2; ++x) {
+      const int2 at = int2(pixel) + int2(x, y);
+      if (any(at < first) || any(at >= first + cells)) continue;
+      const float weight = exp(-0.3 * (x * x + y * y));
+      sum += weight * Picture(kNewAir, at);
+      weights += weight;
+    }
+  }
+  return sum / weights;
 }
 
 // Only over pixels at about the same distance.
@@ -1032,9 +1063,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint part : 
     return;
   }
   if (mode == 9 || mode == 10) {
-    if (any(id.xy >= uint2(kAirCells.xy) * uint2(8, 4))) return;
+    const uint2 layers = uint2(kAirCells.xy) * uint2(8, 4);
+    if (any(id.xy >= layers * uint2(1, mode == 9 ? 1 : 2))) return;
     if (mode == 9) Air(id.xy);
-    else pictures[kAir][id.xy] = Picture(kNewAir, id.xy);
+    else pictures[kAir][id.xy] = id.y < layers.y ? SmoothAir(id.xy) : Picture(kNewAir, id.xy - uint2(0, layers.y));
     return;
   }
   const float w = Distance(id.xy);
