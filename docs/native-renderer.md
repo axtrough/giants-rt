@@ -383,7 +383,8 @@ picture and its scene as `scene_<seconds>.bmp` and `.frame` beside the program, 
 `.whole.frame`, with what is out of the picture. Achievements, on F7 in the other games, are on F11 here.
 
 Two log lines explain slow pictures and jitter. A picture that takes over 250 ms logs its time and the four slowest
-parts of its CPU work (`a picture took ... ms, of it in ms until the end of`). When the camera moves, but one picture in
+parts of its CPU work (`a picture took ... ms, of it in ms until the end of`), then how long it waited for shaders and pipelines and how
+long new textures took. When the camera moves, but one picture in
 between does not, the log counts that picture as the camera standing still (`the camera stood still for N single pictures
 while it moved`), which looks like a jitter on screen.
 A third one, `nothing at all has moved since the last report`, tells a frozen game from a frozen picture: two reports, 5 s
@@ -567,7 +568,9 @@ the rest. The windows of house lamps have no glow in the game; they are known by
 
 Lamps of the level that glow by themselves, as the red ones in Flynn's cabin, have white paint and no colour in the game's data.
 Their colour is the mean of the light the artists baked into the vertices within 1 unit of them (`BakedAround`), and they give
-`kLampPower` times what they look: they are small for their room. A figure is never darker than half of what the game shows
+`kLampPower` times what they look: they are small for their room. That colour also tells such a lamp from a `dome`: around the
+lamps it is strongly red (0.58, 0.13, 0.18), around domes nearly grey. They do not light themselves (`least_glow` 1), or the game's
+shine on one of the three is white. A figure is never darker than half of what the game shows
 (`Lamps`), or Flynn would be a shadow in his own cabin.
 
 Rays are aimed at a ball around each lamp. The three bulbs of the cabin are one mesh, and a ball around all of them held the
@@ -630,6 +633,14 @@ sheets stay out of the rays' scene, or they would hide the figure from the first
 Everything is painted a second time for the glow mask: the same mesh again, with a shader that then counts as one of `glow_shaders_`.
 Only a shader that paints nothing else, and at least half of the meshes, is that one: figures paint some parts twice with their own
 shader, and once that counted as glow, everything with it was gone from the portal and the menus until the next start.
+The mask begins with a black sheet right after the last of the scene. It belongs to the mask: painted into the scene at half its depth,
+it hid the background and whatever part of the figure lay behind it, in the first portal after a start.
+
+## Memory for textures
+
+The driver takes about 0.5 ms to make one texture with memory of its own, and as long for its upload buffer; the first portal brings 100
+to 179 new ones in a picture. They share pieces of 16 MB (`Place`, `PlaceUpload`); what is over 4 MB still gets its own. A placed
+texture does not keep its heap alive, so the heap hangs on it as private data.
 
 `constants.baked_offset` is -1 for skinning: with 0 the shader took positions for a colour and gave broken vertices.
 

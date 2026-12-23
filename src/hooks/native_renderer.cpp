@@ -34,6 +34,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -1080,7 +1081,7 @@ Picture ReadDds(const std::filesystem::path& path) {
 // A texture and the buffer its pixels are in: filled, only the copy is left to do.
 struct Loaded {
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-  ComPtr<ID3D12Resource> resource, upload;
+  ComPtr<ID3D12Resource> resource, upload;  // the upload is shared with others, see Renderer::Place
   std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> levels;
 };
 
@@ -1504,6 +1505,13 @@ class Renderer {
     ComPtr<ID3D12PipelineState> skin;  // of a kSkin shader
   };
   const Shader& ShaderOf(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
+  void WaitFor(const auto& future) {
+    if (future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) return;
+    const auto start = std::chrono::steady_clock::now();
+    future.wait();
+    waited_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    ++waited_for_;
+  }
   const Shader& Finished(uint64_t key, Stage stage);  // waits for the one that is being compiled
   uint64_t ShaderKey(const std::vector<uint32_t>& microcode, Stage stage, const uint32_t booleans[8]);
   // Compiles a shader on another thread, into compiled_. False: it is there or on its way.
@@ -1560,6 +1568,16 @@ class Renderer {
   bool Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
             const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
             const std::vector<std::vector<uint8_t>>* levels, Loaded& loaded);
+  // Memory for a texture and for its way to the card. The driver takes about 0.5 ms for each piece, and a new place brings
+  // over 100 textures at once: small ones share pieces of kPiece. A piece goes when the last that lies in it does.
+  bool Place(const D3D12_RESOURCE_DESC& desc, ComPtr<ID3D12Resource>& texture);
+  uint8_t* PlaceUpload(UINT64 size, ComPtr<ID3D12Resource>& upload, UINT64& offset);
+  static constexpr UINT64 kPiece = 16 << 20;
+  std::mutex pieces_mutex_;
+  ComPtr<ID3D12Heap> piece_;
+  ComPtr<ID3D12Resource> upload_piece_;
+  uint8_t* upload_piece_data_ = nullptr;
+  UINT64 piece_used_ = 0, upload_piece_used_ = 0;
   void Copy(const Loaded& loaded);
   // A file of make_maps.py.
   struct MapsFile {
@@ -1631,6 +1649,8 @@ class Renderer {
   ComPtr<ID3D12RootSignature> root_signature_;
   // By depth control, blend control and colour mask, only the bits used, and the shaders' numbers.
   std::atomic<int> making_ = 0;  // pipelines on their way
+  double waited_ms_ = 0, loading_ms_ = 0;  // for shaders and pipelines, and with new textures, in this picture
+  int waited_for_ = 0, loaded_ = 0;
   std::map<std::array<size_t, 5>, std::shared_future<ComPtr<ID3D12PipelineState>>> pipelines_;
   // What a pipeline is made of: depth control, blend control, colour mask, output, the shaders' keys.
   using PipelineParts = std::array<uint64_t, 6>;
@@ -2100,10 +2120,60 @@ void Renderer::SwitchSize() {
   }
 }
 
+bool Renderer::Place(const D3D12_RESOURCE_DESC& desc, ComPtr<ID3D12Resource>& texture) {
+  const D3D12_RESOURCE_ALLOCATION_INFO size = device_->GetResourceAllocationInfo(0, 1, &desc);
+  if (size.SizeInBytes > kPiece / 4) {
+    const D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+    CHECK(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                           IID_PPV_ARGS(&texture)));
+    return true;
+  }
+  std::lock_guard lock(pieces_mutex_);
+  UINT64 at = (piece_used_ + size.Alignment - 1) / size.Alignment * size.Alignment;
+  if (!piece_ || at + size.SizeInBytes > kPiece) {
+    const D3D12_HEAP_DESC heap = {kPiece, {D3D12_HEAP_TYPE_DEFAULT}, 0, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES};
+    piece_.Reset();
+    CHECK(device_->CreateHeap(&heap, IID_PPV_ARGS(&piece_)));
+    at = 0;
+  }
+  CHECK(device_->CreatePlacedResource(piece_.Get(), at, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&texture)));
+  piece_used_ = at + size.SizeInBytes;
+  // Direct3D does not keep the heap for the texture.
+  static constexpr GUID kItsHeap = {0x5c1e2a51, 0x3b1d, 0x4f0e, {0x9a, 0x61, 0x77, 0x20, 0x4b, 0xd3, 0x18, 0xe5}};
+  CHECK(texture->SetPrivateDataInterface(kItsHeap, piece_.Get()));
+  return true;
+}
+
+// Mapped, and stays so. The caller writes only its own part.
+uint8_t* Renderer::PlaceUpload(UINT64 size, ComPtr<ID3D12Resource>& upload, UINT64& offset) {
+  uint8_t* mapped = nullptr;
+  offset = 0;
+  auto make = [&](UINT64 bytes) {
+    upload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (upload && FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) mapped = nullptr;
+  };
+  if (size > kPiece / 4) {
+    make(size);
+    return mapped;
+  }
+  std::lock_guard lock(pieces_mutex_);
+  constexpr UINT64 kAlignment = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+  offset = (upload_piece_used_ + kAlignment - 1) / kAlignment * kAlignment;
+  if (!upload_piece_data_ || offset + size > kPiece) {
+    make(kPiece);
+    upload_piece_ = upload;
+    upload_piece_data_ = mapped;
+    offset = 0;
+    if (!mapped) return nullptr;
+  }
+  upload = upload_piece_;
+  upload_piece_used_ = offset + size;
+  return upload_piece_data_ + offset;
+}
+
 bool Renderer::Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t rows,
                     const std::function<void(uint32_t row, uint8_t* out)>& copy_row,
                     const std::vector<std::vector<uint8_t>>* levels, Loaded& loaded) {
-  D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
   D3D12_RESOURCE_DESC desc = {};
   desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
   desc.Width = width;
@@ -2112,9 +2182,7 @@ bool Renderer::Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_
   desc.MipLevels = UINT16(levels ? levels->size() + 1 : 1);
   desc.Format = format;
   desc.SampleDesc.Count = 1;
-  CHECK(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-                                         D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                         IID_PPV_ARGS(&loaded.resource)));
+  if (!Place(desc, loaded.resource)) return false;
   loaded.format = format;
   loaded.levels.resize(desc.MipLevels);
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT* const footprints = loaded.levels.data();
@@ -2122,11 +2190,9 @@ bool Renderer::Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_
   UINT level_rows[16];
   UINT64 total, row_bytes[16];
   device_->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, footprints, level_rows, row_bytes, &total);
-  ComPtr<ID3D12Resource>& upload = loaded.upload =
-      Buffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-  uint8_t* mapped;
-  if (!upload) return false;
-  CHECK(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
+  UINT64 offset;
+  uint8_t* const mapped = PlaceUpload(total, loaded.upload, offset);
+  if (!mapped) return false;
   for (uint32_t y = 0; y < rows; ++y) copy_row(y, mapped + size_t(y) * footprint.Footprint.RowPitch);
   for (UINT level = 1; level < desc.MipLevels; ++level) {
     for (UINT y = 0; y < level_rows[level]; ++y) {
@@ -2134,7 +2200,7 @@ bool Renderer::Load(DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_
                   &(*levels)[level - 1][y * row_bytes[level]], row_bytes[level]);
     }
   }
-  upload->Unmap(0, nullptr);
+  for (D3D12_PLACED_SUBRESOURCE_FOOTPRINT& level : loaded.levels) level.Offset += offset;
   return true;
 }
 
@@ -2270,6 +2336,7 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool*
     if (solid_out) *solid_out = texture.solid;
     return texture.slot;
   }
+  const auto began = std::chrono::steady_clock::now();
   // The game may change a texture while this frame's draws are recorded: the ones before use the old.
   if (texture.resource) {
     Finish();  // its slot is about to change
@@ -2282,6 +2349,8 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool*
               [&](uint32_t y, uint8_t* out) { info.CopyRow(y, out); }, texture.resource)) {
     return 0;
   }
+  ++loaded_;
+  loading_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
   texture.content = content;
   texture.solid = false;
   if (info.format == DXGI_FORMAT_BC3_UNORM && info.width <= 512 && info.height <= 512) {
@@ -2621,6 +2690,7 @@ const Renderer::Shader& Renderer::ShaderOf(const std::vector<uint32_t>& microcod
 
 const Renderer::Shader& Renderer::Finished(uint64_t key, Stage stage) {
   const auto ready = compiled_.find(key);
+  WaitFor(ready->second);
   const Compiled compiled = ready->second.get();
   compiled_.erase(ready);
   Shader& shader = shaders_[key];
@@ -2654,7 +2724,10 @@ ID3D12PipelineState* Renderer::Pipeline(const CapturedDraw& draw, const Shader& 
                  mask = color ? draw.color_mask & 15 : alone ? 32 : output == Output::kMotion ? 16 : 31;
   auto [it, added] = pipelines_.try_emplace({depth, blend, mask, vertex.number, alone ? SIZE_MAX : pixel.number});
   auto made = [&]() -> ID3D12PipelineState* {
-    if (wait_ || it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) return it->second.get().Get();
+    if (wait_ || it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      WaitFor(it->second);
+      return it->second.get().Get();
+    }
     ++pending_;
     return nullptr;
   };
@@ -3912,10 +3985,11 @@ void Renderer::Render(CapturedFrame& frame) {
   auto add_pass = [&](const CapturedDraw& pass) {
     UINT place = place_of(pass);
     if (place == kPlaces) return;
-    // The portal's clouds and sparks belong to its scene, the writing and the bloom don't.
-    if (portal && place == kFinal && !done && pass.primitive_count <= last_in_scene) place = kScene;
     const size_t number = &pass - frame.passes.data();
     const bool mask = place == kFinal && number >= masks && number < masks_end;
+    // The portal's clouds and sparks belong to its scene, the writing and the bloom don't. Nor does the black sheet that
+    // begins the mask, right after the last of the scene: it hid all behind the middle of the figure.
+    if (portal && place == kFinal && !mask && !done && pass.primitive_count <= last_in_scene) place = kScene;
     if (mask || (place == kScene && scene_mask[number])) place = mask ? kFinalGlow : kGlow;
     if (view && place != kScene) return;
     const Shader& vertex = ShaderOf(pass.vertex_shader, kVertex, pass.booleans);
@@ -4209,7 +4283,14 @@ void Renderer::Render(CapturedFrame& frame) {
     const float strength = house_lamp ? 1 : glowing != glow_of.end() && !rock ? glowing->second : 0;
     // What glows and has no baked light gets none in the game, which shows its paint as it is: the glass domes of Arkus.
     // They are the lamps of that place, too.
-    const bool dome = constants.traced && level && !colored && pixel.lights >= 0 && !pixel.lit && strength > 0 && !house_lamp;
+    // Not where they painted strongly coloured light around it: that is a lamp of that colour, as the red ones in Flynn's
+    // cabin (0.58, 0.13, 0.18). Around the domes it is nearly grey.
+    auto colors_around = [&] {
+      const auto& around = BakedAround(frame, draw);
+      return std::max({around[0], around[1], around[2]}) > 2 * std::min({around[0], around[1], around[2]});
+    };
+    const bool dome = constants.traced && level && !colored && pixel.lights >= 0 && !pixel.lit && strength > 0 && !house_lamp &&
+                      !(strength > 0.7f && colors_around());
     if (dome) constants.traced = 0;
     const Maps* const painted = contents[0] && !glow && !over && opaque ? &MapsOf(contents[0]) : nullptr;
     if (painted && !painted->parts.texels.empty()) constants.glow_slot = painted->slot;
@@ -4224,6 +4305,7 @@ void Renderer::Render(CapturedFrame& frame) {
       for (int k = 0; k < 3; ++k) color[k] = baked[k] * (pixel.tint < 0 ? 1 : constant(draw, pixel.tint * 4 + k));
       const float most = std::max({color[0], color[1], color[2], 1e-3f});
       for (int k = 0; k < 3; ++k) constants.glow_tint[k] = color[k] / most;
+      constants.least_glow = 1;  // it does not light itself: the shine on one of the cabin's three was white
     }
     for (int i = 0; i < 2; ++i) {
       // A layer: its diffuse texture in sampler 0 or 1, its normal map in 4 or 8.
@@ -4889,8 +4971,10 @@ void Renderer::Render(CapturedFrame& frame) {
     std::sort(cpu_parts.rbegin(), cpu_parts.rend());
     std::string text;
     for (size_t i = 0; i < std::min<size_t>(cpu_parts.size(), 4); ++i) text += (i ? ", " : "") + std::string(cpu_parts[i].second) + " " + std::to_string(int(cpu_parts[i].first));
-    REXLOG_INFO("NativeRenderer: a picture took {:.0f} ms, of it in ms until the end of: {}", took, text);
+    REXLOG_INFO("NativeRenderer: a picture took {:.0f} ms, of it in ms until the end of: {}; {:.0f} waiting for {} shaders and pipelines, {:.0f} with {} new textures",
+                took, text, waited_ms_, waited_for_, loading_ms_, loaded_);
   }
+  waited_ms_ = loading_ms_ = waited_for_ = loaded_ = 0;
   ++numbers_pictures_;
   if (const double seconds = std::chrono::duration<double>(now - last_numbers_).count(); seconds >= 0.5) {
     char line[160];

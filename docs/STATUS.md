@@ -1255,6 +1255,16 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Seen live by the owner:** the pipes of the scrap barrels are metal.
 - **Not checked:** the portal with two figures.
 
+**2026-12-23, night: the first portal, the cabin's lamps.**
+
+- **Seen live, two starts:** new textures share pieces of memory. The slow pictures when the first portal opens took 32 to 67 ms;
+  before, 123, 182 and 229 ms.
+- **Built, not seen yet:** the first portal with Thumpback had a black background and no hind leg: a black sheet of the glow mask was
+  painted into the scene. It is there in the four saved scenes of it and not in a good one.
+- **Built, not seen yet:** two of the three lamps in Flynn's cabin were grey, the third white; all are red in the original. The rule
+  for the domes of Arkus had taken them for domes, and the third one's shine was lit by the lamp itself.
+- **Not checked:** the carnival and the other levels with glowing meshes above 0.7 since that change.
+
 **2026-12-23, evening: the portal, slow pictures, developer page.**
 
 - **Seen in replays of saved scenes only, built, not seen live yet:**
