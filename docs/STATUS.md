@@ -1272,6 +1272,8 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
   the sky by 0.5 to 3 pixels too much or too little in each picture, which FSR and frame generation take for motion. The sky's own
   matrix has the true turn: 0.01 pixels now. The owner had seen the ship tremble; whether that is gone has to be seen on their screen.
 - **Seen live:** the crate of scrap on the deck (gears and frame, not the wood) and the cups on the table are metal.
+- The checkout moved to another folder and was built whole from there: no errors. That build started and got to the portal, by its log; the check
+  of a level was broken off, as the owner wanted the computer.
 - **Not looked into:** about every half second to three seconds of that film the game draws a whole frame for the renderer, which takes
   it some 20 ms instead of 8.
 
