@@ -600,6 +600,13 @@ mirrors. Without it, coins beside a cave's lamp were white.
 A jump pad has two paints, and the second one shines by itself: its maps are of kind 8 (SHINES), the shader gets `cracks = -1`,
 and the light it gives is the average colour of that paint.
 
+## The colour of a level's light
+
+Sun and sky take their light from the lamps the game has for its characters (`FindLights`). In some levels those are green or blue
+where the level is not. `MoodOf` reads the colours of the level's vertices from a whole frame: the mean of the dark ones is the
+shade, that of the bright ones what is lit. The sky's light has half of the shade's hue, and the sun all of the lit part's where
+the lamp is not warm. Only the hue counts, brightness and shadows are traced. Rooms and caverns keep their own lamps.
+
 ## The portal
 
 Where a Skylander appears the game draws clouds, a disc and the figure right onto the finished picture. `portal` in `Render` finds

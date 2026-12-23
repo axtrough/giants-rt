@@ -1566,6 +1566,11 @@ class Renderer {
   // dark lid, as they shine down only.
   void AddHiddenLamps(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16], float inside);
   std::vector<BakedLamp> hidden_lamps_;
+  // The colours, linear, that the artists gave to the shade of a level and to what is lit, from its vertices.
+  struct Mood { std::array<float, 3> shade = {}, lit = {}; };
+  Mood MoodOf(const CapturedFrame& frame, const float view_from_world[16]);
+  Mood mood_, mood_there_;  // now, and where it goes: from place to place it changes slowly
+  std::array<float, 3> mood_sought_at_ = {1e9f, 1e9f, 1e9f};
   std::future<std::vector<BakedLamp>> finding_lamps_;
   std::array<float, 3> lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
   CapturedDraw panel_, lid_;
@@ -3048,6 +3053,36 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
   }
 }
 
+Renderer::Mood Renderer::MoodOf(const CapturedFrame& frame, const float view_from_world[16]) {
+  std::vector<std::array<float, 4>> colors;  // the last one: how bright
+  for (const CapturedDraw& draw : frame.draws) {
+    int color_at = -1;
+    for (const auto& element : draw.format.elements) if (element.usage == 4 && element.type == 5) color_at = element.offset;
+    const size_t stride = draw.format.stride;
+    if (color_at < 0 || !stride || draw.format.first_stream_stride) continue;
+    float view_from_model[16];
+    Multiply(draw.model, draw.view, view_from_model);
+    if (std::memcmp(view_from_model, view_from_world, sizeof(view_from_model))) continue;
+    for (size_t at = 0; at + stride <= draw.vertex_data.size(); at += stride * 4) {
+      const uint8_t* const painted = &draw.vertex_data[at + color_at + 1];
+      if (!(painted[0] | painted[1] | painted[2])) continue;  // of a sheet that only glows
+      std::array<float, 4> color = {};
+      for (int k = 0; k < 3; ++k) color[k] = std::pow(painted[k] / 127.5f, 2.2f);
+      color[3] = 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2];
+      colors.push_back(color);
+    }
+  }
+  if (colors.size() < 1000) return {};
+  std::sort(colors.begin(), colors.end(), [](const auto& a, const auto& b) { return a[3] < b[3]; });
+  auto mean = [&](double from, double to) {  // of that part of them, not of the darkest corners nor the lamps
+    std::array<float, 3> sum = {};
+    const size_t first = size_t(colors.size() * from), last = size_t(colors.size() * to);
+    for (size_t i = first; i < last; ++i) for (int k = 0; k < 3; ++k) sum[k] += colors[i][k] / float(last - first);
+    return sum;
+  };
+  return {mean(0.2, 0.5), mean(0.8, 0.98)};
+}
+
 float Renderer::RepeatSizeOf(const CapturedDraw& draw) {
   const std::array<uint32_t, 5> key = {draw.fetch_constants[95 * 2], draw.fetch_constants[95 * 2 + 1],
                                        draw.vertex_count, draw.first_index, draw.index_count};
@@ -3456,7 +3491,7 @@ void Renderer::Render(CapturedFrame& frame) {
   };
   const int view = std::clamp(REXCVAR_GET(native_renderer_view), 0, 11);
   auto glows = [&](const CapturedDraw& draw) {
-    return !view && scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
+    return scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
            glow_shaders_.contains(Hash(draw.pixel_shader));
   };
   auto figure = [&](const CapturedDraw& draw) {
@@ -3467,7 +3502,7 @@ void Renderer::Render(CapturedFrame& frame) {
   // to a picture of its own (the shadow map).
   auto place_of = [&](const CapturedDraw& pass) -> UINT {
     const uint32_t surface = scene_surface_ ? scene_surface_ : 0x500;  // its width, if there was none yet
-    if (view || !(pass.color_mask & 15) || pass.vertex_data.empty()) return kPlaces;
+    if (!(pass.color_mask & 15) || pass.vertex_data.empty()) return kPlaces;
     if (pass.surface_info == surface) return reflected && pass.primitive_count <= reflected ? kPlaces : kScene;
     if ((pass.surface_info & 0x3FFF) * 2 == (surface & 0x3FFF)) return kHalf;
     return pass.surface_info == final_surface ? kFinal : kPlaces;
@@ -3625,6 +3660,33 @@ void Renderer::Render(CapturedFrame& frame) {
   for (int k = 0; k < 3; ++k) {
     sun_light[k] *= 1 - (hidden_lamps_.empty() && !closed ? 0.65f : 1) * inside;
     sky_light[k] *= 1 - (hidden_lamps_.empty() ? 0.35f : 0.7f) * inside;
+  }
+  // Those lamps are made for the characters, and some levels' are green where the level is blue. The sun has the colour the
+  // artists gave the level then, and the light from all around has half of its shade's; what that gains the sun loses.
+  if (float world_from_view[16]; !portal && lights.found && Invert(view_from_world, world_from_view)) {
+    const std::array<float, 3> camera = {world_from_view[12], world_from_view[13], world_from_view[14]};
+    if (frame.whole && std::hypot(camera[0] - mood_sought_at_[0], camera[1] - mood_sought_at_[1], camera[2] - mood_sought_at_[2]) > 40) {
+      mood_sought_at_ = camera;
+      if (const Mood mood = MoodOf(frame, view_from_world); mood.lit[1] > 0) mood_there_ = mood;
+      if (mood_.lit[1] <= 0 || wait_) mood_ = mood_there_;
+    }
+    auto brightness = [](const auto& color) { return 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2]; };
+    for (int k = 0; k < 3; ++k) {
+      mood_.shade[k] += 0.02f * (mood_there_.shade[k] - mood_.shade[k]);
+      mood_.lit[k] += 0.02f * (mood_there_.lit[k] - mood_.lit[k]);
+    }
+    const float shade = brightness(mood_.shade), lit = brightness(mood_.lit), sky = brightness(sky_light), sun = brightness(sun_light);
+    if (shade > 0 && lit > 0 && inside <= 0) {  // rooms and caverns are lit by their lamps
+      const float new_sky = std::clamp(shade, sky, 1.2f * sky), new_sun = std::max(sun + sky - new_sky, 0.5f * sun);
+      const float cold = std::clamp((1 - sun_light[0] / std::max(sun_light[1], 1e-4f)) / 0.25f, 0.0f, 1.0f);  // a warm lamp is a sun
+      float color[3];
+      for (int k = 0; k < 3; ++k) {
+        sky_light[k] = new_sky * std::lerp(sky_light[k] / std::max(sky, 1e-4f), mood_.shade[k] / shade, 0.5f);
+        color[k] = std::max(mood_.lit[k] - mood_.shade[k], 0.1f * lit);
+      }
+      const float painted = std::max(brightness(color), 1e-4f);
+      for (int k = 0; k < 3; ++k) sun_light[k] = new_sun * std::lerp(sun_light[k] / std::max(sun, 1e-4f), color[k] / painted, cold);
+    }
   }
   const float sky_before = hidden_lamps_.empty() ? 1 : (1 - 0.35f * inside) / (1 - 0.7f * inside);
   auto set_light = [&](Constants& constants) {
@@ -3816,6 +3878,7 @@ void Renderer::Render(CapturedFrame& frame) {
     const size_t number = &pass - frame.passes.data();
     const bool mask = place == kFinal && number >= masks && number < masks_end;
     if (mask || (place == kScene && scene_mask[number])) place = mask ? kFinalGlow : kGlow;
+    if (view && place != kScene) return;
     const Shader& vertex = ShaderOf(pass.vertex_shader, kVertex, pass.booleans);
     const Shader& pixel = ShaderOf(pass.pixel_shader, kPixel, pass.booleans);
     // Only its stream 0 is captured, which is fetch constant 95.
@@ -3863,6 +3926,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (constants.brightest > 1 && place != kScene && place != kDone && place != kFinal) constants.brightest = 1;
     if (place == kScene || place == kGlow) set_place(constants);
     if (place == kScene && !portal) add_sprites(pass, constants, indices);
+    if (view) return;  // of the effects only the light is looked at
     if (place == kScene && lights.found && !portal && pixel.textures == 1 && (pass.blend_control & 0x1FFF) == 0x0706) {
       bool solid = false;
       TextureSlot(pass.texture_fetch[0], nullptr, &solid);
@@ -3951,6 +4015,7 @@ void Renderer::Render(CapturedFrame& frame) {
     const bool over = figure(draw) || (portal && glows(draw)), glow = over ? glow_shaders_.contains(Hash(draw.pixel_shader)) : glows(draw);
     if (!in_scene(draw) && !glow && !over) continue;
     add_passes_before(&draw - frame.draws.data());
+    if (view && glow) continue;
     const Shader& vertex = ShaderOf(draw.vertex_shader, kVertex, draw.booleans);
     const Shader& pixel = ShaderOf(draw.pixel_shader, kPixel, draw.booleans);
     ID3D12PipelineState* pipeline = vertex.code && pixel.code ? Pipeline(draw, vertex, pixel, Output::kColor) : nullptr;

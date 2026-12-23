@@ -1248,7 +1248,9 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
   - F4 > Developer: the debug views (new: bounced light alone), only the pictures frame generation makes, the numbers. Page Down and
     Page Up step through the views, Home switches to the game's own picture and back.
   - Smoke, clouds and fog of the HD pack are enlarged without a network, which drew scratches into them (85 textures).
-  - 26 saved scenes of all levels look as before.
+  - The light of a level has the colours its artists painted, where the lamp of the characters is green or blue: the snow of 003 is
+    blue again, the pirates' town (008) no longer green. 23 saved scenes compared; the others changed little.
+  - The debug views of the light now include what fire, crystals and glowing figures give; they had left it out.
 - **Slow pictures, seen live with an earlier build of today:** four swaps of figures without a slow picture from the renderer. It had
   waited for bigger buffers, for material maps and for compute pipelines. Pictures that wait about 100 ms in the driver's Present
   are not explained yet; the log now names the part that took long.
