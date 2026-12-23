@@ -953,7 +953,16 @@ void Remember(int2 pixel, float w) {
   // On thin edges, where few neighbours smooth it, a single bright ray would show. Light that stays gets through:
   // the bound rises with what is remembered.
   if (weights > 0.01 && sum.a > 4 * weights) {
-    light *= min(1, (4 * Luminance(sum.rgb / weights) + 0.02) / max(Luminance(light), 0.0001));
+    float bound = 4 * Luminance(sum.rgb / weights) + 0.02;
+    // But never below what a ray toward the lamps brings: cut off, their light sank for seconds, and the bound with it.
+    if (Luminance(light) > bound) {
+      const float3 origin = Position(pixel, w), normal = textures[normals_slot].Load(int3(pixel, 0)).xyz;
+      float lamps = 0;
+      float4 unused;
+      for (uint i = 0; i < glowing_count; ++i) lamps += LampWeight(i, origin, normal, false, unused);
+      bound = max(bound, 2.5 * lamps);
+    }
+    light *= min(1, bound / max(Luminance(light), 0.0001));
   }
   float longest = moving ? kMovingMemory : mode == 14 ? 12 : kLongestMemory;
   // Where the light is that of a figure's glowing parts, it moves with them: long remembered it would leave a trail.

@@ -47,6 +47,7 @@
 #include <rex/ui/d3d12/d3d12_other_picture.h>
 
 #include "../../thirdparty/fidelityfx/antilag2/ffx_antilag2_dx12.h"
+#include "baked_lamps.h"
 #include "mip_levels.h"
 #include "native_frame_capture.h"
 #include "native_ngx.h"
@@ -164,7 +165,7 @@ cbuffer Draw : register(b0) {
   row_major float4x4 eye_from_clip;  // kind 4: a side of the sky's box from clip space
   float4 to_sun;     // view space
   float4 sun_light;  // linear, as all traced light
-  float4 sky_light;  // for what has no traced light of its own
+  float4 sky_light;  // for what has no traced light of its own; a: times this it is as before hidden lamps took its place
   uint traced;  // 1: its light is the ray traced one, none of the game's
   uint sun_slot;
   uint vertex_count, skinned_at;
@@ -372,8 +373,8 @@ float4 Mirror(float multiplied, float2 uv) {
   const float4 painted = Fetch(3, uv);
   const float3 added = painted.rgb * reached / max(shade, 0.1);
   if (multiplied < 0.5 && (shiny == 1 || shiny == 3)) {
-    // The clear coat mirrors as water does. The glints of eyes stay; the sky painted on crystals would hide their
-    // colour.
+    // The clear coat mirrors as water does. The glints of eyes and the opal of crystals stay; the sky painted on a
+    // figure's shield would hide its colour.
     mirror = 1;
     const float3 across = float3(uv - 0.5, 0) * 2;  // the picture shows the half of the ball that faces the camera
     const float back = pow(1 - sqrt(saturate(1 - dot(across, across))), 5);
@@ -381,7 +382,7 @@ float4 Mirror(float multiplied, float2 uv) {
     // Light adds up before it is shown: on a bright surface a reflection is seen less.
     const float3 under = pow(saturate(Fetch(0, paint_uv).rgb * 2 * shade), 2.2);
     const float3 coat = Shown(under + around.rgb * min(wet, 0.5)) - Shown(under);
-    return float4((shiny == 3 ? added * (1 - around.a) : added) + coat * around.a / max(shade, 0.1), painted.a);
+    return float4((shiny == 3 && figure ? added * (1 - around.a) : added) + coat * around.a / max(shade, 0.1), painted.a);
   }
   if (multiplied < 0.5 && shiny != 2 && shiny != 4) return float4(added, painted.a);
   // On a figure the rest are the sheen of skin, bone and cloth: Voodood's yellow scales, taken for metal, were as green
@@ -502,9 +503,8 @@ float3 Lamps(float3 normal) {
   for (int i = 0; i < 3; ++i) lit += lamp_colors[i].rgb * saturate(dot(normal, to_lamps[i].xyz));
   return lit;
 }
-float3 Lifted(float3 normal) {
-  return pow(2 * Lamps(normal), 2.2) / max(sky_light.rgb + sun_light.rgb * saturate(dot(normal, to_sun.xyz)), 1e-3);
-}
+float3 Usual(float3 normal) { return max(sky_light.rgb * sky_light.a + sun_light.rgb * saturate(dot(normal, to_sun.xyz)), 1e-3); }
+float3 Lifted(float3 normal) { return pow(2 * Lamps(normal), 2.2) / Usual(normal); }
 // The traced light in the air at v, rgb from all around, a: how much of the sun is seen. As in AirLayer in
 // shaders/native_light.hlsl.
 float4 Air(V v) {
@@ -554,9 +554,15 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     const float4 air = scene_depth ? Air(v) : 0;
     seen = lerp(air.a, heap[sun_slot].Load(int3(v.position.xy, 0)).x, close);
     const float3 lifted = figure ? Lifted(surface) : 1, sun = sun_light.rgb * lifted;
+    float own_light = 1;  // what the game gives it
     light = lerp(air.rgb, heap[light_slot].Load(int3(v.position.xy, 0)).rgb, close);
     reached = saturate(Weight(Shown(light + sun_light.rgb * 0.5 * seen)) / Weight(Shown(sky_light.rgb + sun_light.rgb * 0.25)));
-    light *= lifted;
+    // What there is above that comes from a lamp close by, and at most doubles it: gold beside a cave's lamp was white.
+    if (figure) {
+      const float3 usual = Usual(surface), more = max(light - usual, 0);
+      own_light = Weight(usual * lifted);
+      light = (light - more) * lifted + more / (1 + Weight(more) / own_light);
+    }
     // Never darker than half of what the game shows, or Flynn is a shadow in his own cabin.
     if (figure) light = max(light, 0.22 * pow(2 * Lamps(surface), 2.2));
     unsunned = light;
@@ -572,6 +578,10 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     // reflections if stone looks wrong when the camera turns.
     sheen = float4(Shown(light) / max(shade, 0.1), 0);
     around = heap[mirror_slot].Load(int3(v.position.xy, 0));
+    if (figure) {  // the same for what it mirrors
+      const float bright = Weight(around.rgb), more = max(bright - own_light, 0);
+      around.rgb *= (bright - more + more / (1 + more / own_light)) / max(bright, 1e-3);
+    }
     if (around.a > 0) {  // single rays that hit something bright sparkle along edges: no brighter than all but one near it
       float3 most = 0, second = 0;
       for (int i = 0; i < 4; ++i) {
@@ -915,6 +925,8 @@ struct Constants {
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
 // Lamps of the level are small, too, for the rooms they light.
 constexpr float kLampPower = 40;
+// Of the lamps only their baked light is left of. Matched by eye with what that looked like.
+constexpr float kHiddenPower = 4.6f;
 // The windows of the lamps in houses: this paint (plaster) with this gloss (bling). The game gives them no light.
 constexpr uint64_t kLampPaint = 0x5db2f495f13a959dull, kLampGloss = 0x70b80f216adb876full;
 // Those fit the level, whose light the game bakes; for its characters and loose things (barrels, gates) see Lifted.
@@ -1446,6 +1458,12 @@ class Renderer {
   const std::array<float, 3>& BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp);
   std::map<uint64_t, std::array<float, 3>> baked_around_;  // by the lamp's vertices
   std::map<uint64_t, int> baked_asked_;
+  // The lamps a cave's artists lit it with, as rays need them: a small ball each, that no picture shows but mirrors.
+  void AddHiddenLamps(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16], float inside);
+  std::vector<BakedLamp> hidden_lamps_;
+  std::future<std::vector<BakedLamp>> finding_lamps_;
+  std::array<float, 3> lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
+  CapturedDraw bulb_;
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
                 UINT swizzle = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
   void HandOver();
@@ -2823,6 +2841,87 @@ const std::array<float, 3>& Renderer::BakedAround(const CapturedFrame& frame, co
   return found;
 }
 
+void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16],
+                              float inside) {
+  // How far around the camera there are points, up to where a lamp among them is trusted, and how far the camera goes before
+  // they are looked for again.
+  constexpr float kAround = 80, kTrusted = 60, kAgain = 15, kRadius = 0.3f;
+  auto apart = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+  if (finding_lamps_.valid() && (wait_ || finding_lamps_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+    std::vector<BakedLamp> found = finding_lamps_.get();
+    std::erase_if(found, [&](const BakedLamp& lamp) { return apart(lamp.at, lamps_sought_at_) >= kTrusted; });
+    // The ones that are known stay where they are: from elsewhere they come out a hand's breadth away.
+    for (BakedLamp& lamp : found) for (const BakedLamp& known : hidden_lamps_) if (apart(lamp.at, known.at) < 3) lamp = known;
+    for (const BakedLamp& known : hidden_lamps_) if (apart(known.at, lamps_sought_at_) >= kTrusted) found.push_back(known);
+    hidden_lamps_ = std::move(found);
+    for (const BakedLamp& lamp : hidden_lamps_) {
+      REXLOG_INFO("NativeRenderer: a hidden lamp at {:.1f} {:.1f} {:.1f}, light {:.1f} {:.1f} {:.1f}", lamp.at[0], lamp.at[1], lamp.at[2],
+                  lamp.light[0], lamp.light[1], lamp.light[2]);
+    }
+  }
+  if (inside <= 0) {
+    hidden_lamps_.clear();
+    lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
+    return;
+  }
+  const std::array<float, 3> camera = {world_from_view[12], world_from_view[13], world_from_view[14]};
+  if (frame.whole && !finding_lamps_.valid() && apart(camera, lamps_sought_at_) > kAgain) {
+    lamps_sought_at_ = camera;
+    std::vector<LitPoint> points;
+    for (const CapturedDraw& draw : frame.draws) {
+      int place_at = -1, normal_at = -1, color_at = -1;
+      for (const auto& element : draw.format.elements) {
+        if (element.usage == 0 && element.type == 2) place_at = element.offset;
+        if (element.usage == 1 && element.type == 0x28) normal_at = element.offset;
+        if (element.usage == 4 && element.type == 5) color_at = element.offset;
+      }
+      const size_t stride = draw.format.stride;
+      if (place_at < 0 || normal_at < 0 || color_at < 0 || !stride || draw.format.first_stream_stride) continue;
+      float view_from_model[16];
+      Multiply(draw.model, draw.view, view_from_model);
+      if (std::memcmp(view_from_model, view_from_world, sizeof(view_from_model))) continue;
+      for (size_t at = 0; at + stride <= draw.vertex_data.size(); at += stride) {
+        const uint8_t* const vertex = &draw.vertex_data[at];
+        LitPoint point;
+        for (int k = 0; k < 3; ++k) point.at[k] = std::bit_cast<float>(Load32(vertex + place_at + 4 * k));
+        if (!(apart(point.at, camera) < kAround)) continue;
+        const uint32_t packed = Load32(vertex + normal_at);  // three signed 10-bit numbers
+        for (int k = 0; k < 3; ++k) point.normal[k] = float(int32_t(packed << (22 - 10 * k)) >> 22) / 511;
+        for (int k = 0; k < 3; ++k) point.light[k] = std::pow(vertex[color_at + 1 + k] / 255.0f, 2.2f);
+        points.push_back(point);
+      }
+    }
+    finding_lamps_ = std::async(std::launch::async, FindBakedLamps, std::move(points));
+  }
+  if (hidden_lamps_.empty()) return;
+  if (bulb_.vertex_data.empty()) {  // eight sides
+    constexpr float kCorners[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (const auto& corner : kCorners) for (const float one : corner) {
+      const uint32_t word = _byteswap_ulong(std::bit_cast<uint32_t>(one));
+      bulb_.vertex_data.insert(bulb_.vertex_data.end(), reinterpret_cast<const uint8_t*>(&word), reinterpret_cast<const uint8_t*>(&word) + 4);
+    }
+    bulb_.format = {12, 0, {{2, 0, 0, 0}}};
+    for (uint16_t side = 0; side < 8; ++side) {
+      const uint16_t x = side & 1, y = 2 + (side >> 1 & 1), z = 4 + (side >> 2);
+      const bool turned = (side ^ side >> 1 ^ side >> 2) & 1;
+      bulb_.index_data.insert(bulb_.index_data.end(), {x, turned ? z : y, turned ? y : z});
+    }
+    bulb_.vertex_count = 6;
+    bulb_.first_index = 0;
+    bulb_.index_count = 24;
+    bulb_.primitive_type = 3;
+    bulb_.fetch_constants.assign(192, 0);
+  }
+  for (const BakedLamp& lamp : hidden_lamps_) {
+    const float world_from_bulb[16] = {kRadius, 0, 0, 0, 0, kRadius, 0, 0, 0, 0, kRadius, 0, lamp.at[0], lamp.at[1], lamp.at[2], 1};
+    float view_from_bulb[16];
+    Multiply(world_from_bulb, view_from_world, view_from_bulb);
+    NativeShadows::Look look = {};
+    for (int k = 0; k < 3; ++k) look.glow[k] = kHiddenPower * inside * lamp.light[k] / (kRadius * kRadius);
+    shadows_.AddRigid(bulb_, view_from_bulb, false, look);
+  }
+}
+
 float Renderer::RepeatSizeOf(const CapturedDraw& draw) {
   const std::array<uint32_t, 5> key = {draw.fetch_constants[95 * 2], draw.fetch_constants[95 * 2 + 1],
                                        draw.vertex_count, draw.first_index, draw.index_count};
@@ -3317,16 +3416,18 @@ void Renderer::Render(CapturedFrame& frame) {
     sky_light[k] = kSkyStrength * linear(ambient + 0.7f * lights.light[1][k]);
   }
   // Rooms and caves have no roof, for the camera, and a sun like the one outside, only weaker: what light there is should
-  // come from their lamps and crystals. 0.37 inside, 0.73 and more outside.
+  // come from their lamps and crystals. 0.37 inside, 0.73 and more outside. Where the lamps are known, no sun at all.
   const float inside = std::clamp((0.6f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.2f, 0.0f, 1.0f);
   for (int k = 0; k < 3; ++k) {
-    sun_light[k] *= 1 - 0.65f * inside;
-    sky_light[k] *= 1 - 0.35f * inside;
+    sun_light[k] *= 1 - (hidden_lamps_.empty() ? 0.65f : 1) * inside;
+    sky_light[k] *= 1 - (hidden_lamps_.empty() ? 0.35f : 0.7f) * inside;
   }
+  const float sky_before = hidden_lamps_.empty() ? 1 : (1 - 0.35f * inside) / (1 - 0.7f * inside);
   auto set_light = [&](Constants& constants) {
     std::copy_n(lights.to_light[0], 3, constants.to_sun);
     std::copy_n(sun_light, 3, constants.sun_light);
     std::copy_n(sky_light, 3, constants.sky_light);
+    constants.sky_light[3] = sky_before;
     constants.sun_slot = UINT(kShadowSlots) + NativeShadows::kSun;
     constants.light_slot = UINT(kShadowSlots) + NativeShadows::kLight;
     constants.normals_slot = kNormalsSlot;
@@ -3977,6 +4078,7 @@ void Renderer::Render(CapturedFrame& frame) {
         for (int i = 0; i < 3; ++i) sun[k] += lights.to_light[0][i] * world_from_view[i * 4 + k];
       }
       shadows_.AddUnseen(view_from_world, world_from_view, scene->first->projection, sun, frame.whole);
+      AddHiddenLamps(frame, view_from_world, world_from_view, inside);  // after it, which would keep them
     }
     // The sky on the six sides of a box around the camera, along the axes of the world, for the rays that
     // meet nothing: with the shaders it is drawn with, side by side. See Sky in shaders/native_light.hlsl.

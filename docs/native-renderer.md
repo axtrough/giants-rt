@@ -561,6 +561,21 @@ Rays are aimed at a ball around each lamp. The three bulbs of the cabin are one 
 whole ceiling, so they were met by chance only: `Remember` cuts such rare bright samples, and the red light sank within a
 second. A glowing mesh now has a ball for each of its parts that don't touch, up to eight (`Pieces`).
 
+The crystal cave was lit with lamps that are in none of the game's data: only their light is, baked into the vertices.
+`FindBakedLamps` (src/hooks/baked_lamps.h, checked by tools/frame_replay/baked_lamps_test.cpp) finds them again from a whole
+frame: near the brightest vertices it looks for the place whose light, by distance and angle, explains the baked light best, takes
+that away and looks again. Lamps that explain less than half are guesses and are dropped. Three are found, always at the same
+place to about half a unit. Each becomes a small glowing ball for the rays only (`AddHiddenLamps`); where one is known the sun is
+off and the sky at 0.3. It is looked for again when the camera is 15 units away, off the render thread, and only inside.
+
+`Remember` cuts samples brighter than four times what is remembered. Where a lamp's rays seldom arrive that cut honest light too: the
+light sank for seconds, and the bound with it (a floor in the cave from 57 to 40 within 900 frames). The bound is now never below
+2.5 times what the lamps give there unblocked.
+
+`Lifted` makes up for the difference between the game's light on figures and the sky here. A lamp close by is no such difference:
+what it gives above the usual light adds to a figure, and at most doubles the game's own. The same goes for what its metal
+mirrors. Without it, coins beside a cave's lamp were white.
+
 A jump pad has two paints, and the second one shines by itself: its maps are of kind 8 (SHINES), the shader gets `cracks = -1`,
 and the light it gives is the average colour of that paint.
 

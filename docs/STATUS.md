@@ -1239,3 +1239,13 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
   second start does not.
 - **Open:** Flynn's deck is darker than the original's; coin bags with Ray Regeneration; the replay program crashed once in some 40
   runs of the same scene, never the game.
+
+**Later that night: the crystal cave.**
+
+- **Seen live, right now:** the cave has the pools of lamp light its artists baked, now ray traced, so figures throw shadows from
+  them; the light is there before the picture fades in and stays the same over time; small crystals are opal again; coins and
+  goblets beside a lamp are copper and gold. 253 to 279 pictures a second with frame generation, 151 to 175 from the game.
+- **Seen live and unchanged:** the deck, Bouncer's metal, the way through the cave's door.
+- **Known:** after F9 from outside straight into a cave the game itself still believes it is outside, and lights it so. Through
+  the door it is right.
+- **Not checked:** caves of other levels; Junkyard Isles is the only level played.

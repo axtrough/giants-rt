@@ -310,6 +310,11 @@ int main(int count, char** arguments) {
   }
   if (moved) Look(frame, camera);
   FLAG_native_renderer_shot = "";
+  CapturedFrame whole = {};  // F7 saves it too: what is out of the picture throws light and shadows into it
+  if (only < 0 && !moved && ReadDraws(beside + ".whole.frame", whole.draws)) {
+    whole.whole = true;
+    for (int i = 0; i < 3; ++i) renderer.Render(whole);
+  }
   CapturedFrame again[3];  // the renderer adds to it, and looks at it until the next one is there
   for (int i = 1; i <= frames; ++i) {
     if (i == frames) FLAG_native_renderer_shot = arguments[2];
