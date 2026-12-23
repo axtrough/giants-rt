@@ -40,7 +40,7 @@ nothing of it comes with this project.
 
 **Can I play with a friend?** Yes, two players on one PC, as on the console: the second player opens the portal menu on their controller (Guide, or Back + Start) and puts their Skylander on. L3 + R3 sorts out which controller plays which player. Online play isn't there yet.
 
-**Which game do I need? Does my Wii or PS3 copy work?** Your own copy of Giants on Xbox 360: the North American Xbox 360 disc (region-free) ([which one exactly](#which-disc)), as an ISO or an extracted folder. The setup takes the game's data from it; nothing of the game comes with this. Wii, PS3 and other versions are different programs and don't work.
+**Which game do I need? Does my Wii or PS3 copy work?** Your own copy of Giants on Xbox 360: the European or North American disc, which are the same and region-free ([which one exactly](#which-disc)), as an ISO or an extracted folder. The setup takes the game's data from it; nothing of the game comes with this. Wii, PS3 and other versions are different programs and don't work.
 
 **Is this an emulator?** No. The game's code is recompiled into a Windows program, so it runs natively: higher resolutions, 60 FPS and more, a settings menu, the portal menu. Emulators like Dolphin or Xenia run the original game instead; both are fine ways to play.
 
@@ -166,7 +166,7 @@ new PC.
 
 ## Which disc
 
-The North American Xbox 360 disc, sold in Europe too ("Skylanders - Giants (USA, Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da,Fi)" in disc lists such as Redump, also listed without "Pt"): region-free `default.xex` (title `415608DA`), twelve languages on
+The European and North American Xbox 360 disc, which are the same ("Skylanders - Giants (USA, Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da,Fi)" in disc lists such as Redump, also listed without "Pt"): region-free `default.xex` (title `415608DA`), twelve languages on
 the disc. Its SHA-256 is in [docs/game/default.xex.sha256](game/default.xex.sha256); the setup,
 the game and the launcher check it. Another pressing with the same code (another language set, for example) works as well: they also compare the code part of the file ([docs/game/default.xex.code](game/default.xex.code)).
 

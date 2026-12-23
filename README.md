@@ -34,7 +34,8 @@ There is no download: your PC builds the game from your own disc. You need
 
 - Windows 10 or 11 and about 30 GB of free space while it builds
 - a graphics card with DirectX 12 ray tracing. Made and tested on a Radeon RX 9070 XT; NVIDIA and Intel cards have not been tried yet
-- your own **North American Xbox 360 disc** of the game as an ISO or a folder (other versions do not work)
+- your own **Xbox 360 disc** of the game, European or North American, as an ISO or a folder. `setup.bat` checks that it fits; the Wii, PS3 and
+  other versions are different programs and do not work
 
 1. Get the code into a short path, such as `C:\giants`:
 
