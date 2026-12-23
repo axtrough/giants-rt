@@ -81,7 +81,8 @@ static const float kLongestMemory = 16, kMovingMemory = 6;  // samples, one ever
 
 float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
   const float d = textures[depth_slot].Load(int3(clamp(pixel, 0, int2(size) - 1), 0)).x;
-  return d >= 1 ? 0 : depth_terms.y / (d + depth_terms.x);
+  // The last hundredth is of the layer behind the level: the same near plane, no far end, the whole range of depth.
+  return d >= 1 ? 0 : d > 0.9901 ? depth_terms.y / depth_terms.x / (1 - d) : depth_terms.y / (d + depth_terms.x);
 }
 float3 Position(int2 pixel, float w) {
   return float3(((pixel + 0.5 - jitter) / size * 2 - 1) * float2(1, -1) / projection * w, -w);

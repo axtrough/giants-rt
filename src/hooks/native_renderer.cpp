@@ -4209,14 +4209,18 @@ void Renderer::Render(CapturedFrame& frame) {
       with_maps += i == 0;
     }
 
-    const float nearest = std::clamp(draw.depth_offset, 0.0f, 1.0f),
+    // Some levels have a layer of rocks behind everything, in the hundredth of the depth before the sky's: too little to
+    // measure distances by. In the whole range, without a far end, it is still behind all else from 20 units on.
+    // shortcut: what of it is nearer than that sorts wrongly, give it its own near plane if a level has such.
+    const bool distant = lights.found && draw.depth_offset > 0.98f && draw.depth_offset <= kSkyDepth;
+    const float nearest = distant ? 0 : std::clamp(draw.depth_offset, 0.0f, 1.0f),
                 farthest = std::clamp(draw.depth_offset + draw.depth_scale, 0.0f, 1.0f);
     const D3D12_VIEWPORT viewport = {0, 0, over ? float(kWidth) : float(width_), over ? float(kHeight) : float(height_), nearest, farthest};
     // Eyes and other things without light, which hide what is behind them. Not a figure's depth, laid once more for the
     // silhouette it has behind walls.
     const bool only_moves = scaled && !solid && !glow && !over && opaque && (draw.color_mask & 7) && (draw.depth_control & 6) == 6 &&
                             draw.depth_offset <= kSkyDepth;
-    if (solid && !surface) surface = &draw;
+    if (solid && !surface && !distant) surface = &draw;
     // Of solid things the depth is there before the picture. Those without holes can have it before their normals too.
     const bool whole = solid && opaque && constants.alpha_cut < 0 && !pixel.writes_depth;
     const size_t pending = pending_;
