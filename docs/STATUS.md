@@ -1257,6 +1257,15 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Different from the original:** the pools are softer and a little darker in the middle, and what lies between them is lighter.
 - **Not checked:** rooms of other levels.
 
+**2026-12-23, afternoon: lava gives light.**
+
+- **Seen live beside the original, in the fire zone of Junkyard Isles:** lava, its cracks in the ground and the orange crystals
+  shine as in the original, and the rock around them is lit by them, ray traced; it stays lit when the lava leaves the picture.
+  277 to 287 pictures a second with frame generation, 161 to 165 from the game.
+- **Different from the original:** the ground there is warmer, as the sun is in the other places too; the original has it blue.
+- **Needs new material maps** (`tools/material_maps`): with older ones lava is dull as before.
+- **Not checked:** lava in other levels. Those that use the same texture (206, 207, 208) take part, others don't.
+
 **2026-12-23, midday: F9 brings the light along.**
 
 - **Seen live, in both renderers:** a place saved in the crystal cave, then a fresh start of the game and F9 from the ship: the cave

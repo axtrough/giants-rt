@@ -277,6 +277,10 @@ applies with type 1.
     condition and a strength; the alpha channel of the .gmat file holds them, 255 for none. Skinned meshes get a
     lamp for each of up to four groups of glowing triangles.
   - The boulders' cracks in Level_213 are a second texture, `greenplasma`, seen through holes: header value 3.
+  - Lava and the elemental crystals have header value 10 (`LIT` in make_maps.py): no light falls on them, they look as the
+    game draws them, and rays find them as lamps. The light is the texture's colour times that of the vertices, times three
+    strengths in the file's only texel, in eighths. The mask's own number can't tell them: 0.1 to 0.25, as for effects.
+    Lava is a blended sheet; where its vertices fade out (alpha under 0.5) rays pass.
 - **Clear coats.** Header values 4 and 5 mark the pictures of shiny balls that stand for a clear coat (eyes, glass,
   gems) and for metal. A coat mirrors 0.1 of what rays find head on, more at a slant, 0.5 at most. Crystals count as
   solid, in depth and for rays.

@@ -116,7 +116,7 @@ The game plays as it always did. On top of that:
 | Take figures off | Back + Y | F5 |
 | Settings | Back + RB | F4 |
 | Achievements | in the settings, under Game | F11 |
-| Which controller plays which player | L3 + R3 | F9 |
+| Which controller plays which player | L3 + R3 | C |
 
 The settings menu shows the keyboard keys for the game itself under Controls. A second player
 puts their Skylander on the same way.

@@ -189,6 +189,9 @@ WATER = {'waterd', 'watersplash_footprint'}
 GLOWS = {'greenplasma'}
 # Light that runs over the texture under it, as on the disc of a jump pad.
 SHINES = {'glow_streak', 'glow_streak_red'}
+# What shines by its own light: how strongly, against how bright its texture is. The lava's is dark, the game lays it
+# twice over itself. Red, green, blue: rock beside lava is red in the game, not yellow.
+LIT = {'lava': (26, 18, 16), 'crystal_edges': (0.25, 0.25, 0.25)}
 # The pictures of shiny balls that stand for what surfaces mirror, by how their names begin: those of eyes, glass and
 # gems, whose coat is clear, and those of metals.
 CLEAR = ('specrim_eye', 'specrim_bigeye', 'cyclopseye', 'glassesspec', 'glassenv', 'gem_env', 'lightmap3_spec_gem', 'rimcrystal', 'gel')
@@ -345,12 +348,18 @@ def make(source, target):
     report = open(os.path.join(previews, 'report.tsv'), 'w')
     report.write('key\tname\texponent\theight texels\tangle error\tinside out\troughness\tmetal\n')
     count, seen = 0, set()
+    lit = {key: LIT[name] for key, name in names.items() if name in LIT and 'sunsphere' not in paths[key].lower()}
+    for key, strength in lit.items():  # in eighths
+        with open(os.path.join(target, key + '.gmat'), 'wb') as file:
+            file.write(struct.pack('<4sIIfI4B', b'GMAT', 1, 1, 0, 10, *(round(s * 8) for s in strength), 255))
     for key, name in names.items():
         kind = 7 if name in SKIN else 4 if name.startswith(CLEAR) else 5 if name.startswith(METALLIC) else 0
         if kind:
             with open(os.path.join(target, key + '.gmat'), 'wb') as file:
                 file.write(struct.pack('<4sIIfI4B', b'GMAT', 1, 1, 0, kind, 255, 255, 255, 255))
     for key, bindings in sorted(uses.items(), key=lambda item: names.get(item[0], '')):
+        if key in lit:
+            continue
         name = names.get(key, key)
         normal_key = most_common([n for n, _, _ in bindings if n and names.get(n) != 'normalflat'])
         specular_key = most_common([s for _, s, _ in bindings if s and names.get(s) != 'black'])
@@ -397,7 +406,7 @@ def make(source, target):
         packed = np.round(packed * 255).astype('u1')
         with open(os.path.join(target, key + '.gmat'), 'wb') as file:
             # "GMAT", width, height, texels from the lowest (0) to the highest (255) height, 1 if the
-            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC, 7: SKIN, 8: SHINES, 9: FEATHERS), then RGBA8 rows: height, roughness, metal,
+            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC, 7: SKIN, 8: SHINES, 9: FEATHERS, 10: LIT), then RGBA8 rows: height, roughness, metal,
             # 255 less how much it glows.
             file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, 2 if name in WATER else 9 if name in FEATHERS else turned))
             file.write(packed.tobytes())

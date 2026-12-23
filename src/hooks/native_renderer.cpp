@@ -879,6 +879,22 @@ bool PaintedColors(const CapturedDraw& draw) {
   return false;
 }
 
+// The colours of its vertices on average, 0.5: as its textures. White if it has none.
+std::array<float, 3> MeanColor(const CapturedDraw& draw) {
+  for (const auto& element : draw.format.elements) {
+    if (element.usage != 4 || element.type != 5) continue;
+    const size_t offset = draw.format.Offset(element, draw.vertex_count), stride = draw.format.Stride(element);
+    if (!draw.vertex_count || offset + (draw.vertex_count - 1) * stride + 4 > draw.vertex_data.size()) break;
+    std::array<float, 3> sum = {};
+    for (size_t i = 0; i < draw.vertex_count; ++i) {
+      for (int k = 0; k < 3; ++k) sum[k] += draw.vertex_data[offset + i * stride + 1 + k];
+    }
+    for (float& color : sum) color /= 255.0f * draw.vertex_count;
+    return sum;
+  }
+  return {0.5f, 0.5f, 0.5f};
+}
+
 // The shaders' cbuffer Draw.
 struct Constants {
   float view_from_model[16];
@@ -954,6 +970,7 @@ struct Maps {
   bool glows = false;  // through the cracks of the layer over it
   bool shines = false;  // over the layer under it
   bool feathers = false;  // not metal, whatever its ball looks like
+  float own_light[3] = {};  // of lava and the like, on which no light falls: how much it gives, against how bright it looks
   float glow[3] = {};  // its light, linear
   NativeShadows::GlowMap parts;  // which of its texels glow; empty: none
 };
@@ -1446,7 +1463,8 @@ class Renderer {
       float texels;
       uint32_t kind;  // 1: its normal map is inside out; not used, the light falls on it as in the game. 2: water, 3: glows in cracks,
                       // 4: the shiny ball of a clear coat, 5: of metal, 7: of wet skin,
-                      // 8: light that runs over the layer under it, 9: paint without metal, whatever its ball looks like
+                      // 8: light that runs over the layer under it, 9: paint without metal, whatever its ball looks like,
+                      // 10: shines by its own light, its only texel says how strongly, in eighths
     } header;
     std::vector<uint8_t> pixels;  // none: it is not there or no such file
   };
@@ -2090,6 +2108,7 @@ void Renderer::KeepMaps(uint64_t content, const MapsFile& read) {
   maps.glows = header.kind == 3;
   maps.shines = header.kind == 8;
   maps.feathers = header.kind == 9;
+  for (int k = 0; k < 3 && header.kind == 10; ++k) maps.own_light[k] = pixels[k] / 8.0f;
   if (header.kind > 3 && header.kind < 8) maps.shiny = header.kind - 3;
   uint64_t metal = 0;
   for (size_t i = 2; i < pixels.size(); i += 4) metal += pixels[i];
@@ -3850,6 +3869,11 @@ void Renderer::Render(CapturedFrame& frame) {
 
     uint64_t contents[4] = {};
     const uint32_t reads = set_textures(draw, pixel, constants, contents);
+    const Maps* const own_light = lights.found && !skinned && !glow && !over && contents[0] && MapsOf(contents[0]).own_light[0] > 0 ? &MapsOf(contents[0]) : nullptr;
+    if (own_light) {
+      constants.traced = constants.kind = 0;
+      constants.baked_offset = -1;
+    }
     const bool puddle = constants.kind == 1 && contents[0] && MapsOf(contents[0]).water;
     if (puddle) {
       constants.kind = 7;
@@ -3897,7 +3921,7 @@ void Renderer::Render(CapturedFrame& frame) {
       const bool bumps = (pixel.textures >> (i ? 8 : 4)) & 1;
       if (!contents[i] || !(bumps || (!i && opaque && solid && !over && draw.layer_share == 1))) continue;
       const Maps& maps = MapsOf(contents[i]);
-      if (!maps.slot) continue;
+      if (!maps.slot || maps.own_light[0] > 0) continue;
       if (maps.water) {
         constants.water = solid && constants.traced;
         if (constants.water) constants.baked_offset = -1;
@@ -3999,14 +4023,18 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     // Eyes are drawn without light, but give some. Not without colour: the game draws the player's figure once more, for its
     // depth alone and close to the camera. As a lamp that copy lay as a long stripe in puddles.
-    const bool lamp = strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6 && (draw.color_mask & 7) &&
-                      draw.depth_offset <= kSkyDepth;
+    const bool lamp = (own_light || (strength > 0 && opaque && !glow && !over && (draw.depth_control & 6) == 6)) &&
+                      (draw.color_mask & 7) && draw.depth_offset <= kSkyDepth;
     // Those that move with bones too: for the rays, but above all so that where they were is kept.
     if (!solid && !lamp && !(skinned && only_moves)) continue;
     NativeShadows::Look look = {constants.textures[0][0], constants.textures[0][1],
-                                opaque ? std::max(constants.alpha_cut, 0.0f) : contents[3] ? 0.02f : 0.5f, !opaque};
+                                opaque ? std::max(constants.alpha_cut, 0.0f) : contents[3] && !own_light ? 0.02f : 0.5f, !opaque};
     // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
     std::fill_n(look.glow, 3, glow_strength * strength * strength);
+    if (own_light) {
+      const auto color = MeanColor(draw);
+      for (int k = 0; k < 3; ++k) look.glow[k] = own_light->own_light[k] * linear(2 * color[k]);
+    }
     // Small windows for a whole room: more than they look, and warm.
     if (house_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= std::array{16.0f, 10.0f, 5.0f}[k];
     if (level_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= kLampPower * constants.glow_tint[k];
