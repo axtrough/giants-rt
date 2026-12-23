@@ -18,7 +18,7 @@ the game's models, textures and lights: the eyes glow, the gem lights the grass,
 
 | | |
 |---|---|
-| ![A cave lit by its crystals](.github/images/cave.jpg) | ![A jump pad lights the rock and grass around it](.github/images/pad.jpg) |
+| ![A cave lit by its lamps and crystals](.github/images/cave.jpg) | ![A jump pad lights the rock and grass around it](.github/images/pad.jpg) |
 | ![Shadows and metal in the evening sun](.github/images/planks.jpg) | ![The settings menu](.github/images/menu.jpg) |
 
 Click a picture for its full 2560x1440. They are moments saved while playing, drawn again by the current renderer at its best

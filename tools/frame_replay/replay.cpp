@@ -254,6 +254,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("caching=")) FLAG_native_renderer_caching = value == "1";  // the same
     if (text.starts_with("rays=")) FLAG_native_renderer_rays = std::stoi(value);
     if (text.starts_with("softness=")) FLAG_native_renderer_shadow_softness = std::stod(value);
+    if (text.starts_with("parallax=")) FLAG_native_renderer_parallax = value == "1";
     if (text.starts_with("glow=")) FLAG_native_renderer_glow = std::stod(value);
     if (text.starts_with("sharpness=")) FLAG_native_renderer_sharpness = std::stod(value);
     if (text.starts_with("hdr=")) rex::ui::d3d12::hdr_on = value == "1";  // also writes <picture.bmp>.half: four floats of 16 bits a pixel
