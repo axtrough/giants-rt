@@ -1252,7 +1252,8 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Seen live:** Ninjini's smoke is smooth, without squares.
 - **Different from the original:** the middle of the room's floor is much darker, the sofas are brighter.
 - **Known:** F9 out of that room while the fairy talks leaves it dark until the talk ends, and its door shut until the next start.
-- **Not checked:** the metal pipes of the scrap barrels in the game; the portal with two figures.
+- **Seen live by the owner:** the pipes of the scrap barrels are metal.
+- **Not checked:** the portal with two figures.
 
 **2026-12-23, evening: the portal, slow pictures, developer page.**
 
