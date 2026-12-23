@@ -708,6 +708,8 @@ void Mirror(uint2 pixel, float w) {
       hit.glow = min(hit.glow, 0.25);
       light = min(light, 0.25);
     }
+    // Pools mirror sharply: a lamp shows its paint there, as it does to the eye. The marks over heads were white blobs.
+    if (pool) hit.glow /= max(max(hit.glow.r, hit.glow.g), max(hit.glow.b, 1));
     if (hit.along > 0) {
       light += Leaving(hit, origin + direction * hit.along);
     } else {

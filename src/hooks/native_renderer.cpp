@@ -662,7 +662,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     return float4(normalize(normal), (moving ? 1 : 0.25) + (water == 3 || shiny == 2 ? 4 : water == 4 ? 10 : water || mirror > 0 ? 2 : 0));
   }
   if (view == 4) {
-    clip(int(traced) - 1);
+    clip(traced && !scene_depth ? 1 : -1);  // sheets of mist would hide what is behind them
     return float4(shade, 1);
   }
   if (view == 6) return float4(Fetch(0, v.values[0].xy).rgb, o[0].a);
@@ -964,7 +964,7 @@ constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
 // Lamps of the level are small, too, for the rooms they light.
 constexpr float kLampPower = 40;
 // Glass domes with a light in them, which have the colour of the place.
-constexpr float kDomePower = 40;
+constexpr float kDomePower = 8, kCavernPower = 12;
 // Of the lamps only their baked light is left of. Matched by eye with what that looked like.
 constexpr float kHiddenPower = 4.6f;
 // The windows of the lamps in houses: this paint (plaster) with this gloss (bling). The game gives them no light.
@@ -1647,6 +1647,7 @@ class Renderer {
   float ambient_[4] = {};  // the last seen
   float ambient_light_[3][3] = {};  // the lamps it was seen with
   bool ambient_known_ = false;      // for those
+  bool closed_ = false;             // the level has no sky, as the caverns of Arkus
   std::chrono::steady_clock::time_point ambient_seen_;
   std::string last_shot_;
   int pictures_ = 0;  // since the last report
@@ -3506,9 +3507,13 @@ void Renderer::Render(CapturedFrame& frame) {
   }
   // Rooms and caves have no roof, for the camera, and a sun like the one outside, only weaker: what light there is should
   // come from their lamps and crystals. 0.31 to 0.37 inside, 0.5 and more outside. Where the lamps are known, no sun at all.
-  const float inside = std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
+  // Nor in a level without a sky, however bright the lamp of its characters: a whole frame has all there is of it.
+  if (frame.whole && lights.found) {
+    closed_ = std::none_of(frame.draws.begin(), frame.draws.end(), [&](const CapturedDraw& draw) { return in_scene(draw) && draw.depth_offset > kSkyDepth; });
+  }
+  const float inside = closed_ ? 1 : std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
   for (int k = 0; k < 3; ++k) {
-    sun_light[k] *= 1 - (hidden_lamps_.empty() ? 0.65f : 1) * inside;
+    sun_light[k] *= 1 - (hidden_lamps_.empty() && !closed_ ? 0.65f : 1) * inside;
     sky_light[k] *= 1 - (hidden_lamps_.empty() ? 0.35f : 0.7f) * inside;
   }
   const float sky_before = hidden_lamps_.empty() ? 1 : (1 - 0.35f * inside) / (1 - 0.7f * inside);
@@ -3966,7 +3971,10 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     const auto glowing = glow_of.find(mesh_of(draw));
     const bool house_lamp = contents[0] == kLampPaint && contents[3] == kLampGloss;
-    const float strength = house_lamp ? 1 : glowing != glow_of.end() ? glowing->second : 0;
+    // Rock and ground, which have two layers of paint with relief, only shimmer in the bloom: the walls of a cavern in
+    // Arkus lit it all blue.
+    const bool rock = level && pixel.textures >> 8 & 1 && pixel.lights >= 0 && !pixel.lit && colored;
+    const float strength = house_lamp ? 1 : glowing != glow_of.end() && !rock ? glowing->second : 0;
     // What glows and has no baked light gets none in the game, which shows its paint as it is: the glass domes of Arkus.
     // They are the lamps of that place, too.
     const bool dome = constants.traced && level && !colored && pixel.lights >= 0 && !pixel.lit && strength > 0 && !house_lamp;
@@ -3976,7 +3984,7 @@ void Renderer::Render(CapturedFrame& frame) {
     // A whole body that glows a little, as Sunburn's, is not a lamp as small eyes are: its paint would be all yellow.
     if (painted && constants.traced) constants.least_glow = strength * (skinned && draw.vertex_count > 1000 ? 0.6f : 1.0f);
     // A lamp of the level, as the red ones in Flynn's cabin, whose paint is white.
-    const bool level_lamp = !skinned && !constants.figure && !house_lamp && strength > 0.7f && painted && constants.traced;
+    const bool level_lamp = level && !skinned && !constants.figure && !house_lamp && strength > 0.7f && painted && constants.traced;
     if (level_lamp) {
       const auto& baked = BakedAround(frame, draw);
       // In the colour of its material: the gold ones of the last castle were white.
@@ -4106,6 +4114,15 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     // Small windows for a whole room: more than they look, and warm.
     if (house_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= std::array{16.0f, 10.0f, 5.0f}[k];
+    // In a cavern the small ones, as the orange discs in the walls of Arkus, are all the warm light there is.
+    else if (closed_ && level && painted && !level_lamp) for (float& one : look.glow) one *= kCavernPower;
+    // What the artists painted almost black hardly glows, as the coral under water in the pirates' town: 4 to 11 of 255.
+    // The crystals of the caves have 19 and more, and a strength of 0.3.
+    else if (level && colored && !level_lamp && strength > 0 && !own_light) {
+      const auto color = MeanColor(draw);
+      const float most = std::max({color[0], color[1], color[2]}) * 255;
+      if (most < 52) for (float& one : look.glow) one = std::min(one, glow_strength * 0.09f) * std::min(linear(most / 19), 1.0f);
+    }
     if (level_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= kLampPower * constants.glow_tint[k];
     if (dome) for (int k = 0; k < 3; ++k) look.glow[k] = kDomePower * (pixel.tint < 0 ? 1 : 2 * constant(draw, pixel.tint * 4 + k));
     if (constants.cracks > 0 && !skinned) {
@@ -4184,7 +4201,8 @@ void Renderer::Render(CapturedFrame& frame) {
         for (int i = 0; i < 3; ++i) sun[k] += lights.to_light[0][i] * world_from_view[i * 4 + k];
       }
       shadows_.AddUnseen(view_from_world, world_from_view, scene->first->projection, sun, frame.whole);
-      AddHiddenLamps(frame, view_from_world, world_from_view, inside);  // after it, which would keep them
+      // After it, which would keep them. In a cavern without a sky the lamps are there to see: their light would count twice.
+      AddHiddenLamps(frame, view_from_world, world_from_view, closed_ ? 0 : inside);
     }
     // The sky on the six sides of a box around the camera, along the axes of the world, for the rays that
     // meet nothing: with the shaders it is drawn with, side by side. See Sky in shaders/native_light.hlsl.

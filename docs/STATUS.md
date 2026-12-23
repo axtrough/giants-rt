@@ -1257,6 +1257,22 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Different from the original:** the pools are softer and a little darker in the middle, and what lies between them is lighter.
 - **Not checked:** rooms of other levels.
 
+**2026-12-23, evening: the other levels.**
+
+- **Compared with the original, at the start of 19 levels** (scenes saved there, redrawn while working). **Seen live beside the
+  original with the last build:** 202, 204, 205, 208, 215 and 008; with it but without the original beside it: 003, 207 and Junkyard
+  Isles; with an earlier build of today: 203 and 211.
+- **Fixed and seen live:** mist, snow and waterfalls were white or in blocks; the glass domes of Arkus light the rock around them;
+  a cavern without a sky has no sun (202 was blue all over: 410,000 units of its rock counted as lamps); coral under water no
+  longer lights the river bank of 008 pink; the "!" over a head was a white blob in puddles, now a faint reflection.
+- **All 36 playable Skylanders seen live** on the ship's deck after these changes: metal, eyes and glow as before. The 37th
+  figure, Mini Jini, is a sidekick and cannot be played alone.
+- **Speed at 1440p** in 202, 204, 205, 208, 215 and 008: 98 to 141 pictures a second from the game, on average over 5 s. The slowest
+  single picture took 98 to 145 ms; why was not looked into.
+- **Different from the original:** the pirate ship of 008 and its sea are darker, the floor of 207 is darker and browner, the snow of
+  003 is grey instead of blue, the red alarm light of 212 is missing, the rocks at the lower left of 203 are nearly black.
+- **Not checked:** those levels beyond their first room, HDR with the new light, NVIDIA's features.
+
 **2026-12-23, afternoon: lava gives light.**
 
 - **Seen live beside the original, in the fire zone of Junkyard Isles:** lava, its cracks in the ground and the orange crystals

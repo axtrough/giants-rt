@@ -551,8 +551,15 @@ A replay of such a scene is black but for the interface, because there is no ear
 
 ## Light inside
 
+A level without a sky (`closed_`: a whole frame has no draw behind `kSkyDepth`) is a cavern: no sun, whatever the game's main light
+says, and no search for hidden lamps, as the lamps are there to see. What lights Arkus are its glass domes (`dome`: glowing meshes of
+the level without baked light, `kDomePower`) and small discs in the walls (`kCavernPower`).
+
+The game's glow mask is not a list of lamps. Rock with two layers and relief is in it for a shimmer (`rock`), and so is coral that
+is painted almost black; both lit whole places when they counted as lamps. Pools show a lamp's paint, not its power (`Mirror`).
+
 Rooms and caves have no roof for the camera, so a sun ray reaches everything in them. The game knows: its main light is about
-0.37 inside against 0.73 and more outside. Below 0.6 the renderer turns the sun and the sky down (`inside`), and what glows does
+0.31 to 0.37 inside against 0.5 and more outside. Below 0.5 the renderer turns the sun and the sky down (`inside`), and what glows does
 the rest. The windows of house lamps have no glow in the game; they are known by their pair of textures (`kLampPaint`,
 `kLampGloss`) and give more light than they look, because they are small.
 

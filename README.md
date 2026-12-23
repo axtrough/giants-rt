@@ -3,7 +3,7 @@
 <p align="center"><b>Skylanders: Giants on PC, with every light ray traced.</b><br>
 The 2012 Xbox 360 game runs natively on Windows; a new Direct3D 12 renderer draws the whole picture.</p>
 
-![Ninjini on the castle island, drawn by the new renderer](.github/images/castle.jpg)
+![Tree Rex on an island above the clouds, drawn by the new renderer](.github/images/tree-rex.jpg)
 
 ## Why I made this
 
@@ -18,7 +18,9 @@ the game's models, textures and lights: the eyes glow, the gem lights the grass,
 
 | | |
 |---|---|
-| ![A cave lit by its lamps and crystals](.github/images/cave.jpg) | ![A jump pad lights the rock and grass around it](.github/images/pad.jpg) |
+| ![Prism Break's crystal lights the cave around it](.github/images/cave.jpg) | ![The glass domes and waterfalls of Arkus are its lamps](.github/images/arkus.jpg) |
+| ![Thumpback at the carnival at night](.github/images/carnival.jpg) | ![Lava and crystals light the rock](.github/images/lava.jpg) |
+| ![Ninjini on the castle island](.github/images/castle.jpg) | ![A jump pad lights the rock and grass around it](.github/images/pad.jpg) |
 | ![Shadows and metal in the evening sun](.github/images/planks.jpg) | ![The settings menu](.github/images/menu.jpg) |
 
 Click a picture for its full 2560x1440. They are moments saved while playing, drawn again by the current renderer at its best
@@ -69,7 +71,7 @@ HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR
 
 ## How far it is
 
-The tutorial level has been looked at closely, the other levels hardly. Known faults and measurements:
+The tutorial level has been looked at closely, of the 18 others the start of each beside the original. Known faults and measurements:
 [docs/native-renderer.md](docs/native-renderer.md); what each session did: [docs/STATUS.md](docs/STATUS.md).
 
 Something looks wrong? Press F7 there and [open an issue](https://github.com/axtrough/giants-rt/issues) with the picture `scene_....bmp`
