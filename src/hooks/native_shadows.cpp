@@ -338,7 +338,7 @@ bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
   desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
   for (UINT i = 0; i < kPictures; ++i) {
     desc.Format = view.Format = i == kOldDistance || i == kHalfDepth ? DXGI_FORMAT_R32_FLOAT
-                                : i == kHalfNormals        ? DXGI_FORMAT_R16G16B16A16_UNORM
+                                : i == kHalfNormals && !nvidia_networks ? DXGI_FORMAT_R16G16B16A16_UNORM
                                 : i == kHalfPaint          ? DXGI_FORMAT_R8G8B8A8_UNORM
                                 : i == kSun                ? DXGI_FORMAT_R8G8_UNORM  // the check needs two
                                 : i == kSunRaw             ? DXGI_FORMAT_R8_UNORM
@@ -1108,7 +1108,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     run({2}, {kSunRaw}, {kSun});
     bool regenerated = false;
     if (denoiser_ && denoiser_->ready) {
-      run({13}, {kRaw}, {kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw});
+      run({13, denoiser_->network.plain()}, {kRaw}, {kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw});
       for (UINT picture : {kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw}) turn(picture, kRead);
       turn(kHalfLight, kWrite);
       // The pixels traced lie beside the middle of each two by two, elsewhere in each frame: as TracedOne() in the shader.

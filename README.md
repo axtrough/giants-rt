@@ -1,17 +1,33 @@
-# Skylanders: Giants, ray traced
+<p align="center"><img src=".github/images/giants-rt.svg" alt="Giants RT" width="720"></p>
 
-Skylanders: Giants (Xbox 360, 2012) as a native Windows game with a new Direct3D 12 renderer: every light is ray traced.
-The game's own code runs, recompiled; the picture is drawn anew from its models, textures and lights.
+<p align="center"><b>Skylanders: Giants on PC, with every light ray traced.</b><br>
+The 2012 Xbox 360 game runs natively on Windows; a new Direct3D 12 renderer draws the whole picture.</p>
 
-Private repository, work in progress. You bring your own disc; nothing of the game is in here.
+![The same moment: the original on the left, the new renderer on the right](.github/images/valley.jpg)
+
+## Why I made this
+
+I wanted to see how Skylanders Giants could look as a true remake. So I had a little fun.
+
+It is not a filter over the old picture. The game's own code runs, recompiled for PC, and the renderer draws every frame anew from
+the game's models, textures and lights: the eyes glow, the gem lights the grass, the lamp lights the room.
+
+| | |
+|---|---|
+| ![Glowing parts give light, original left, new right](.github/images/glow.jpg) | ![A cave lit by its crystals](.github/images/cave.jpg) |
+| ![The ship's deck, original left, new right](.github/images/ship.jpg) | ![The settings menu](.github/images/menu.jpg) |
+
+**Work in progress.** You bring your own disc: nothing of the game is in here, and none of it can be asked for here.
 
 ## Play it
 
-You need Windows 10 or 11, a graphics card with DirectX 12 ray tracing (made and tested on a Radeon RX 9070 XT), your own
-**North American Xbox 360 disc** as an ISO or a folder, and about 15 GB of space.
+There is no download: your PC builds the game from your own disc. You need
 
-1. Get the code into a short path, such as `C:\giants` (you need access to both private repositories, this one and
-   [giants-raytracing](https://github.com/axtrough/giants-raytracing), which holds the SDK):
+- Windows 10 or 11 and about 30 GB of free space while it builds
+- a graphics card with DirectX 12 ray tracing. Made and tested on a Radeon RX 9070 XT; NVIDIA and Intel cards have not been tried yet
+- your own **North American Xbox 360 disc** of the game as an ISO or a folder (other versions do not work)
+
+1. Get the code into a short path, such as `C:\giants`:
 
    ```
    git clone https://github.com/axtrough/giants-rt.git C:\giants
@@ -29,6 +45,7 @@ To update: `git pull`, then `setup.bat` again.
 | Settings (ray tracing, FSR, HDR, everything else) | Back + RB | F4 |
 | Put figures on the portal, no real one needed | Guide, or Back + Start | F6 |
 | Game's textures / HD pack / first pack | | F1 |
+| Save the place where you stand / go back to it (new) | F4 > Game | Home / End |
 | Save the picture and its scene, to report what looks wrong | | F7 |
 
 HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR" there.
@@ -37,7 +54,7 @@ HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR
 
 - Sun shadows, sky light and bounced light, all traced; lamps, fire, eyes and crystals light what is around them
 - Mirrors in water, metal, gems and eyes; relief on stone and wood
-- AMD FSR for smooth edges, FSR Ray Regeneration for calm light (Radeon RX 9000), HDR
+- AMD FSR for smooth edges, FSR Ray Regeneration for calm light and FSR Frame Generation (Radeon RX 9000), Anti-Lag 2, HDR
 - HD textures and material maps, made on your PC from your own disc:
   [texture pack](tools/texture_pack/README.md), [material maps](tools/material_maps/README.md) (optional)
 
@@ -45,6 +62,9 @@ HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR
 
 The tutorial level has been looked at closely, the other levels hardly. Known faults and measurements:
 [docs/native-renderer.md](docs/native-renderer.md); what each session did: [docs/STATUS.md](docs/STATUS.md).
+
+Something looks wrong? Press F7 there and [open an issue](https://github.com/axtrough/giants-rt/issues) with the picture `scene_....bmp`
+from the game's folder. Keep the `.frame` file beside it to yourself: it holds parts of the game.
 
 ## For changing it
 
@@ -54,6 +74,7 @@ The tutorial level has been looked at closely, the other levels hardly. Known fa
 | `src/hooks/native_shadows.cpp`, `src/hooks/shaders/native_light.hlsl` | the ray scene and the traced light |
 | `src/hooks/native_upscaler.cpp` | AMD's FSR and Ray Regeneration |
 | `src/hooks/native_frame_capture.cpp` | what is taken from the running game |
+| `src/menu` | the settings menu |
 | `tools/frame_replay` | draws a saved scene without the game, for trying things out and measuring |
 | `thirdparty/rexglue-sdk` | the recompiler and its runtime, branch `dxr-prototype` of giants-raytracing |
 

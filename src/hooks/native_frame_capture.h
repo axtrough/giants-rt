@@ -94,12 +94,14 @@ struct CapturedFrame {
   std::vector<uint32_t> ramp;
   uint64_t frame_number;
   bool whole = false;  // the game left nothing out for being out of sight
+  std::chrono::steady_clock::time_point input{};  // when the game read the controller for it
   void Clear() {
     draws.clear();
     passes.clear();
     ramp.clear();
     frame_number = 0;
     whole = false;
+    input = {};
   }
 };
 
@@ -133,6 +135,9 @@ class FrameCapture {
     std::lock_guard lock(mutex_);
     whole_asked_ = true;
   }
+
+  // Called when the game reads a controller.
+  void ReadsInput();
 
   // Called at frame boundaries to swap the captured frame to the renderer.
   void EndFrame();

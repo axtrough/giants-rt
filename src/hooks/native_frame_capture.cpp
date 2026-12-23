@@ -13,6 +13,7 @@
 #include <rex/cvar.h>
 #include <rex/graphics/command_processor.h>
 #include <rex/graphics/graphics_system.h>
+#include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
 #include <rex/memory/utils.h>
@@ -367,24 +368,10 @@ void FrameCapture::EndFrame() {
   if (!Enabled()) return;
   last_vertex_shader_ = 0;
   std::unique_lock lock(mutex_);
-  // The game waits until the renderer has taken the frame before: each one is shown, evenly spaced. Not for long, in
-  // case it is busy loading.
   const auto came = std::chrono::steady_clock::now();
   made_ms_ += std::chrono::duration<double, std::milli>(came - last_end_).count();
-  if (REXCVAR_GET(native_renderer)) frame_ended_.wait_for(lock, std::chrono::milliseconds(50), [&] { return !frame_ready_; });
   building_.frame_number = ++frame_counter_;
-  const auto ended = std::chrono::steady_clock::now();
-  waited_ms_ += std::chrono::duration<double, std::milli>(ended - came).count();
-  if (building_.whole) {
-    REXLOG_INFO("NativeCapture: a whole frame took the game {:.1f} ms, the one before it {:.1f} ms",
-                std::chrono::duration<double, std::milli>(ended - last_end_).count(), last_ms_);
-  }
-  last_ms_ = std::chrono::duration<double, std::milli>(ended - last_end_).count();
-  if (last_ms_ > 35 && REXCVAR_GET(native_renderer)) {
-    REXLOG_INFO("NativeCapture: a frame took the game {:.0f} ms, {:.0f} of it waiting for the renderer", last_ms_,
-                std::chrono::duration<double, std::milli>(ended - came).count());
-  }
-  last_end_ = ended;
+  const bool whole = building_.whole;
   building_.ramp = GammaRamp();
   const auto now = std::chrono::steady_clock::now();
   if (REXCVAR_GET(native_capture) && now - last_report_ >= std::chrono::seconds(5)) {
@@ -438,6 +425,34 @@ void FrameCapture::EndFrame() {
     spare_.insert(spare_.end(), std::make_move_iterator(draws->rbegin()), std::make_move_iterator(draws->rend()));
   }
   building_.Clear();
+  // The game waits until the renderer has taken this frame: each one is shown, evenly spaced. Here and not before
+  // handing it over: the controller is read for the next one then, and not a frame too early. Not for long, in case
+  // the renderer is busy loading.
+  lock.lock();
+  const auto waits = std::chrono::steady_clock::now();
+  if (REXCVAR_GET(native_renderer)) frame_ended_.wait_for(lock, std::chrono::milliseconds(50), [&] { return !frame_ready_; });
+  const auto ended = std::chrono::steady_clock::now();
+  const double waited = std::chrono::duration<double, std::milli>(ended - waits).count();
+  waited_ms_ += waited;
+  const double took = std::chrono::duration<double, std::milli>(ended - last_end_).count();
+  if (whole) REXLOG_INFO("NativeCapture: a whole frame took the game {:.1f} ms, the one before it {:.1f} ms", took, last_ms_);
+  last_ms_ = took;
+  if (took > 35 && REXCVAR_GET(native_renderer)) {
+    REXLOG_INFO("NativeCapture: a frame took the game {:.0f} ms, {:.0f} of it waiting for the renderer", took, waited);
+  }
+  last_end_ = ended;
+}
+
+void FrameCapture::ReadsInput() {
+  if (!Enabled()) return;
+  {
+    std::lock_guard lock(mutex_);
+    if (building_.input != std::chrono::steady_clock::time_point{}) return;  // another controller, the same frame
+    building_.input = std::chrono::steady_clock::now();
+  }
+  if (!NativeRendererBeforeInput()) return;
+  std::lock_guard lock(mutex_);
+  building_.input = std::chrono::steady_clock::now();
 }
 
 bool FrameCapture::TakeFrame(CapturedFrame& out, int milliseconds) {
@@ -450,6 +465,15 @@ bool FrameCapture::TakeFrame(CapturedFrame& out, int milliseconds) {
 }
 
 }  // namespace native_capture
+
+// The game's only call of XamInputGetState, for the controller r3: with r4 its flags and r5 the state.
+REX_EXTERN(__imp__XamInputGetState);
+REX_HOOK_RAW(sub_82409BC8) {
+  native_capture::FrameCapture::Get().ReadsInput();
+  ctx.r5.u64 = ctx.r4.u64;
+  ctx.r4.s64 = 1;
+  __imp__XamInputGetState(ctx, base);
+}
 
 // The game's VdSwap call: every draw of the frame has been issued, on this same thread.
 void NativeFrameEndHook() {

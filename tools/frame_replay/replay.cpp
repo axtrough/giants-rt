@@ -236,7 +236,7 @@ bool SaveHalves(ID3D12Device* device, ID3D12Resource* picture, const std::string
 int main(int count, char** arguments) {
   if (count < 3) return std::puts("replay <frame> <picture.bmp> [setting=value ...]"), 1;
   bool debugged = false;
-  float pan = 0, walk = 0, camera[5] = {};  // the camera: a place in the level, and where it looks in degrees: around, up
+  float pan = 0, walk = 0, back = 0, camera[5] = {};  // the camera: a place in the level, and where it looks in degrees: around, up
   bool moved = false;
   int frames = 1, only = -1, skip = -1, hide_first = -1, hide_last = -1;
   FLAG_native_renderer_shot = arguments[2];
@@ -260,6 +260,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("camera=")) moved = std::sscanf(value.c_str(), "%f,%f,%f,%f,%f", camera, camera + 1, camera + 2, camera + 3, camera + 4) == 5;
     if (text.starts_with("walk=")) walk = std::stof(value);  // the same for the figures
     if (text.starts_with("pan=")) pan = std::stof(value);  // how far the camera slides with each frame; the last one is the frame as it was
+    if (text.starts_with("back=")) back = std::stof(value);  // with pan= and walk=: the last one is that part of a frame earlier, to compare .between with
     if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
     if (text.starts_with("only=")) only = std::stoi(value);
     if (text.starts_with("skip=")) skip = std::stoi(value);
@@ -309,19 +310,18 @@ int main(int count, char** arguments) {
   if (moved) Look(frame, camera);
   FLAG_native_renderer_shot = "";
   CapturedFrame again[3];  // the renderer adds to it, and looks at it until the next one is there
-  for (int i = 1; i < frames; ++i) {
+  for (int i = 1; i <= frames; ++i) {
+    if (i == frames) FLAG_native_renderer_shot = arguments[2];
     again[i % 3] = frame;
     for (CapturedDraw& draw : again[i % 3].draws) {
-      const float change[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, pan * (frames - i), 0, 0, 1};
+      const float change[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, pan * (frames - i + back), 0, 0, 1};
       if (pan) Move(draw, change);
       const bool figure = std::any_of(draw.format.elements.begin(), draw.format.elements.end(), [](const auto& e) { return e.usage == 6; });
-      const float step[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, walk * (frames - i), 0, 0, 1};
+      const float step[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, walk * (frames - i + back), 0, 0, 1};
       if (walk && figure) Move(draw, step);
     }
     renderer.Render(again[i % 3]);
   }
-  FLAG_native_renderer_shot = arguments[2];
-  renderer.Render(frame);
   if (rex::ui::d3d12::Hdr() && !SaveHalves(renderer.device(), rex::ui::d3d12::other_picture, arguments[2] + std::string(".half"))) std::puts("no .half");
   if (FLAG_native_renderer_generation && (!SaveHalves(renderer.device(), rex::ui::d3d12::other_between, arguments[2] + std::string(".between")) ||
                                           !SaveHalves(renderer.device(), rex::ui::d3d12::other_picture, arguments[2] + std::string(".handed")))) std::puts("no .between");

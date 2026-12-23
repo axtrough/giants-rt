@@ -698,7 +698,7 @@ void Mirror(uint2 pixel, float w) {
     // The normals around here too: the relief of a small coin is finer than the pixels.
     const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(k & 1, k >> 1 & 1), 0));
     const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
-    const float3 direction = Around(straight, Random(uint3(pixel, worn ? number * 32 + k : k)).xy, worn ? 0.15 : 0.03);
+    const float3 direction = Around(straight, Random(uint3(pixel, worn ? number * 32 + k : k)).xy, worn ? (moving ? 0.07 : 0.15) : 0.03);
     Surface hit = Nearest(origin, direction, 0);
     float3 light = Sprites(origin, direction, hit.along);
     if (worn && !moving) {  // floors and rails are rough: the glow of a figure's eyes lay on them as a sharp yellow spot
@@ -844,9 +844,11 @@ float2 Octahedron(float3 n) {
 void Halve(uint2 at) {
   const uint2 pixel = HalfPixel(at);
   const float w = Distance(pixel);
-  pictures[kHalfPaint][at] = 0.7;  // shortcut: the paint is not known before the picture is drawn; the same for all
+  // shortcut: the paint is not known before the picture is drawn; the same for all. apart: for NVIDIA's network, which
+  // smooths the light as it is.
+  pictures[kHalfPaint][at] = apart ? 1 : 0.7;
   if (w <= 0) {
-    pictures[kHalfDepth][at] = -1e7;  // beyond linearDepthBounds
+    pictures[kHalfDepth][at] = apart ? 1e6 : -1e7;  // beyond linearDepthBounds
     pictures[kHalfMotion][at] = pictures[kHalfRaw][at] = 0;
     pictures[kHalfNormals][at] = float4(0.5, 0.5, 1, 0);
     return;
@@ -863,6 +865,10 @@ void Halve(uint2 at) {
   pictures[kHalfMotion][at] = float4(motion, 0);
   pictures[kHalfNormals][at] = float4(Octahedron(normalize(mul(surface.xyz + float3(0, 0, 1e-6), (float3x3)world_from_view))), 1,
                                       moving ? 1 / 3.0 : 0);
+  if (apart) {  // the normal as it is, and how rough
+    pictures[kHalfDepth][at] = w;
+    pictures[kHalfNormals][at] = float4(normalize(mul(surface.xyz + float3(0, 0, 1e-6), (float3x3)world_from_view)), 1);
+  }
   pictures[kHalfRaw][at] = Picture(kRaw, pixel);
 }
 

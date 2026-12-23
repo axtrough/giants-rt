@@ -41,6 +41,14 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/skylanders-portal/CMakeLis
     message(FATAL_ERROR "thirdparty/skylanders-portal is missing. Run: git submodule update --init --recursive")
 endif()
 add_subdirectory(thirdparty/skylanders-portal)
+# Its menus with this game's own look: src/menu has two of its files and their header changed.
+get_target_property(_portal_sources skylanders_portal_rex SOURCES)
+list(REMOVE_ITEM _portal_sources src/portal_rex/menu_draw.cpp src/portal_rex/settings_menu.cpp)
+set_property(TARGET skylanders_portal_rex PROPERTY SOURCES ${_portal_sources})
+target_sources(skylanders_portal_rex PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/menu_draw.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/settings_menu.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/look.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/pad_picture.cpp")
+target_include_directories(skylanders_portal_rex BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/menu")
 
 # Recompiled code is generated from the user's own default.xex and is not in the repository.
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/sources.cmake")
@@ -81,6 +89,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/native_renderer.cpp
     src/hooks/native_shadows.cpp
     src/hooks/native_upscaler.cpp
+    src/hooks/native_ngx.cpp
     src/hooks/shader_translator.cpp
     src/hooks/rt_camera_hook.cpp
     src/hooks/language_region_hook.cpp
@@ -94,7 +103,8 @@ set(GIANTSRECOMP_SOURCES
 )
 
 if(WIN32)
-    add_executable(giantsrecompiled WIN32 ${GIANTSRECOMP_SOURCES})
+    enable_language(RC)
+    add_executable(giantsrecompiled WIN32 ${GIANTSRECOMP_SOURCES} src/giants_rt.rc)
 else()
     add_executable(giantsrecompiled ${GIANTSRECOMP_SOURCES})
 endif()
@@ -127,8 +137,7 @@ if(WIN32)
     # src/hooks/native_renderer.cpp
     target_link_libraries(giantsrecompiled PRIVATE d3d12 dxgi d3dcompiler)
 endif()
-# The exe's icon: the game's logo from the owner's disc (rom/nxeart), made at build time (#29).
-skylanders_game_icon(giantsrecompiled "${CMAKE_CURRENT_SOURCE_DIR}/rom")
+# The exe's icon is this project's own logo (tools/logo), not the disc's: see src/giants_rt.rc above.
 
 # --- Pinned game executable -------------------------------------------------
 # The disc check (skylanders-portal src/xex, cmake/game_xex.cmake): the supported discs' SHA-256
@@ -144,6 +153,14 @@ if(WIN32)
     if(FIDELITYFX_LIBRARIES)
         add_custom_command(TARGET giantsrecompiled POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FIDELITYFX_LIBRARIES} "$<TARGET_FILE_DIR:giantsrecompiled>"
+            VERBATIM)
+    endif()
+    # NVIDIA's the same way (src/hooks/native_ngx.cpp): include, lib and bin of the DLSS SDK 310.9, and NVAPI (not in git).
+    file(GLOB NGX_LIBRARIES "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ngx/bin/*.dll")
+    if(NGX_LIBRARIES)
+        target_link_libraries(giantsrecompiled PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ngx/lib/nvsdk_ngx_d.lib")
+        add_custom_command(TARGET giantsrecompiled POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${NGX_LIBRARIES} "$<TARGET_FILE_DIR:giantsrecompiled>"
             VERBATIM)
     endif()
 endif()

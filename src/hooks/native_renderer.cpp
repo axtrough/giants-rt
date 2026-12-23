@@ -46,8 +46,10 @@
 #include <rex/ui/d3d12/d3d12_hdr.h>
 #include <rex/ui/d3d12/d3d12_other_picture.h>
 
+#include "../../thirdparty/fidelityfx/antilag2/ffx_antilag2_dx12.h"
 #include "mip_levels.h"
 #include "native_frame_capture.h"
+#include "native_ngx.h"
 #include "native_shadows.h"
 #include "native_upscaler.h"
 #include "shader_translator.h"
@@ -79,6 +81,14 @@ REXCVAR_DEFINE_DOUBLE(native_renderer_glow, 1, "Graphics",
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(native_renderer_generation, false, "Graphics",
                     "AMD FSR Frame Generation: the native renderer shows a picture of its own between each two of the game")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(native_renderer_anti_lag, false, "Graphics",
+                    "AMD Anti-Lag 2, on GeForce cards NVIDIA Reflex: the game reads the controller as late as it can, with the "
+                    "native renderer")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(native_renderer_dlss, false, "Graphics",
+                    "NVIDIA's DLSS, DLSS Frame Generation and DLSS Ray Reconstruction in place of AMD's FSR in the native "
+                    "renderer, on GeForce RTX cards (untested)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(native_renderer_parallax, true, "Graphics",
                     "The relief of stone and wood shifts with the camera in the native renderer")
@@ -115,6 +125,9 @@ constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 // brighter than white.
 std::mutex numbers_mutex;
 std::string numbers;  // for NativeRendererNumbers()
+AMD::AntiLag2DX12::Context anti_lag;       // the driver's, which takes calls from any thread
+std::atomic<bool> anti_lag_ready = false;  // set once: the card has it
+std::atomic<bool> reflex_ready = false;    // the same, NVIDIA's
 
 bool paint_hdr = false;  // follows rex::ui::d3d12::Hdr() between two pictures
 DXGI_FORMAT PaintFormat() { return paint_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : kColorFormat; }
@@ -156,7 +169,7 @@ cbuffer Draw : register(b0) {
   uint baked_stream, baked_stride;
   uint mirror_slot, water;  // water: its surface mirrors; 2: a puddle, 3: worn metal, 4: a pool on the ground
   uint air_slot;
-  float cracks;  // how much the first layer glows where the second is clear, as in the mask of the bloom
+  float cracks;  // how much the first layer glows where the second is clear, as in the mask of the bloom; -1: the second shines
   uint glow_slot;  // not 0: the maps whose alpha channel says how much each texel glows, 1 for not at all
   float least_glow;  // what the game's mask has for the whole mesh
   uint shiny;  // the picture of a shiny ball is one of 1: eyes, glass or gems, 2: metal, 4: wet skin; 3: on something see-through
@@ -321,6 +334,7 @@ float4 Fetch(int sampler_index, float2 uv) {
   uint4 which = textures[sampler_index];
   float4 t = heap[which.x].SampleGrad(samplers[which.y], uv, dx, dy);
   if (brightest > 0) t = min(t, brightest);
+  if (cracks < 0 && sampler_index == 1) t.rgb /= max(shade, 0.1);  // shade is multiplied in after it: none on this
   return t;
 }
 // A highlight of the game is cosine ^ n, exp2(exponent). Where the roughness map is rougher than its
@@ -594,6 +608,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
   if (view == 6) return float4(Fetch(0, v.values[0].xy).rgb, o[0].a);
   if (view > 4) return float4(heap[sun_slot].Load(int3(v.position.xy, 0)).rg, 0, 1);
   if (view) {
+    clip(layers[0].slot || traced ? 1 : -1);  // not effects and sheens over what is shown
     float3 maps = layers[0].slot ? heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0).rgb : 0;
     return float4(maps[view - 1].xxx, 1);
   }
@@ -625,6 +640,28 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     const float3 surface = any(mapped != 0) ? normalize(mapped) : n;
     const float mirrored = maps.b * saturate(1.6 - 1.2 * maps.g) * (0.1 + 0.6 * pow(1 - saturate(dot(surface, e)), 5)) * around.a;
     o[0].rgb = Shown(pow(max(o[0].rgb, 0), 2.2) * (1 - mirrored) + around.rgb * mirrored);
+  }
+  if (shiny == 2 && mirror > 0 && around.a > 0) {
+    // Bare metal: the sun's own picture, which the rays leave out, in the metal's colour, and at a slant it mirrors all
+    // that comes, whatever its colour.
+    const float3 surface = normalize(heap[normals_slot].Load(int3(v.position.xy, 0)).xyz), halfway = normalize(e + to_sun.xyz);
+    const float rough = layers[0].slot ? heap[layers[0].slot].SampleLevel(samplers[0], layer_uv[0], 0).g : 0.35;
+    // GGX, of alpha squared. Armour is polished: a small bright glint on a wide sheen, where a deck has only its own.
+    const float across = saturate(dot(surface, halfway));
+    const float2 wide = figure ? float2(max(pow(0.55 * rough, 4), 2e-3), 0.18) : max(pow(rough, 4), 2e-3);
+    const float2 lobes = wide / (3.14159 * pow(across * across * (wide - 1) + 1, 2));
+    // A flat plate is all glint at once: a jump pad's blue turned white. bend: the radius of what is round.
+    const float bend = length(fwidth(v.eye)) / max(length(fwidth(n)), 1e-6);
+    const float2 glint = min(lobes * (figure ? float2(0.15, 0.25) : float2(0.25, 0)), 8) / (1 + bend * bend / 10);
+    const float3 paint = pow(saturate(Fetch(0, paint_uv).rgb * 2), 2.2);
+    const float3 own = max(paint, 0.04) * clamp(0.5 / max(max(paint.r, max(paint.g, paint.b)), 0.04), 1, 4);
+    // Painted armour is steel under lacquer, which mirrors without the paint's colour: blue paint alone swallows the
+    // light of wood and grass. The more, the stronger the colour; none on bare steel.
+    const float most = max(paint.r, max(paint.g, paint.b));
+    const float coat = figure ? 1 - min(paint.r, min(paint.g, paint.b)) / max(most, 0.02) : 0;
+    const float slant = pow(1 - saturate(dot(surface, e)), 5);
+    const float3 mirrored = around.rgb * lerp(slant, 1, 0.12 * coat) + own * Weight(around.rgb) * 0.6 * coat;
+    o[0].rgb = Shown(pow(max(o[0].rgb, 0), 2.2) + ((own * (glint.x + glint.y) + coat * glint.x) * sunned + mirrored) * mirror);
   }
   // The sky's paint ends at white. Where it is brightest the sun stands behind it.
   if (kind != 4 && far_sky && brightest > 1) o[0].rgb *= 1 + 0.7 * pow(smoothstep(0.7, 1, Weight(saturate(o[0].rgb))), 2);
@@ -741,6 +778,31 @@ bool Covers(const CapturedDraw& pass, UINT width, UINT height) {
   return (most[0] == whole[0] && most[1] == whole[1]) || (most[0] == 1920 && most[1] == 1080);
 }
 
+// Whether it lies in a corner of the picture and ends at two of its sides: the game darkens the corners that way, among
+// the draws of the interface.
+bool Corner(const CapturedDraw& pass) {
+  if (pass.primitive_type != 6 || pass.vertex_count != 4 || pass.vertex_data.size() != 4 * 20 || pass.constants.size() < 16) return false;
+  auto number = [](const void* from) {
+    uint32_t word;
+    std::memcpy(&word, from, 4);
+    return std::bit_cast<float>(_byteswap_ulong(word));
+  };
+  float least[2] = {9, 9}, most[2] = {-9, -9};
+  for (int i = 0; i < 4; ++i) {
+    float at[4];
+    for (int k = 0; k < 4; ++k) {
+      at[k] = number(&pass.constants[12 + k]);
+      for (int j = 0; j < 3; ++j) at[k] += number(&pass.vertex_data[i * 20 + j * 4]) * number(&pass.constants[j * 4 + k]);
+    }
+    for (int k = 0; k < 2; ++k) {
+      least[k] = std::min(least[k], at[k] / at[3]);
+      most[k] = std::max(most[k], at[k] / at[3]);
+    }
+  }
+  auto ends = [&](int k) { return (std::fabs(least[k] + 1) < 0.01f) != (std::fabs(most[k] - 1) < 0.01f); };
+  return ends(0) && ends(1);
+}
+
 // Whether its vertices have colours above half grey, which is none, and no darker ones: they add light, as on the
 // arrows that show the way, and are no baked shade.
 bool BrightColors(const CapturedDraw& draw) {
@@ -805,6 +867,8 @@ struct Constants {
 // shortcut: found by comparing the first level's pictures with the game's own; every level should be, once
 // others have been seen.
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
+// The windows of the lamps in houses: this paint (plaster) with this gloss (bling). The game gives them no light.
+constexpr uint64_t kLampPaint = 0x5db2f495f13a959dull, kLampGloss = 0x70b80f216adb876full;
 // Those fit the level, whose light the game bakes; for its characters and loose things (barrels, gates) see Lifted.
 // Light can be brighter than the display; both by eye.
 constexpr float kGlowStrength = 8, kSpriteStrength = 12;  // times the setting
@@ -827,6 +891,7 @@ struct Maps {
   uint32_t shiny = 0;  // as in the constants
   float metal = 0;  // how much of it is
   bool glows = false;  // through the cracks of the layer over it
+  bool shines = false;  // over the layer under it
   float glow[3] = {};  // its light, linear
   NativeShadows::GlowMap parts;  // which of its texels glow; empty: none
 };
@@ -1002,7 +1067,7 @@ struct TextureInfo {
 enum Place : UINT { kScene, kGlow, kHalf, kFinal, kDone, kFinalGlow, kPlaces };
 
 constexpr UINT kNormalsTarget = kBuffers + 2 * kPlaces, kSkyTarget = kNormalsTarget + 1, kMotionTarget = kSkyTarget + 1,
-               kHandedTargets = kMotionTarget + 1;  // for TargetView
+               kBareTarget = kMotionTarget + 1, kHandedTargets = kBareTarget + 1;  // for TargetView
 constexpr DXGI_FORMAT kMotionFormat = DXGI_FORMAT_R16G16_FLOAT;
 constexpr DXGI_FORMAT kNormalFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr D3D12_RESOURCE_STATES kReadable =
@@ -1148,12 +1213,16 @@ std::string UseTracedLight(std::string code, const TranslatedShader& translated)
   const std::string sun = "C[" + std::to_string(first) + "].";
   // Baked light has the light of the vertex normal in it: the shader takes that off the normal map's, and
   // asks for the vertex normal's first. So do lit boulders, for the glow under the stone, which has the normal map.
+  // Where a lamp comes near, as with the shield up, others ask for it last: it is the one the shader has not worked out.
+  bool worked_out = false;
   for (size_t from = 0, n = 0; n < 2 && (from = code.find(sun, from)) != std::string::npos; from += 5) {
     const size_t line = code.rfind('\n', from) + 1;
     int which = 0;
     char have[5] = {}, want[5] = {};
     if (std::sscanf(code.c_str() + line, "  v = (dot(Mul(r%d.%4[xyzw], (-C[%*d].%4[xyzw])).xyz", &which, have, want) != 3) continue;
     ++n;
+    if (code.rfind("\n  r" + std::to_string(which) + ".", line - 1) != std::string::npos) worked_out = true;
+    else if (worked_out) continue;
     const std::string take = "  mapped." + std::string(want, 3) + " = r" + std::to_string(which) + "." + std::string(have, 3) + ";\n";
     code.insert(line, take);
     from += take.size();
@@ -1314,7 +1383,8 @@ class Renderer {
       uint32_t width, height;
       float texels;
       uint32_t kind;  // 1: its normal map is inside out; not used, the light falls on it as in the game. 2: water, 3: glows in cracks,
-                      // 4: the shiny ball of a clear coat, 5: of metal, 7: of wet skin
+                      // 4: the shiny ball of a clear coat, 5: of metal, 7: of wet skin,
+                      // 8: light that runs over the layer under it
     } header;
     std::vector<uint8_t> pixels;  // none: it is not there or no such file
   };
@@ -1344,6 +1414,7 @@ class Renderer {
     std::vector<const char*> parts;
     UINT64 fence;
     UINT turn;
+    std::chrono::steady_clock::time_point input;  // of the frame, which the renderer may fill anew by then
   };
   std::deque<Submitted> submitted_;  // two at most
   ComPtr<ID3D12GraphicsCommandList4> list_;
@@ -1408,6 +1479,7 @@ class Renderer {
   // shortcut: nothing waits for that work; more of them if the picture tears.
   static constexpr UINT kHanded = 6;  // two being drawn, up to three the presenter holds
   ComPtr<ID3D12Resource> handed_[kHanded], between_[kHanded];
+  ComPtr<ID3D12Resource> bare_;  // the picture before the interface, for the generator
   std::shared_ptr<Coming<NativeGenerator>> generator_;
   bool generated_ = false;  // from the last frame on: it knows that one
   std::chrono::steady_clock::time_point last_generated_;
@@ -1525,6 +1597,17 @@ bool Renderer::Initialize() {
     card->GetDesc1(&card_desc);
   }
   CHECK(D3D12CreateDevice(card.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device_)));
+  if (!anti_lag_ready) {
+    const HRESULT anti_lag_there = AMD::AntiLag2DX12::Initialize(&anti_lag, device_.Get());
+    anti_lag_ready = anti_lag_there == S_OK;
+    REXLOG_INFO("NativeRenderer: AMD Anti-Lag 2 is {}there ({:08X})", anti_lag_ready ? "" : "not ", uint32_t(anti_lag_there));
+    // With pictures in between the driver has to know which are the game's.
+    if (anti_lag_ready) rex::ui::d3d12::BeforeOtherPictureShown([](bool between) { AMD::AntiLag2DX12::SetFrameGenFrameType(&anti_lag, between); });
+  }
+  if (card_desc.VendorId == 0x10DE && !reflex_ready) {
+    reflex_ready = NativeReflexThere(device_.Get());
+    REXLOG_INFO("NativeRenderer: NVIDIA Reflex is {}there", reflex_ready ? "" : "not ");
+  }
   REXLOG_INFO("NativeRenderer: graphics card {}", std::string(card_desc.Description, card_desc.Description + wcslen(card_desc.Description)));
   D3D12_COMMAND_QUEUE_DESC queue_desc = {};
   CHECK(device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)));
@@ -1544,7 +1627,7 @@ bool Renderer::Initialize() {
                                         &swap_chain));
   CHECK(swap_chain.As(&swap_chain_));
 
-  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + 2 * kPlaces + 3 + kHanded}  /* the normals, the sky, the motion */;
+  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + 2 * kPlaces + 4 + kHanded}  /* the normals, the sky, the motion, the bare one */;
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&rtv_heap_)));
   heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3};
   CHECK(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&dsv_heap_)));
@@ -1762,7 +1845,14 @@ void Renderer::Rest() {
 void Renderer::SwitchSize() {
   const int wanted = std::clamp(REXCVAR_GET(native_renderer_fsr), 0, 4);
   const bool hdr = rex::ui::d3d12::Hdr();
-  if (wanted != fsr_ || hdr != paint_hdr) {
+  const bool nvidia = REXCVAR_GET(native_renderer_dlss) && NativeRendererVendor() == 0x10DE, other = nvidia != nvidia_networks;
+  if (other) {
+    Finish();
+    nvidia_networks = nvidia;
+    generator_.reset();
+    if (regeneration_) shadows_.Regenerate(regeneration_ = false);  // on again below
+  }
+  if (wanted != fsr_ || hdr != paint_hdr || other) {
     Finish();
     if (hdr != paint_hdr) {
       paint_hdr = hdr;
@@ -1925,7 +2015,8 @@ void Renderer::KeepMaps(uint64_t content, const MapsFile& read) {
   maps.slot = next_slot_++;
   maps.water = header.kind == 2;
   maps.glows = header.kind == 3;
-  if (header.kind > 3) maps.shiny = header.kind - 3;
+  maps.shines = header.kind == 8;
+  if (header.kind > 3 && !maps.shines) maps.shiny = header.kind - 3;
   uint64_t metal = 0;
   for (size_t i = 2; i < pixels.size(); i += 4) metal += pixels[i];
   maps.metal = header.kind < 2 ? float(metal) / (255.0f * header.width * header.height) : 0;
@@ -2504,6 +2595,9 @@ void Renderer::HandOver() {
     for (size_t i = 1; i < parts.size(); ++i) part_ms_[parts[i]] += double(at[i] - at[i - 1]) * 1000 / stamp_frequency_;
     stamps_read_->Unmap(0, nullptr);
   }
+  if (const auto input = submitted_.front().input; input != std::chrono::steady_clock::time_point{}) {
+    part_ms_["from the controller to the finished picture"] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - input).count();
+  }
   rex::ui::d3d12::SetOtherPicture(submitted_.front().handed, submitted_.front().between);
   submitted_.pop_front();
 }
@@ -2719,21 +2813,23 @@ void FillGrass(CapturedFrame& frame) {
     std::memcpy(&word, &value, 4);
     return _byteswap_ulong(word);
   };
-  // Where the layer number is in the constants of both shaders; false: b is not the layer above a.
-  auto above = [&](const CapturedDraw& a, const CapturedDraw& b, size_t at[2]) {
+  // Where the layer number is in the constants of both shaders; false: b is not the layer above a. It can be there more
+  // than twice: with a character's shield up the shaders take it from another place, and the old one keeps what the last
+  // grass left in it.
+  auto above = [&](const CapturedDraw& a, const CapturedDraw& b, std::vector<size_t>& at) {
+    at.clear();
     if (a.vertex_count != b.vertex_count || a.index_count != b.index_count || a.first_index != b.first_index ||
         a.vertex_data.size() != b.vertex_data.size() || a.constants.size() != b.constants.size() ||
         a.index_data != b.index_data || a.vertex_shader != b.vertex_shader || a.pixel_shader != b.pixel_shader ||
         std::memcmp(a.texture_fetch, b.texture_fetch, sizeof(a.texture_fetch))) {
       return false;
     }
-    size_t found = 0;
     for (size_t k = 0; k < a.constants.size(); ++k) {
       if (a.constants[k] == b.constants[k]) continue;
-      if (found == 2 || number(b.constants[k]) != number(a.constants[k]) + 1) return false;
-      at[found++] = k;
+      if (at.size() == 4 || number(b.constants[k]) != number(a.constants[k]) + 1) return false;
+      at.push_back(k);
     }
-    return found == 2 && at[0] < 1024 && at[1] >= 1024;
+    return !at.empty() && at.front() < 1024 && at.back() >= 1024;
   };
 
   std::vector<CapturedDraw> draws;
@@ -2746,7 +2842,7 @@ void FillGrass(CapturedFrame& frame) {
       if (element.usage == 0 && element.type == 2) position = &element;
     }
     const CapturedDraw* next = nullptr;
-    size_t at[2];
+    std::vector<size_t> at;
     // Blended, and without writing depth.
     if (position && (layer.blend_control & 0x1FFF) == 0x0706 && !(layer.depth_control & 4)) {
       for (size_t k = i + 1; k < std::min(i + kReach, frame.draws.size()) && !next; ++k) {
@@ -3024,18 +3120,24 @@ void Renderer::Render(CapturedFrame& frame) {
     break;  // later passes can match by what is left in a slot they do not read
   }
   // The scene's particles too are painted once more, into the mask of its glowing things, before the pass
-  // that reads the scene and that mask: without blending, unlike any that belong in the scene.
-  size_t scene_masks = 0, scene_masks_end = 0, scene_ends = SIZE_MAX;
+  // that reads the scene and that mask: without blending, unlike any that belong in the scene. While a character is
+  // changed for another it goes on after that pass: more of the scene, the mask taken out of it again, more of the mask,
+  // now with blending, and the same pass once more.
+  std::vector<bool> scene_mask(frame.passes.size());
+  size_t scene_ends = SIZE_MAX;
   for (size_t i = 0; i < frame.passes.size(); ++i) {
     const auto& fetch = frame.passes[i].texture_fetch;
     auto scene_picture = [&](size_t k) { return (fetch[k][1] & 0x3F) == 6 && fetch[k][2] == ((703u << 13) | 1263u); };
     if (!scene_picture(0) || !scene_picture(1) || (fetch[0][1] ^ fetch[1][1]) >> 12 == 0) continue;
-    scene_masks = scene_masks_end = scene_ends = i;
-    while (scene_masks && frame.passes[scene_masks - 1].surface_info == scene_surface_ &&
-           (frame.passes[scene_masks - 1].blend_control & 0x1FFF1FFF) == 0x00010001) {
-      --scene_masks;
+    // Later passes can match by what is left in a slot they do not read.
+    if (scene_ends != SIZE_MAX && (frame.passes[i].surface_info != scene_surface_ ||
+                                   (ShaderOf(frame.passes[i].pixel_shader, kPixel, frame.passes[i].booleans).textures & 3) != 3)) continue;
+    for (size_t k = i; k && (scene_ends == SIZE_MAX || k - 1 > scene_ends); --k) {
+      const CapturedDraw& before = frame.passes[k - 1];
+      if (before.surface_info != scene_surface_ || ((before.blend_control & 0x1FFF1FFF) != 0x00010001 && !painted_before(k - 1))) break;
+      scene_mask[k - 1] = true;
     }
-    break;
+    if (scene_ends == SIZE_MAX) scene_ends = i;
   }
   Precompile(frame.draws, [&](const CapturedDraw& draw) { return in_scene(draw) || glows(draw) || figure(draw); });
   Precompile(frame.passes, [&](const CapturedDraw& pass) { return place_of(pass) != kPlaces; });
@@ -3106,6 +3208,13 @@ void Renderer::Render(CapturedFrame& frame) {
     const float ambient = lights.ambient[k];
     sun_light[k] = kSunStrength * (linear(lights.light[0][k] + ambient) - linear(ambient));
     sky_light[k] = kSkyStrength * linear(ambient + 0.7f * lights.light[1][k]);
+  }
+  // Rooms and caves have no roof, for the camera, and a sun like the one outside, only weaker: what light there is should
+  // come from their lamps and crystals. 0.37 inside, 0.73 and more outside.
+  const float inside = std::clamp((0.6f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.2f, 0.0f, 1.0f);
+  for (int k = 0; k < 3; ++k) {
+    sun_light[k] *= 1 - 0.65f * inside;
+    sky_light[k] *= 1 - 0.35f * inside;
   }
   auto set_light = [&](Constants& constants) {
     std::copy_n(lights.to_light[0], 3, constants.to_sun);
@@ -3202,6 +3311,7 @@ void Renderer::Render(CapturedFrame& frame) {
     bool only_moves = false;  // no light falls on it: its motion alone goes before the picture
     bool resolve = false;  // the scene is done before it
     bool covers = false;  // all of where it is drawn, with colours of its own
+    bool corner = false;  // of the finished picture, darkened
     uint32_t* textures = nullptr;  // its constants', if it reads any of the places: first which place, see kPlaceSlots
   };
   std::vector<Ready> ready, cracks;  // cracks: once more, for the mask of the bloom
@@ -3285,7 +3395,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (place == kPlaces) return;
     const size_t number = &pass - frame.passes.data();
     const bool mask = place == kFinal && number >= masks && number < masks_end;
-    if (mask || (place == kScene && number >= scene_masks && number < scene_masks_end)) place = mask ? kFinalGlow : kGlow;
+    if (mask || (place == kScene && scene_mask[number])) place = mask ? kFinalGlow : kGlow;
     const Shader& vertex = ShaderOf(pass.vertex_shader, kVertex, pass.booleans);
     const Shader& pixel = ShaderOf(pass.pixel_shader, kPixel, pass.booleans);
     // Only its stream 0 is captured, which is fetch constant 95.
@@ -3360,6 +3470,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (reads) mesh.textures = textures_put;
     for (UINT i = 0; i < 16; ++i) mesh.places[i] = Ready::PlaceOf(constants.textures[i][0]);
     mesh.covers = Covers(pass, WidthOf(place), HeightOf(place));
+    mesh.corner = place == kFinal && !mesh.covers && Corner(pass);
     if (reads & (1 << kGlow | 1 << kFinalGlow)) {  // the mask is done but for these
       ready.insert(ready.end(), cracks.begin(), cracks.end());
       cracks.clear();
@@ -3531,6 +3642,8 @@ void Renderer::Render(CapturedFrame& frame) {
     if (contents[3] && constants.traced) constants.shiny = solid && !opaque ? 3 : MapsOf(contents[3]).shiny;
     const Maps* const inside = contents[0] && contents[1] && solid && constants.traced ? &MapsOf(contents[0]) : nullptr;
     if (inside && inside->glows) constants.cracks = kCracks;
+    // Light that runs over a surface, as on the disc of a jump pad.
+    else if (inside && !skinned && (pixel.textures & 2) && MapsOf(contents[1]).shines) constants.cracks = -1;
     if (constants.traced && pixel.lit) {
       constants.figure = 1;
       constants.baked_offset = -1;  // the colours of its vertices are paint, Tree Rex's darken him by half
@@ -3543,7 +3656,8 @@ void Renderer::Render(CapturedFrame& frame) {
       }
     }
     const auto glowing = glow_of.find(mesh_of(draw));
-    const float strength = glowing != glow_of.end() ? glowing->second : 0;
+    const bool house_lamp = contents[0] == kLampPaint && contents[3] == kLampGloss;
+    const float strength = house_lamp ? 1 : glowing != glow_of.end() ? glowing->second : 0;
     const Maps* const painted = contents[0] && !glow && !over && opaque ? &MapsOf(contents[0]) : nullptr;
     if (painted && !painted->parts.texels.empty()) constants.glow_slot = painted->slot;
     if (painted && constants.traced) constants.least_glow = strength;
@@ -3558,8 +3672,11 @@ void Renderer::Render(CapturedFrame& frame) {
         if (constants.water) constants.baked_offset = -1;
         continue;
       }
-      // shortcut: figures without a shiny ball stay dull, their metal is a matter of a few textures.
-      if (!i && maps.metal > 0.1f && opaque && solid && constants.traced && (contents[3] ? constants.shiny == 2 : !skinned)) constants.water = 3;
+      // The map knows better than the ball: the same one lights Chop Chop's armour and Tree Rex's bark.
+      if (!i && maps.metal > 0.1f && opaque && solid && constants.traced && (!constants.shiny || constants.shiny == 2)) {
+        constants.water = 3;
+        if (contents[3]) constants.shiny = 2;
+      }
       auto& layer = constants.layers[i];
       layer.slot = maps.slot;
       layer.roughness = maps.roughness;
@@ -3656,10 +3773,15 @@ void Renderer::Render(CapturedFrame& frame) {
                                 opaque ? std::max(constants.alpha_cut, 0.0f) : contents[3] ? 0.02f : 0.5f, !opaque};
     // Squared: coins have 0.2 for a shimmer in the bloom, eyes 0.4, lamps 1.
     std::fill_n(look.glow, 3, glow_strength * strength * strength);
+    // Small windows for a whole room: more than they look, and warm.
+    if (house_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= std::array{16.0f, 10.0f, 5.0f}[k];
     if (constants.cracks > 0 && !skinned) {
       look = {constants.textures[1][0], constants.textures[1][1], -1};
       auto all = [&](int k) { return sun_light[k] + 0.3f * sky_light[k]; };  // as in kPixelShader
       for (int k = 0; k < 3; ++k) look.glow[k] = glow_strength * kCracks * kCracks * inside->glow[k] * all(k) / std::max(all(1), 1e-3f);
+    }
+    if (constants.cracks < 0) {  // the light of its second paint, on average
+      for (int k = 0; k < 3; ++k) look.glow[k] = 0.6f * glow_strength * MapsOf(contents[1]).glow[k];
     }
     if (constants.glow_slot) {
       std::fill_n(look.glow, 3, glow_strength);
@@ -3895,6 +4017,37 @@ void Renderer::Render(CapturedFrame& frame) {
   bool over = false;
   bool changed[kPlaces];  // since it was copied
   std::fill_n(changed, kPlaces, true);
+  // The finished picture before the interface is drawn over it, as it will be handed over.
+  bool scene_shown = false, bare = false;
+  auto keep_bare = [&] {
+    if (!bare_) {
+      const D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+      D3D12_RESOURCE_DESC desc = targets_[0]->GetDesc();
+      desc.Format = HandedFormat();
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, kReadable, nullptr, IID_PPV_ARGS(&bare_)))) return;
+      device_->CreateRenderTargetView(bare_.Get(), nullptr, TargetView(kBareTarget));
+    }
+    if (std::exchange(old[kFinal], false)) Restore(kFinal);
+    Copy(kFinal, false);
+    // The dark corners belong to the scene, but come among the interface: else the generator takes the corners for a part
+    // of it, which stays where it is. Drawn on this one, and then on with the copy.
+    draw_into(kFinal);
+    for (const Ready& mesh : ready) {
+      if (mesh.corner) draw_mesh(mesh, false);
+    }
+    Swap(kFinal);
+    Barrier(bare_.Get(), kReadable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Constants constants = {};
+    constants.brightest = paint_hdr ? kBrightest : 0;
+    constants.textures[0][0] = PlaceSlot(kFinal);
+    constants.textures[1][0] = kRampSlot;
+    fill(TargetView(kBareTarget), hand_over_.Get(), constants);
+    Barrier(bare_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kReadable);
+    bare = true;
+    changed[kFinal] = true;
+    place = kPlaces;
+  };
   auto draw_there = [&](UINT where, bool covers) {
     if (old[where] && !covers) Restore(where);
     old[where] = false;
@@ -3931,6 +4084,10 @@ void Renderer::Render(CapturedFrame& frame) {
     }
     for (UINT i = 0; mesh.textures && i < 16; ++i) {
       if (mesh.places[i] < kPlaces) mesh.textures[i * 4] = PlaceSlot(mesh.places[i]);
+    }
+    if (mesh.place == kFinal) {
+      if (mesh.covers) scene_shown = true;
+      else if (scene_shown && !bare && generator_ && generator_->ready && lights.found && !view) keep_bare();
     }
     draw_there(mesh.place, mesh.covers);
     if (mesh.place != place || mesh.over != over) draw_into(place = mesh.place, over = mesh.over);
@@ -4022,13 +4179,14 @@ void Renderer::Render(CapturedFrame& frame) {
     Barrier(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kReadable);
     Barrier(handed, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     Barrier(made, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    NativeGenerator::Frame what = {depth_.Get(), motion_.Get(), handed, made};
+    NativeGenerator::Frame what = {depth_.Get(), motion_.Get(), handed, made, bare ? bare_.Get() : nullptr};
     planes(what.near_plane, what.far_plane, what.field_of_view);
     std::copy_n(jitter, 2, what.jitter);
     const auto shown = std::chrono::steady_clock::now();
     what.milliseconds = std::clamp(std::chrono::duration<float, std::milli>(shown - last_generated_).count(), 1.0f, 100.0f);
     last_generated_ = shown;
     what.world_from_view = world_now_from_view;
+    what.old_from_view = camera_old_from_view;
     what.reset = !generated_ || !camera_known || camera_old_from_view[10] < 0.7f;
     if (generator_->network.Dispatch(list_.Get(), what) && !what.reset) between = made;
     Barrier(made, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -4064,6 +4222,7 @@ void Renderer::Render(CapturedFrame& frame) {
   ID3D12CommandList* lists[] = {list_.Get()};
   if (Busy()) queue_->Wait(fence_.Get(), fence_value_);  // the GPU, for the frame before
   queue_->ExecuteCommandLists(1, lists);
+  if (generator_ && anti_lag_ready) AMD::AntiLag2DX12::MarkEndOfFrameRendering(&anti_lag);
   if (window_shown_ == replace) {
     // Not activated: the game keeps the focus and its keyboard input.
     ShowWindow(window_, replace ? SW_HIDE : SW_SHOWNOACTIVATE);
@@ -4074,7 +4233,7 @@ void Renderer::Render(CapturedFrame& frame) {
                  uint32_t(device_->GetDeviceRemovedReason()));
   }
   queue_->Signal(fence_.Get(), ++fence_value_);
-  submitted_.push_back({&frame, handed, between, parts_, fence_value_, turn_});
+  submitted_.push_back({&frame, handed, between, parts_, fence_value_, turn_, frame.input});
   if (readback) {
     Finish();
     SaveShot(shot, readback.Get(), row_pitch);
@@ -4216,6 +4375,28 @@ std::string NativeRendererNumbers() {
   return numbers;
 }
 
+bool NativeRendererBeforeInput() {
+  const bool on = REXCVAR_GET(native_renderer_anti_lag) && REXCVAR_GET(native_renderer);
+  if (reflex_ready) NativeReflexSleep(on);
+  if (!anti_lag_ready) return on && reflex_ready;
+  AMD::AntiLag2DX12::Update(&anti_lag, on, 0);
+  return on;
+}
+
+unsigned NativeRendererVendor() {
+  static const unsigned vendor = [] {
+    ComPtr<IDXGIFactory6> cards;
+    ComPtr<IDXGIAdapter1> card;
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&cards))) &&
+        SUCCEEDED(cards->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&card)))) {
+      card->GetDesc1(&desc);
+    }
+    return desc.VendorId;
+  }();
+  return vendor;
+}
+
 void NativeRendererTick() {
   if (!REXCVAR_GET(native_renderer)) return;
   // The thread lives until the process ends.
@@ -4226,6 +4407,8 @@ void NativeRendererTick() {
 #else
 
 void NativeRendererTick() {}
+bool NativeRendererBeforeInput() { return false; }
+unsigned NativeRendererVendor() { return 0; }
 std::string NativeRendererNumbers() { return {}; }
 
 #endif

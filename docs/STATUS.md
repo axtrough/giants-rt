@@ -1185,3 +1185,20 @@ above and docs/roadmap.md.
   worn metal.
 - **Open:** surfaces jitter with the shield up. After the native renderer is switched off, parts of the emulated picture can be
   old or missing: what the game draws only once is skipped while the other renderer shows.
+
+## 2026-12-23: own look, rooms lit by their lamps, save anywhere
+
+- **Seen live (log 198), confirmed by the player:** no more freezes, no jitter, Ninjini's change without black, Cali, the NPC in the
+  bridge and the storm level, the new settings menu (src/menu), Anti-Lag 2.
+- **Seen only in replays of saved scenes:** rooms and caves get their light from lamps and crystals, with the sun and sky turned
+  down inside; the lamp in the Forger's Basement glows and lights the room; the jump pad is as bright as the original and
+  colours what is around it; grass is the same with the shield up or down; bombs, bucket bands and loot are metal; with frame
+  generation the dark corners and the health bar stay whole.
+- **Built, not run in the game yet:** all of that, 30 element signs drawn anew and sharp, the logo in the exe and the menu, and
+  save anywhere: F4 > Game or Home / End keep a place per level and put the player back there (where_hook.cpp). It moves the
+  player's actor as the scripts' own "teleport to" does. What was opened or beaten in an unfinished level is not kept.
+- **Built, never run:** NVIDIA's DLSS, Frame Generation, Ray Reconstruction and Reflex (native_ngx.cpp); there is no NVIDIA card
+  here. The rows show on NVIDIA cards only. On AMD the picture is the same to the last bit as before them.
+- **Measured at native 2560x1440 with Ray Regeneration and 2 rays:** 88 to 90 pictures a second on an RX 9070 XT, 185 with FSR
+  Quality. Leaving out HD textures, relief or mirrors gains 0.1 ms at most, so none of them is worth switching off.
+- **Open:** the summon scene comes out black in the replay (the game's own picture of it is fine); XeSS Frame Generation.

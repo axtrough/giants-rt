@@ -18,7 +18,7 @@ import struct
 import sys
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from glow import GLOW, glow_map
 
@@ -27,13 +27,20 @@ from glow import GLOW, glow_map
 DEFAULT_EXPONENT = 1.0
 
 # File name of the diffuse texture -> which texels are metal: all, the grey ones, the golden ones, or painted armour:
-# all but what is pale, as bone and cloth.
+# all but what is pale, as bone and cloth, or the dark ones: bombs, not their fuses and signs.
 METAL = {
     'cannonball': 'all', 'metaltex_smooth': 'all', 'metaltex_copper': 'all', 'darkmetal': 'all',
-    'silver_rivets': 'all', 'bucket': 'all', 'iras': 'all', 'treasure_coin_a': 'all',
+    'silver_rivets': 'all', 'bucket': 'all', 'treasure_coin_a': 'all',
     'treasure_coinhole_a': 'all', 'treasure_coinhole_b': 'all', 'treasure_smallcoin_silver': 'all',
     'elves_coin_copper': 'all', 'treasure_pandoran_ring': 'all', 'cynder_medallion': 'all',
     'arkeyan_robot2b': 'all', 'arkeyan_robot_hand01': 'all',
+    # Held by the villagers: wood with bands of iron. And loot: bags of coins, a goblet, jewels in silver.
+    'mabu_wash_bucket': 'iron', 'treasure_pirate_moneybag': 'grey', 'treasure_ring': 'grey',
+    'pirate_coin_copper': 'grey', 'pirate_coin_gold': 'grey', 'pirate_coin_silver': 'grey',
+    'treasure_cynder_coin_skull_copper': 'grey', 'treasure_cynder_coin_skull_gold': 'grey',
+    'treasure_cynder_coin_skull_silver': 'all', 'treasure_pirate_goblet': 'all', 'treasure_gearcoin': 'all',
+    'treasure_hook_new': 'all', 'treasure_medallion_new': 'all', 'treasure_owl_lamp': 'all', 'treasure_parrot1_chest': 'all',
+    'treasure_elves_green_jade_crown': 'all', 'treasure_elves_leaf_cluster_c': 'all', 'treasure_elves_necklace_new_c': 'all',
     'barrel_top': 'grey', 'crank': 'grey', 'turntable_switch_01': 'grey',
     'treasurechestv2': 'gold',
     # Flynn's ship: painted and worn plates, rails and pipes.
@@ -91,14 +98,21 @@ for _kind, _names in {
         start_area_metal_post steampunk_tankl3_diffuse steampunk_turretl1_diffuse steampunk_turretl2_diffuse steel_support
         suitofarmor_diffuse tank_02 tech_slicer_blade toy_anvil_portal_01 toy_cannon toy_shield_01 treasure_coinhole_c
         treasure_smallcoin troll_bolt_new troll_coin_gold troll_coin_silver_new troll_pipe_stack01 trophy_silver_new
-        vfx_turret_ball_outer water_area_metal waterdragon2_tank_diffuse whale_armor_l1 whale_chain''',
+        vfx_turret_ball_outer water_area_metal waterdragon2_tank_diffuse whale_armor_l1 whale_chain
+        ao_spearheadupgrade1_diffuse dinorangarmorupgrade_new eagleweapon_diffuse eagleweapon_diffuse_lgnd
+        eagleweapon_l2_diffuse eagleweapon_l2_diffuse_lgnd eagleweapon_l3_diffuse eagleweapon_l3_diffuse_lgnd elfheavyshield_b
+        elfnear_armor elves_coin_copper_c flameknightweapons flameknightweapons_lgnd giantfire_armor_diffuse
+        giantmagic_swordl1_diffuse_alt giantmagic_swordl2_diffuse giantmagic_swordl3_diffuse grillgruntcolor_weapona1_diffuse
+        grillgruntweapon_v3 icevalkyrie_helmetl2 icevalkyrie_helmetl2_lgnd spyrojr_armor_diffuse steampunkattachment_diffuse
+        steampunkwrench_diffuse teethhelmet_color''',
+    'dark': 'bomb bomb_red bomb_ball',
     'armor': '''
         pandoranguard pandoranguard_diffuse pandoranguardlegendary flameknightcolor_lgnd flameknightcolor_new
         cyclopsnear2_armor ship_propeller_wingprop_01 ship_fin_01''',
     'grey': '''
         barrel barrel_top_blue barrel_top_green barrel_top_yellow barrel_explo dynamitebarrel_diffuse metal_bridge_01 hammer
         hat_minion_kight_helm giantmagic_swordl1_diffuse goldensafe metaldragon_diffuse metaldragoncolor clock_ship chest_gear
-        ship_crane_01 ship_wheel_01 rigging_block''',
+        ship_crane_01 ship_wheel_01 rigging_block titanlife_armorl3_diffuse''',
     'gold': 'crown_c rotating_platform_gear shipwheel barreltop airship_music_player',
 }.items():
     METAL.update(dict.fromkeys(_names.split(), _kind))
@@ -108,6 +122,8 @@ for _kind, _names in {
 WATER = {'waterd', 'watersplash_footprint'}
 # Of what shines through the cracks of the texture over it, where that one is clear.
 GLOWS = {'greenplasma'}
+# Light that runs over the texture under it, as on the disc of a jump pad.
+SHINES = {'glow_streak', 'glow_streak_red'}
 # The pictures of shiny balls that stand for what surfaces mirror, by how their names begin: those of eyes, glass and
 # gems, whose coat is clear, and those of metals.
 CLEAR = ('specrim_eye', 'specrim_bigeye', 'cyclopseye', 'glassesspec', 'glassenv', 'gem_env', 'lightmap3_spec_gem', 'rimcrystal', 'gel')
@@ -205,8 +221,18 @@ def metal_map(name, diffuse):
     top, low = c.max(-1), c.min(-1)
     saturation = (top - low) / np.maximum(top, 1e-3)
     if kind == 'armor':
-        grey = smoothstep(0.17, 0.1, saturation) * smoothstep(0.1, 0.2, top)
-        return np.maximum(smoothstep(0.42, 0.55, saturation), grey)
+        # Bone and cloth: pale, warm and light, and in patches. What is so only where gold meets blue is a thin line.
+        warm = smoothstep(0, 0.03, c[..., 0] - c[..., 1]) * smoothstep(0.02, 0.06, c[..., 1] - c[..., 2])
+        pale = smoothstep(0.1, 0.15, saturation) * smoothstep(0.55, 0.42, saturation) * smoothstep(0.25, 0.4, top) * warm
+        patches = Image.fromarray((pale * 255).astype('u1'))
+        wide = max(size) // 64 | 1
+        for part in (ImageFilter.MaxFilter, ImageFilter.MinFilter, ImageFilter.MinFilter, ImageFilter.MaxFilter):
+            patches = patches.filter(part(max(wide, 3)))
+        return 1 - np.asarray(patches) / 255.0
+    if kind == 'dark':
+        return smoothstep(0.55, 0.4, top)
+    if kind == 'iron':  # nearly black, so that only its colour tells it from the wood
+        return smoothstep(0.42, 0.3, saturation) * smoothstep(0.02, 0.05, top)
     if kind == 'grey':
         return smoothstep(0.32, 0.2, saturation) * smoothstep(0.1, 0.2, top)
     yellow = c[..., 1] / np.maximum(c[..., 0], 1e-3)  # brown wood has less green than gold
@@ -251,14 +277,14 @@ def make(source, target):
         name = names.get(key, key)
         normal_key = most_common([n for n, _, _ in bindings if n and names.get(n) != 'normalflat'])
         specular_key = most_common([s for _, s, _ in bindings if s and names.get(s) != 'black'])
-        if not normal_key and not specular_key and name not in METAL and name not in WATER | GLOWS | GLOW.keys():
+        if not normal_key and not specular_key and name not in METAL and name not in WATER | GLOWS | SHINES | GLOW.keys():
             continue  # nothing to make a map from
         diffuse = load(source, key)
         if diffuse is None:
             continue
-        if name in GLOWS:
+        if name in GLOWS | SHINES:
             with open(os.path.join(target, key + '.gmat'), 'wb') as file:  # one texel: its average colour
-                file.write(struct.pack('<4sIIfI4B', b'GMAT', 1, 1, 0, 3, *np.round(diffuse[..., :3].mean((0, 1)) * 255).astype(int), 255))
+                file.write(struct.pack('<4sIIfI4B', b'GMAT', 1, 1, 0, 3 if name in GLOWS else 8, *np.round(diffuse[..., :3].mean((0, 1)) * 255).astype(int), 255))
             continue
         # As large as the most detailed of the three.
         size = max((Image.open(os.path.join(source, k + '.dds')).size
@@ -294,7 +320,7 @@ def make(source, target):
         packed = np.round(packed * 255).astype('u1')
         with open(os.path.join(target, key + '.gmat'), 'wb') as file:
             # "GMAT", width, height, texels from the lowest (0) to the highest (255) height, 1 if the
-            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC, 7: SKIN), then RGBA8 rows: height, roughness, metal,
+            # normal map is inside out, 2 for water (3: see GLOWS, 4: CLEAR, 5: METALLIC, 7: SKIN, 8: SHINES), then RGBA8 rows: height, roughness, metal,
             # 255 less how much it glows.
             file.write(struct.pack('<4sIIfI', b'GMAT', size[0], size[1], texels, 2 if name in WATER else turned))
             file.write(packed.tobytes())

@@ -7,4 +7,6 @@ inline void SetOtherPicture(ID3D12Resource* picture, ID3D12Resource* between = n
   other_picture = picture;
   other_between = between;
 }
+template <typename F>
+void BeforeOtherPictureShown(F&&) {}
 }  // namespace rex::ui::d3d12

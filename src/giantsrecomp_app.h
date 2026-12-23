@@ -75,6 +75,8 @@ REXCVAR_DEFINE_DOUBLE(ui_scale, 1.0, "UI",
                      "screens where the default looks small.")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+REXCVAR_DECLARE(bool, native_renderer);  // hooks/native_renderer.cpp
+REXCVAR_DECLARE(bool, native_renderer_generation);
 REXCVAR_DECLARE(std::string, scene_size);  // hooks/scene_size_hook.cpp
 
 class GiantsrecompApp : public rex::ReXApp {
@@ -121,6 +123,12 @@ class GiantsrecompApp : public rex::ReXApp {
   static skylanders::TitleMusicSource TitleMusic() { return {{"level/title.arc", "0x6986a413.wav.hz"}}; }
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
+#ifdef _WIN32
+    // Without the focus Windows slows a program down and lets its short waits take 15 ms: the sound broke up.
+    PROCESS_POWER_THROTTLING_STATE full_speed = {PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &full_speed, sizeof(full_speed));
+#endif
     // "Fenstergröße: Automatisch" in fullscreen: the screen's size for this start, so an ultrawide
     // screen gets the wider picture by itself (UltrawideActive below reads `resolution`).
     skylanders::ResolutionFromScreenIfAutomatic();
@@ -247,7 +255,7 @@ class GiantsrecompApp : public rex::ReXApp {
     // A real crash logs where in the game it happened (guest call chain and registers).
     skylanders::dev::InstallCrashReport(runtime()->memory());
     // And where the player was (the level and position), in the log and with a problem note.
-    giantsrecomp::InstallWhere(game_data_root_);
+    giantsrecomp::InstallWhere(game_data_root_, user_data_root());
     // The Soul Gem run's story levels (level_finish_hook.cpp tells it when one is finished).
     giantsrecomp::InstallLevelFinish();
     // The achievements list (F7, F4 > Spiel > Erfolge); the kernel's list exists from launch on.
@@ -375,6 +383,9 @@ class GiantsrecompApp : public rex::ReXApp {
       const std::string now = rex::cvar::GetFlagByName("native_renderer_upscaled");
       rex::cvar::SetFlagByName("native_renderer_upscaled", now == "0" ? "1" : now == "1" ? "2" : "0");
     });
+    rex::ui::RegisterBind("bind_save_place", "Home", "Save the place where you stand", [] { giantsrecomp::SavePlace(); });
+    rex::ui::RegisterBind("bind_go_to_saved_place", "End", "Go back to the place you saved in this level",
+                          [] { giantsrecomp::GoToSavedPlace(); });
     rex::ui::RegisterBind("bind_save_scene", "F7", "Save the new renderer's picture and its scene, to look into what is wrong with it", [] {
       static std::atomic<bool> saving{false};  // a key that is held comes again and again
       if (saving.exchange(true)) return;
@@ -479,9 +490,10 @@ class GiantsrecompApp : public rex::ReXApp {
   // *that* advanced over the window -- the call frequency of this function doesn't matter.
   rex::ui::FrameStats ComputeFrameStats() {
     const auto now = std::chrono::steady_clock::now();
-    uint64_t guest_frame_count = 0;
+    uint64_t guest_frame_count = 0, shown_count = 0;
     if (auto* graphics_system = runtime() ? runtime()->graphics_system() : nullptr) {
       guest_frame_count = graphics_system->guest_frame_count();
+      if (auto* presenter = graphics_system->presenter()) shown_count = presenter->guest_outputs_presented();
     }
 
     if (last_frame_stats_time_) {
@@ -495,6 +507,8 @@ class GiantsrecompApp : public rex::ReXApp {
           cached_fps_ = double(delta_frames) / elapsed_seconds;
           cached_frame_time_ms_ = (elapsed_seconds / double(delta_frames)) * 1000.0;
         }
+        cached_shown_fps_ = double(shown_count - last_shown_count_) / elapsed_seconds;
+        last_shown_count_ = shown_count;
         last_guest_frame_count_ = guest_frame_count;
         last_frame_stats_time_ = now;
       }
@@ -507,13 +521,14 @@ class GiantsrecompApp : public rex::ReXApp {
     stats.fps = cached_fps_;
     stats.frame_time_ms = cached_frame_time_ms_;
     stats.frame_count = guest_frame_count;
+    if (REXCVAR_GET(native_renderer) && REXCVAR_GET(native_renderer_generation)) stats.shown_fps = cached_shown_fps_;
     return stats;
   }
 
   std::filesystem::path game_data_root_;
   std::filesystem::path settings_path_;  // giantsrecomp.toml
   std::optional<std::chrono::steady_clock::time_point> last_frame_stats_time_;
-  uint64_t last_guest_frame_count_ = 0;
-  double cached_fps_ = 0.0;
+  uint64_t last_guest_frame_count_ = 0, last_shown_count_ = 0;
+  double cached_fps_ = 0.0, cached_shown_fps_ = 0.0;
   double cached_frame_time_ms_ = 0.0;
 };

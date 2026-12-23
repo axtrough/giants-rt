@@ -5,7 +5,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <utility>
 
 #include <rex/logging.h>
 #include <rex/ui/d3d12/d3d12_hdr.h>
@@ -54,6 +56,12 @@ void Message(uint32_t type, const wchar_t* text) {
 
 bool NativeUpscaler::Initialize(ID3D12Device* device, UINT width, UINT height, UINT out_width, UINT out_height) {
   Release();
+  if (nvidia_networks) ngx_ = NativeNgx::Make(device, NativeNgx::kUpscaling, width, height, out_width, out_height, DXGI_FORMAT_UNKNOWN, rex::ui::d3d12::Hdr());
+  if (ngx_) {
+    phase_ = 0;
+    phases_ = int(std::ceil(8.0f * out_width / width * out_height / height));
+    return true;
+  }
   if (!Ffx()) {
     REXLOG_WARN("NativeUpscaler: no FSR, amd_fidelityfx_loader_dx12.dll is not beside the program");
     return false;
@@ -94,12 +102,21 @@ bool NativeUpscaler::Initialize(ID3D12Device* device, UINT width, UINT height, U
 }
 
 void NativeUpscaler::Release() {
+  delete std::exchange(ngx_, nullptr);
   if (context_) Ffx().destroy(&context_, nullptr);
   context_ = nullptr;
 }
 
 void NativeUpscaler::NextJitter(float jitter[2]) {
   jitter_[0] = jitter_[1] = 0;
+  if (ngx_) {
+    const int index = phase_++ % phases_ + 1;
+    for (int k = 0; k < 2; ++k) {  // Halton's points
+      float part = 1;
+      jitter_[k] = -0.5f;
+      for (int i = index; i; i /= k + 2) jitter_[k] += (part /= k + 2) * (i % (k + 2));
+    }
+  }
   if (context_) {
     ffxQueryDescUpscaleGetJitterOffset offset = {};
     offset.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTEROFFSET;
@@ -113,6 +130,13 @@ void NativeUpscaler::NextJitter(float jitter[2]) {
 }
 
 bool NativeUpscaler::Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame) {
+  if (ngx_) {
+    NativeNgx::Frame what = {frame.color, frame.depth, frame.motion, frame.output};
+    std::copy_n(jitter_, 2, what.jitter);
+    what.milliseconds = frame.milliseconds;
+    what.reset = frame.reset;
+    return ngx_->Dispatch(list, what);
+  }
   if (!context_) return false;
   ffxDispatchDescUpscale desc = {};
   desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
@@ -197,6 +221,8 @@ bool NativeCache::Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame) 
 bool NativeGenerator::Initialize(ID3D12Device* device, UINT width, UINT height, UINT out_width, UINT out_height,
                                  DXGI_FORMAT format, bool hdr) {
   Release();
+  if (nvidia_networks) ngx_ = NativeNgx::Make(device, NativeNgx::kGeneration, width, height, out_width, out_height, format, hdr);
+  if (ngx_) return true;
   if (!Ffx()) {
     REXLOG_WARN("NativeGenerator: no frame generation, amd_fidelityfx_loader_dx12.dll is not beside the program");
     return false;
@@ -232,11 +258,23 @@ bool NativeGenerator::Initialize(ID3D12Device* device, UINT width, UINT height, 
 }
 
 void NativeGenerator::Release() {
+  delete std::exchange(ngx_, nullptr);
   if (context_) Ffx().destroy(&context_, nullptr);
   context_ = nullptr;
 }
 
 bool NativeGenerator::Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame) {
+  if (ngx_) {
+    NativeNgx::Frame what = {frame.picture, frame.depth, frame.motion, frame.output, frame.without_interface};
+    std::copy_n(frame.jitter, 2, what.jitter);
+    what.near_plane = frame.near_plane;
+    what.far_plane = frame.far_plane;
+    what.field_of_view = frame.field_of_view;
+    what.world_from_view = frame.world_from_view;
+    what.old_from_view = frame.old_from_view;
+    what.reset = frame.reset;
+    return ngx_->Dispatch(list, what);
+  }
   if (!context_) return false;
   ++number_;
   auto done = [](const char* what, ffxReturnCode_t result) {
@@ -250,7 +288,8 @@ bool NativeGenerator::Dispatch(ID3D12GraphicsCommandList* list, const Frame& fra
   setup.flags = FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
   setup.generationRect = all;
   setup.frameID = number_;
-  // shortcut: no HUDLessColor, texts over a moving scene can wobble; a picture before the interface would mend that.
+  // What differs from this picture is the interface, which stays where it is.
+  if (frame.without_interface) setup.HUDLessColor = ffxApiGetResourceDX12(frame.without_interface, FFX_API_RESOURCE_STATE_COMPUTE_READ);
   if (!done("setup", Ffx().configure(&context_, &setup.header))) return false;
 
   ffxDispatchDescFrameGenerationPrepareV2 scene = {};
@@ -290,6 +329,8 @@ bool NativeGenerator::Dispatch(ID3D12GraphicsCommandList* list, const Frame& fra
 
 bool NativeDenoiser::Initialize(ID3D12Device* device, UINT width, UINT height) {
   Release();
+  if (nvidia_networks) ngx_ = NativeNgx::Make(device, NativeNgx::kReconstruction, width, height, width, height, DXGI_FORMAT_UNKNOWN, true);
+  if (ngx_) return true;
   if (!Ffx()) {
     REXLOG_WARN("NativeDenoiser: no Ray Regeneration, amd_fidelityfx_loader_dx12.dll is not beside the program");
     return false;
@@ -332,11 +373,18 @@ bool NativeDenoiser::Initialize(ID3D12Device* device, UINT width, UINT height) {
 }
 
 void NativeDenoiser::Release() {
+  delete std::exchange(ngx_, nullptr);
   if (context_) Ffx().destroy(&context_, nullptr);
   context_ = nullptr;
 }
 
 bool NativeDenoiser::Dispatch(ID3D12GraphicsCommandList* list, const Frame& frame) {
+  if (ngx_) {
+    NativeNgx::Frame what = {frame.light, frame.depth, frame.motion, frame.output, nullptr, frame.normals, frame.paint};
+    std::copy_n(frame.jitter, 2, what.jitter);
+    what.reset = frame.reset;
+    return ngx_->Dispatch(list, what);
+  }
   if (!context_) return false;
   auto read = [](ID3D12Resource* resource) { return ffxApiGetResourceDX12(resource, FFX_API_RESOURCE_STATE_COMPUTE_READ); };
   ffxDispatchDescDenoiserIndirectDiffuse light = {};

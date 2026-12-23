@@ -1,6 +1,8 @@
 #include "portal_rex/movie_skip.h"
 #include "settings_pages.h"
 #include "hdr_calibration.h"
+#include "hooks/native_renderer.h"
+#include "hooks/where_hook.h"
 
 #include <set>
 #include <string>
@@ -223,6 +225,14 @@ SettingsPage GraphicsPage() {
                {"4", "Performance", "Leistung"}}};
   fsr.enabled_by = "native_renderer";
   page.settings.push_back(fsr);
+  if (NativeRendererVendor() == 0x10DE) {
+    Setting dlss{"native_renderer_dlss", "NVIDIA DLSS (untested)", "NVIDIA DLSS (ungetestet)",
+                 "On GeForce RTX: DLSS, DLSS Frame Generation and DLSS Ray Reconstruction do the work of the rows named FSR.",
+                 "Auf GeForce RTX: DLSS, DLSS Frame Generation und DLSS Ray Reconstruction \xC3\xBC" "bernehmen die Arbeit der "
+                 "Zeilen mit FSR."};
+    dlss.enabled_by = "native_renderer";
+    page.settings.push_back(dlss);
+  }
   page.settings.push_back(
       {"native_renderer_sharpness", "Sharpness", "Sch\xC3\xA4rfe",
        "How much FSR 4 sharpens the scene. Texts and the health bar stay as they are.\n"
@@ -631,12 +641,46 @@ SettingsPage FrameRatePage() {
                            "An: Das Bild rei\xC3\x9Ft bei Kamerabewegungen nie in zwei Teile.\n"
                            "Aus: reagiert minimal schneller, kann aber rei\xC3\x9F" "en; mit einem FreeSync- "
                            "oder G-Sync-Bildschirm folgt er dann der Bildrate des Spiels."});
+  if (NativeRendererVendor() == 0x10DE) {
+    Setting reflex{"native_renderer_anti_lag", "NVIDIA Reflex (untested)", "NVIDIA Reflex (ungetestet)",
+                   "The game answers the controller sooner: it reads the buttons as late as it can. For the new renderer.",
+                   "Das Spiel reagiert schneller auf den Controller: Es liest die Tasten so sp\xC3\xA4t wie m\xC3\xB6glich. "
+                   "F\xC3\xBCr den neuen Renderer."};
+    reflex.enabled_by = "native_renderer";
+    page.settings.push_back(reflex);
+  }
+  if (NativeRendererVendor() == 0x1002) {
+    Setting anti_lag{"native_renderer_anti_lag", "AMD Anti-Lag 2", "AMD Anti-Lag 2",
+                     "The game answers the controller sooner: it reads the buttons as late as it can. For the new renderer, on "
+                     "Radeon cards.",
+                     "Das Spiel reagiert schneller auf den Controller: Es liest die Tasten so sp\xC3\xA4t wie m\xC3\xB6glich. "
+                     "F\xC3\xBCr den neuen Renderer, auf Radeon-Karten."};
+    anti_lag.enabled_by = "native_renderer";
+    page.settings.push_back(anti_lag);
+  }
   skylanders::AddFrameRateDisplay(page);
   return page;
 }
 
 SettingsPage GamePage() {
   SettingsPage page{"Game", "Spiel", {}};
+  Setting save;
+  save.en = "Save the place";
+  save.de = "Ort speichern";
+  save.help_en = "Keeps where you stand, one place per level (key: Home). What you opened or beat in a level that is not "
+                 "finished is not kept: the game itself never saves that. Your save is not touched.";
+  save.help_de = "Merkt sich, wo du stehst, einen Ort je Level (Taste: Pos1). Was du in einem unfertigen Level ge\xC3\xB6" "ffnet "
+                 "oder besiegt hast, bleibt nicht: Das speichert auch das Spiel selbst nie. Dein Spielstand bleibt unber\xC3\xBChrt.";
+  save.action = giantsrecomp::SavePlace;
+  page.settings.push_back(std::move(save));
+  Setting go;
+  go.en = "Go back to the saved place";
+  go.de = "Zur\xC3\xBC" "ck zum gespeicherten Ort";
+  go.help_en = "Puts you where you saved in this level (key: End), also after a restart: start the level, then choose this.";
+  go.help_de = "Setzt dich dorthin, wo du in diesem Level gespeichert hast (Taste: Ende), auch nach einem Neustart: Level "
+               "starten, dann das hier w\xC3\xA4hlen.";
+  go.action = giantsrecomp::GoToSavedPlace;
+  page.settings.push_back(std::move(go));
   // The languages of src/localization.cpp; German, Italian and Spain's Spanish through the region
   // hook (Latin American Spanish is the disc's North American set).
   // "auto" follows the Windows display language if it is one of them, else English.

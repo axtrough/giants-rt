@@ -17,15 +17,23 @@
 // request holder kept at 0x826F425C with no name at its +8, as the developer kit's level_loaded).
 // The title has no player. Read at the start of sub_821E93F8, the script system's update, once a
 // frame.
+//
+// Save anywhere (SavePlace, GoToSavedPlace). The players: the script system (sub_821E93F8's r3) has a list of lists of
+// actors at +8, and the first of them that is there holds the players: it is what every other actor's distance is
+// measured to, to wake it or let it sleep. An actor (class tfbActorInfo, vtable 0x820D83B0) has its place at +0x3C, and
+// its vtable's +108 (sub_821CA770: actor, three floats) puts it and what is attached to it elsewhere; the scripts' own
+// "teleport to" (OpTeleportTo, sub_821CD200) calls the same. Found 2026-12-23 in the code.
 
 #include "hooks/where_hook.h"
 
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <regex>
 #include <string>
@@ -33,12 +41,14 @@
 #include <unordered_map>
 
 #include <rex/hook.h>
+#include <rex/logging.h>
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
 #include "dev/where.h"
+#include "portal_rex/portal_menu.h"
 #include "portal_rex/soul_gems.h"
 
 namespace {
@@ -97,16 +107,113 @@ std::string SoulGemOf(std::string_view path) {
 std::mutex g_adventure_mutex;
 std::string g_adventure_level;
 
+constexpr uint32_t kActorClass = 0x820D83B0;  // tfbActorInfo's vtable
+constexpr uint32_t kActorSetPlace = 0x821CA770;
+
+enum class Wish { kNone, kSave, kGo };
+std::atomic<Wish> g_wish{Wish::kNone};
+std::filesystem::path g_places;  // set before the game runs
+
+// The player's actor: of the players' list the one nearest to `place`; 0 without one within 3 (a scene's camera).
+uint32_t PlayerActor(uint8_t* base, uint32_t scripts, const float (&place)[3]) {
+  uint32_t found = 0;
+  float nearest = 9;
+  const uint32_t lists = Readable(scripts + 8, 4) ? Load32(base, scripts + 8) : 0;
+  if (!Readable(lists + 8, 16)) return 0;
+  const uint32_t count = Load32(base, lists + 8), items = Load32(base, lists + 20);
+  for (uint32_t i = 0; i < count && i < 64 && Readable(items + 4 * i, 4); ++i) {
+    const uint32_t list = Load32(base, items + 4 * i);
+    if (!list) continue;
+    if (!Readable(list + 8, 16)) return 0;
+    const uint32_t actors = Load32(base, list + 8), first = Load32(base, list + 20);
+    for (uint32_t k = 0; k < actors && k < 64 && Readable(first + 4 * k, 4); ++k) {
+      const uint32_t actor = Load32(base, first + 4 * k);
+      if (!Readable(actor, 160) || Load32(base, actor) != kActorClass) continue;
+      float away = 0;
+      for (int c = 0; c < 3; ++c) {
+        const float d = LoadFloat(base, actor + kPlayerPosition + 4 * c) - place[c];
+        away += d * d;
+      }
+      if (away < nearest) nearest = away, found = actor;
+    }
+    break;  // only the first list that is there
+  }
+  return found;
+}
+
+}  // namespace
+
+extern "C" void __imp__sub_821CA770(PPCContext& __restrict ctx, uint8_t* base);
+
+namespace {
+
+// On the game's thread, in a level with its player.
+void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const std::string& level, const float (&place)[3]) {
+  const uint32_t actor = PlayerActor(base, scripts, place);
+  if (!actor || Load32(base, kActorClass + 108) != kActorSetPlace) {
+    REXLOG_WARN("Saved place: no player's actor near {:.2f} {:.2f} {:.2f} in {}", place[0], place[1], place[2], level);
+    skylanders::PostPortalToast("That does not work here. Try again in a moment.",
+                                "Das geht hier nicht. Versuch es gleich noch einmal.");
+    return;
+  }
+  const std::filesystem::path file = g_places / (level + ".txt");
+  float at[3];
+  std::error_code error;
+  if (wish == Wish::kSave) {
+    for (int c = 0; c < 3; ++c) at[c] = LoadFloat(base, actor + kPlayerPosition + 4 * c);
+    std::filesystem::create_directories(g_places, error);
+    // Beside it first: a crash while writing leaves the old one.
+    std::filesystem::path fresh = file;
+    fresh += ".new";
+    bool written = false;
+    {
+      std::ofstream out(fresh, std::ios::trunc);
+      out.precision(9);
+      out << at[0] << ' ' << at[1] << ' ' << at[2] << '\n';
+      out.flush();
+      written = out.good();
+    }
+    if (written) std::filesystem::rename(fresh, file, error);
+    written = written && !error;
+    REXLOG_INFO("Saved place: {} at {:.2f} {:.2f} {:.2f}{}", level, at[0], at[1], at[2], written ? "" : " NOT written");
+    skylanders::PostPortalToast(written ? "Place saved. \"Go back\" in F4 > Game (key End) brings you here." : "The place could not be saved.",
+                                written ? "Ort gespeichert. \"Zur\xC3\xBC" "ck\" in F4 > Spiel (Taste Ende) bringt dich hierher."
+                                        : "Der Ort konnte nicht gespeichert werden.");
+    return;
+  }
+  std::ifstream in(file);
+  if (!(in >> at[0] >> at[1] >> at[2]) || !std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) {
+    skylanders::PostPortalToast("No place saved in this level yet.",
+                                "In diesem Level ist noch kein Ort gespeichert.");
+    return;
+  }
+  const PPCContext before = ctx;
+  ctx.r1.u64 -= 160;
+  const uint32_t words = ctx.r1.u32 + 128;
+  for (int c = 0; c < 3; ++c) rex::memory::store_and_swap<float>(base + words + 4 * c, at[c]);
+  ctx.r3.u64 = actor;
+  ctx.r4.u64 = words;
+  __imp__sub_821CA770(ctx, base);
+  ctx = before;
+  REXLOG_INFO("Saved place: {} from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f}", level, place[0], place[1], place[2], at[0],
+              at[1], at[2]);
+  skylanders::PostPortalToast("Back at your saved place.", "Zur\xC3\xBC" "ck am gespeicherten Ort.");
+}
+
 }  // namespace
 
 namespace giantsrecomp {
+
+void SavePlace() { g_wish = Wish::kSave; }
+void GoToSavedPlace() { g_wish = Wish::kGo; }
 
 std::string LastAdventureLevel() {
   std::lock_guard lock(g_adventure_mutex);
   return g_adventure_level;
 }
 
-void InstallWhere(const std::filesystem::path& game_data_root) {
+void InstallWhere(const std::filesystem::path& game_data_root, const std::filesystem::path& user_data_root) {
+  g_places = user_data_root / "saved_places";
   std::error_code ec;
   for (const auto& e : std::filesystem::directory_iterator(game_data_root / "level", ec)) {
     if (e.path().extension() == ".bld") {
@@ -167,6 +274,14 @@ REX_HOOK_RAW(sub_821E93F8) {
       player = settled && idle && now - idle_since >= std::chrono::seconds(2) && level != "Title";
     }
     skylanders::dev::ReportPlace(level, player, place[0], place[1], place[2]);
+    if (const Wish wish = g_wish.exchange(Wish::kNone); wish != Wish::kNone) {
+      if (player) {
+        DoWish(ctx, base, wish, ctx.r3.u32, level, place);
+      } else {
+        skylanders::PostPortalToast("That works in a level only, once it has loaded.",
+                                    "Das geht nur in einem Level, wenn er geladen ist.");
+      }
+    }
     if (moved && player && now - jumped_at >= std::chrono::seconds(10) &&
         now - moved_logged >= std::chrono::seconds(10)) {
       moved = false;

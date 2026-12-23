@@ -531,3 +531,33 @@ Whoever changes this keeps two rules:
 - Restore an `old` scene before it is smoothed into the finished picture.
 
 A replay of such a scene is black but for the interface, because there is no earlier picture that could stand still.
+
+## Light inside
+
+Rooms and caves have no roof for the camera, so a sun ray reaches everything in them. The game knows: its main light is about
+0.37 inside against 0.73 and more outside. Below 0.6 the renderer turns the sun and the sky down (`inside`), and what glows does
+the rest. The windows of house lamps have no glow in the game; they are known by their pair of textures (`kLampPaint`,
+`kLampGloss`) and give more light than they look, because they are small.
+
+A jump pad has two paints, and the second one shines by itself: its maps are of kind 8 (SHINES), the shader gets `cracks = -1`,
+and the light it gives is the average colour of that paint.
+
+## The picture without the interface
+
+Frame Generation wants the scene without health bar and texts. Everything drawn after the scene goes into the finished picture
+only, but for the game's four dark corners (`Corner`: strips of four vertices that end at two sides of the picture), which belong
+to both. Without them the corners pulsed between made and drawn pictures.
+
+`REX_HAS_FIDELITYFX_SDK` is defined for `rexui` alone, so members of the SDK's `Presenter` must not be read inline from the game:
+they lie elsewhere there. Ask through a function that is compiled in the SDK (`guest_outputs_presented`).
+
+## NVIDIA's networks
+
+`native_ngx.cpp` has DLSS, its Frame Generation, Ray Reconstruction and Reflex. It is built in only if `thirdparty/ngx` is there:
+`include`, `lib/nvsdk_ngx_d.lib` and `bin/*.dll` of [NVIDIA's DLSS SDK](https://github.com/NVIDIA/DLSS) 310.9, and `nvapi` with the headers
+of [NVAPI](https://github.com/NVIDIA/nvapi). It has never run on an NVIDIA card.
+
+## The settings menu's look
+
+`src/menu` replaces two files of skylanders-portal with this game's own (settings_menu.cpp, menu_draw.cpp) and adds look.cpp and
+pad_picture.cpp. `tools/menu_picture` draws a page into a file without the game; `tools/logo/make_logo.py` makes the logo.

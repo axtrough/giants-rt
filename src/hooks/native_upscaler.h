@@ -13,6 +13,11 @@
 #include <string>
 #include <thread>
 
+#include "native_ngx.h"
+
+// Set before the networks are made: NVIDIA's take the place of AMD's, where they are there.
+inline std::atomic<bool> nvidia_networks = false;
+
 // One of the networks below. The first time in a day it takes seconds to come (the driver makes its shaders), so that is
 // on another thread; what it does is left out until it is ready.
 template <class Network>
@@ -41,7 +46,7 @@ class NativeUpscaler {
   // False if there is no FSR here. The GPU must be done with the one before.
   bool Initialize(ID3D12Device* device, UINT width, UINT height, UINT out_width, UINT out_height);
   void Release();
-  explicit operator bool() const { return context_ != nullptr; }
+  explicit operator bool() const { return context_ || ngx_; }
   // How far to shift the next frame's picture right and down, in pixels.
   void NextJitter(float jitter[2]);
 
@@ -58,6 +63,7 @@ class NativeUpscaler {
 
  private:
   void* context_ = nullptr;
+  NativeNgx* ngx_ = nullptr;
   UINT width_ = 0, height_ = 0, out_width_ = 0, out_height_ = 0;
   int phases_ = 1, phase_ = 0;
   float jitter_[2] = {};
@@ -95,15 +101,17 @@ class NativeGenerator {
   // False if there is none here. The scene's size, and that of the pictures, of that format.
   bool Initialize(ID3D12Device* device, UINT width, UINT height, UINT out_width, UINT out_height, DXGI_FORMAT format, bool hdr);
   void Release();
-  explicit operator bool() const { return context_ != nullptr; }
+  explicit operator bool() const { return context_ || ngx_; }
 
   struct Frame {
     // The depth, the motion and the finished picture readable by compute shaders, the output for unordered access.
     ID3D12Resource *depth, *motion, *picture, *output;
+    ID3D12Resource* without_interface;  // the picture before texts and bars, as readable; null: there is none
     float near_plane, far_plane, field_of_view;  // as for NativeUpscaler
     float jitter[2];
     float milliseconds;
     const float* world_from_view;  // rows: right, up, back, and where it is
+    const float* old_from_view;    // from this frame's camera to that of the one before
     bool reset;
   };
   // Changes the list's descriptor heaps, root signatures and pipeline.
@@ -111,6 +119,7 @@ class NativeGenerator {
 
  private:
   void* context_ = nullptr;
+  NativeNgx* ngx_ = nullptr;
   UINT width_ = 0, height_ = 0, out_width_ = 0, out_height_ = 0;
   bool hdr_ = false;
   uint64_t number_ = 0;
@@ -124,7 +133,9 @@ class NativeDenoiser {
   // False if there is none here. The GPU must be done with the one before.
   bool Initialize(ID3D12Device* device, UINT width, UINT height);
   void Release();
-  explicit operator bool() const { return context_ != nullptr; }
+  explicit operator bool() const { return context_ || ngx_; }
+  // NVIDIA's: the normals are to be plain ones and the paint white.
+  bool plain() const { return ngx_ != nullptr; }
 
   struct Frame {
     // Readable by compute shaders, the output for unordered access. As in Halve() in shaders/native_light.hlsl.
@@ -141,5 +152,6 @@ class NativeDenoiser {
 
  private:
   void* context_ = nullptr;
+  NativeNgx* ngx_ = nullptr;
   UINT width_ = 0, height_ = 0;
 };
