@@ -33,6 +33,22 @@ int main() {
     good &= (is[0] > is[1]) == (was[0] > was[1]) && (is[1] > is[2]) == (was[1] > was[2]);
   }
   for (const BakedLamp& lamp : found) std::printf("%.1f %.1f %.1f: %.1f %.1f %.1f\n", lamp.at[0], lamp.at[1], lamp.at[2], lamp.light[0], lamp.light[1], lamp.light[2]);
+  // A lamp right under the ceiling, which it lights most, shines to all sides.
+  const BakedLamp bowl = {{0, 7, 3}, {4, 3, 2}, true};
+  points.clear();
+  for (float x = -15; x <= 15; x += 0.7f) for (float z = -15; z <= 5; z += 0.7f) {
+    points.push_back({{x, 0, z}, {0, 1, 0}, {}});
+    points.push_back({{x, 9, z}, {0, -1, 0}, {}});
+  }
+  for (LitPoint& point : points) for (int k = 0; k < 3; ++k) point.light[k] = 0.02f + bowl.light[k] * GivenBy(bowl.at, point, true);
+  for (LitPoint& point : points) for (int k = 0; k < 3; ++k) {
+    point.cut[k] = point.light[k] > 0.98f;
+    point.light[k] = std::min(point.light[k], 1.0f);
+  }
+  const auto bowls = FindBakedLamps(points);
+  good &= bowls.size() == 1 && bowls[0].all_sides;
+  for (int k = 0; good && k < 3; ++k) good &= std::fabs(bowls[0].at[k] - bowl.at[k]) < 1.1f && std::fabs(bowls[0].light[k] / bowl.light[k] - 1) < 0.35f;
+  for (const BakedLamp& lamp : bowls) std::printf("%s %.1f %.1f %.1f: %.1f %.1f %.1f\n", lamp.all_sides ? "all sides" : "down", lamp.at[0], lamp.at[1], lamp.at[2], lamp.light[0], lamp.light[1], lamp.light[2]);
   // Light that is the same everywhere has no lamp.
   for (LitPoint& point : points) point.light = {0.1f, 0.1f, 0.1f}, point.cut = {};
   good &= FindBakedLamps(points).empty();

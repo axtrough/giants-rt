@@ -1265,7 +1265,8 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
   Loading stood still for up to 2.8 s while the new shaders were compiled, which happens on a new build's first start; two waits of
   about 100 ms in Present fell into the same time. The developer page changed the views and showed the generated pictures alone.
   How the portal, the views and those pictures look has not been confirmed yet.
-- **Made, not seen yet:** the pipes, spring and plates in the scrap barrels and those barrels' hoops are marked as metal.
+- **Made, not seen yet:** the pipes, spring and plates in the scrap barrels and those barrels' hoops are marked as metal. The fairy's
+  room was black: its six fires in bowls are found now (checked on the owner's saved scene, without drawing it).
 - **Not checked:** the portal with other figures than Hot Dog, giants, two figures; a second start of this build.
 
 **2026-12-23, midday: the world's own matrix.**

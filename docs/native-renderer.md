@@ -582,6 +582,13 @@ light in two rooms and the cave, a bulb that shines all around 0.76, 0.60 and 0.
 and is dropped, and its place is put aside, or the search would find nothing but that place again. The lamps come out at the same
 place to about a unit, whatever is in the picture.
 
+The fairy's room on Flynn's ship has fires in bowls on chains, which light curtains and chains above them: no lamp that shines
+down explained more than 0.34 there, and the room was black. Where the lamps from above explain less than half of the differences
+in the light of all points (`Explained`), the search runs again for lamps that shine to all sides, fitted to 8 units around them
+instead of 20, and those are taken if they explain more than half. In that room it is 0.00 against 0.63 to 0.65 and the search
+finds the six bowls; in the approved rooms and the cave lamps from above explain 0.63 to 0.83 and nothing changed. They become
+small balls instead of panels (`bulb_`).
+
 A vertex holds no more light than 1, so under a lamp the light is cut off, and white. How strong a lamp is comes from vertices
 that are near but not cut off. Its colour comes from all that are near, white ones too: over the planks beside the fireplace hangs
 a blue lamp, but the artists saw a white floor under it, and with the blue of the uncut light the planks turned grey.

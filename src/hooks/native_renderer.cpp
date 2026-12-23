@@ -1588,7 +1588,7 @@ class Renderer {
   std::array<float, 3> mood_sought_at_ = {1e9f, 1e9f, 1e9f};
   std::future<std::vector<BakedLamp>> finding_lamps_;
   std::array<float, 3> lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
-  CapturedDraw panel_, lid_;
+  CapturedDraw panel_, lid_, bulb_;
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
                 UINT swizzle = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
   void HandOver();
@@ -3001,7 +3001,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     for (const BakedLamp& known : hidden_lamps_) if (apart(known.at, lamps_sought_at_) >= kTrusted) found.push_back(known);
     hidden_lamps_ = std::move(found);
     for (const BakedLamp& lamp : hidden_lamps_) {
-      REXLOG_INFO("NativeRenderer: a hidden lamp at {:.1f} {:.1f} {:.1f}, light {:.1f} {:.1f} {:.1f}", lamp.at[0], lamp.at[1], lamp.at[2],
+      REXLOG_INFO("NativeRenderer: a hidden lamp{} at {:.1f} {:.1f} {:.1f}, light {:.1f} {:.1f} {:.1f}", lamp.all_sides ? " that shines to all sides" : "", lamp.at[0], lamp.at[1], lamp.at[2],
                   lamp.light[0], lamp.light[1], lamp.light[2]);
     }
   }
@@ -3038,7 +3038,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
         points.push_back(point);
       }
     }
-    finding_lamps_ = std::async(std::launch::async, FindBakedLamps, std::move(points));
+    finding_lamps_ = std::async(std::launch::async, [points = std::move(points)] { return FindBakedLamps(points); });
   }
   if (hidden_lamps_.empty()) return;
   if (panel_.vertex_data.empty()) {
@@ -3056,6 +3056,17 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     panel_.fetch_constants.assign(192, 0);
     lid_ = panel_;
     lid_.first_index = 6;
+    // For what shines to all sides a ball of eight faces, as wide as the panel from everywhere.
+    constexpr float kTips[6][3] = {{1, 0, 0}, {0, 0, 1}, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+    bulb_ = panel_;
+    bulb_.vertex_data.clear();
+    for (const auto& tip : kTips) for (const float one : tip) {
+      const uint32_t word = _byteswap_ulong(std::bit_cast<uint32_t>(one));
+      bulb_.vertex_data.insert(bulb_.vertex_data.end(), reinterpret_cast<const uint8_t*>(&word), reinterpret_cast<const uint8_t*>(&word) + 4);
+    }
+    bulb_.index_data = {0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 1, 0, 5, 2, 1, 5, 3, 2, 5, 0, 3, 5};
+    bulb_.vertex_count = 6;
+    bulb_.index_count = 24;
   }
   for (const BakedLamp& lamp : hidden_lamps_) {
     const float world_from_panel[16] = {kRadius, 0, 0, 0, 0, kRadius, 0, 0, 0, 0, kRadius, 0, lamp.at[0], lamp.at[1], lamp.at[2], 1};
@@ -3063,8 +3074,8 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     Multiply(world_from_panel, view_from_world, view_from_panel);
     NativeShadows::Look look = {};
     for (int k = 0; k < 3; ++k) look.glow[k] = kHiddenPower * inside * lamp.light[k] / (kRadius * kRadius);
-    shadows_.AddRigid(panel_, view_from_panel, false, look);
-    shadows_.AddRigid(lid_, view_from_panel, false, {});
+    shadows_.AddRigid(lamp.all_sides ? bulb_ : panel_, view_from_panel, false, look);
+    if (!lamp.all_sides) shadows_.AddRigid(lid_, view_from_panel, false, {});
   }
 }
 
