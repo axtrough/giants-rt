@@ -18,6 +18,9 @@ struct TranslatedShader {
   // baked into the vertex colours.
   int lights = -1;
   bool lit = false;
+  // The constant with the first of the three colours of its highlights, -1: none. 0: it has no normal map either and all
+  // its light is baked, 0-2 are no lamps.
+  int shines = -1;
   std::vector<uint32_t> streams;  // the vertex fetch constants, numbered as Vertex() gets them
 };
 

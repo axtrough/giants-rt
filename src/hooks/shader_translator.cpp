@@ -502,7 +502,8 @@ TranslatedShader Translator::Translate() {
     result_.lights = int(first);
     // 9: after three highlight colours of its own. Baked light needs each light twice, on the vertex
     // normal and on the normal map's.
-    result_.lit = first == 9 || uses == 1;
+    result_.lit = first == 9 || (uses == 1 && first > 3);
+    result_.shines = first == 9 ? 6 : first == 6 && uses > 1 ? 3 : first == 3 && uses == 1 ? 0 : -1;
   }
   std::string code = "void Shader(float4 input[16], out float4 o[16], out float4 position) {\n";
   for (uint32_t index : registers_) {

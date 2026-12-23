@@ -1,6 +1,7 @@
 """Plays the game step by step: start it, press something, look, press the next thing.
 
     play.py start [game options]     copies the saves, figures and settings, starts the game on the copies, without sound
+    play.py start in=Level_206       the same, but the first save's level is that one (any .bld of rom/level)
     play.py level <name>             from the title into the first save, with that Skylander (Flynn's talk begins 9 s later, y skips it)
     play.py do "<lines>" [seconds]   sends script lines (';' between them), waits until they are done, takes a picture
     play.py film <seconds> ["<lines>"]  one picture a second on one sheet, with the lines sent at its start
@@ -24,6 +25,7 @@ DATA = PLAY / 'Skylanders'
 SCRIPT, STATE, LOG = PLAY / 'input.txt', PLAY / 'state.json', PLAY / 'game.log'
 LIVE = Path(str(SCRIPT) + '.live')
 PICTURE = PLAY / 'now.jpg'
+SAVED = 'Level_214_Tutotial_2'  # the level the player's first save is in
 
 
 def length(lines):
@@ -112,6 +114,20 @@ def copies(fresh):
         if (mine / folder).exists(): shutil.copytree(mine / folder, DATA / folder)
 
 
+def other_level(name):
+    """A game folder of links to the game's files, in which that level has the name of the one the first save is in."""
+    rom, links = EXE.parent / 'rom', PLAY / 'rom'
+    if not (rom / 'level' / f'{name}.bld').exists(): sys.exit('no such level')
+    if links.exists(): shutil.rmtree(links)  # removes the links, not what they lead to
+    for folder, _, files in os.walk(rom):
+        to = links / Path(folder).relative_to(rom)
+        to.mkdir(parents=True)
+        for file in files:
+            stem, end = os.path.splitext(file)
+            os.link(Path(folder) / (name + end if stem == SAVED else file), to / file)
+    return links
+
+
 def start(options):
     if running(): sys.exit('already running')
     # Two games at once share the graphics card, and one is the player's.
@@ -124,8 +140,10 @@ def start(options):
     SCRIPT.write_text('wait 0.1\ntap up\n')  # one press, so that the game sees this controller
     LIVE.write_text('')
     LOG.unlink(missing_ok=True)
+    level = next((o[3:] for o in options if o.startswith('in=')), '')
+    rom = other_level(level) if level else EXE.parent / 'rom'
     game = subprocess.Popen([str(EXE), f'--user_data_root={DATA / "Giants"}', f'--config_file={settings}', f'--log_file={LOG}',
-                             f'--input_script={SCRIPT}', '--audio_mute=true', f'--game_data_root={EXE.parent / "rom"}', '--portal_mode=software', '--resolution=2560x1440',
+                             f'--input_script={SCRIPT}', '--audio_mute=true', f'--game_data_root={rom}', '--portal_mode=software', '--resolution=2560x1440',
                              *(o for o in options if o.startswith('--'))], cwd=PLAY,  # where F7 leaves its scenes
                             creationflags=subprocess.DETACHED_PROCESS, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     STATE.write_text(json.dumps({'pid': game.pid}))

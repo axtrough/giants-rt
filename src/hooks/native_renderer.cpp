@@ -209,6 +209,7 @@ struct V {
   float3 normal : NORMAL;
   float4 tangent : TANGENT;
   float3 old : OLD;  // where it was in the frame before, in the view space of that
+  float3 baked : BAKED;  // what of its colour is left out, see Vertex
 };
 )";
 
@@ -217,15 +218,21 @@ cbuffer Floats : register(b1) { float4 C[256]; };
 ByteAddressBuffer vertices : register(t0), old_skinned : register(t1);
 uint Swap(uint v) { return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24); }
 // The GPU doesn't check a root buffer's size: a read past it hangs the GPU.
-uint Vertex(uint stream, int offset) {
+uint Stored(uint stream, int offset) {
   uint at = stream_base[stream] + offset;
-  const uint word = at < vertex_bytes && at + 4 <= vertex_bytes ? Swap(vertices.Load(at)) : 0;
-  if (baked_offset < 0 || stream != baked_stream || offset % int(baked_stride) != baked_offset) return word;
-  // The level's colours are its light. Those of things are paint, half grey for none: where they are grey
-  // the darkness is shade, which is left out; colour stays.
-  const float3 color = (word >> uint3(16, 8, 0) & 255) / 255.0;
+  return at < vertex_bytes && at + 4 <= vertex_bytes ? Swap(vertices.Load(at)) : 0;
+}
+float3 Color(uint word) { return (word >> uint3(16, 8, 0) & 255) / 255.0; }
+// The level's colours are its light. Those of things are paint, half grey for none: where they are grey
+// the darkness is shade, which is left out; colour stays.
+float3 Kept(float3 color) {
   const float most = max(max(color.r, color.g), max(color.b, 1e-3)), least = min(color.r, min(color.g, color.b));
-  const uint3 tint = 255 * (moving ? lerp(1, saturate(color * 2), saturate(3 * (most - least) / most)) : 1);
+  return moving ? lerp(1, saturate(color * 2), saturate(3 * (most - least) / most)) : 1;
+}
+uint Vertex(uint stream, int offset) {
+  const uint word = Stored(stream, offset);
+  if (baked_offset < 0 || stream != baked_stream || offset % int(baked_stride) != baked_offset) return word;
+  const uint3 tint = 255 * Kept(Color(word));
   return word & 0xFF000000 | tint.r << 16 | tint.g << 8 | tint.b;
 }
 float Highlight(int layer, float exponent, float cosine) { return exp2(exponent); }
@@ -237,6 +244,11 @@ V main(uint index : SV_VertexID) {
   Shader(input, v.values, v.position);
   v.eye = float3(v.position.xy / projection, -v.position.w);
   v.normal = v.tangent = 0;
+  v.baked = 1;
+  [branch] if (baked_offset >= 0) {
+    const float3 color = Color(Stored(baked_stream, index * baked_stride + baked_offset));
+    v.baked = color / max(Kept(color), 0.01);
+  }
   v.old = mul(float4(v.eye, 1), old_from_view).xyz;
   [branch] if (old_at >= 0 && index < vertex_count) {  // no ?:, which reads either way: see Vertex
     v.old = asfloat(old_skinned.Load3(min(uint(old_at) + index * 12, old_bytes - 12)));
@@ -348,6 +360,10 @@ float4 Fetch(int sampler_index, float2 uv) {
   if (brightest > 0) t = min(t, brightest);
   if (cracks < 0 && sampler_index == 1) t.rgb /= max(shade, 0.1);  // shade is multiplied in after it: none on this
   return t;
+}
+float4 Second(float adds, float2 uv) {
+  const float4 t = Fetch(2, uv);
+  return adds > 0.5 ? float4(t.rgb / max(shade, 0.02), t.a) : t;
 }
 // A highlight of the game is cosine ^ n, exp2(exponent). Where the roughness map is rougher than its
 // average it gets wider and dimmer, where it is smoother only narrower: the game's specular map has
@@ -552,7 +568,9 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     const float3 own = any(v.normal != 0) ? n : toward;
     // Layers of grass hide the relief of the stones under them.
     const float3 surface = lerp(own, heap[normals_slot].Load(int3(v.position.xy, 0)).xyz, layer_share < 1 ? 0 : close);
-    const float4 air = scene_depth ? Air(v) : 0;
+    // What hangs in the air and has a colour from the artists shows that: the fog of Arkus is dark blue, and was a white
+    // hole in the rock. In our air's light, which is known in few places, sheets of mist had square blots.
+    const float4 air = !scene_depth ? 0 : baked_offset < 0 ? Air(v) : float4(pow(v.baked, 2.2), 1);
     seen = lerp(air.a, heap[sun_slot].Load(int3(v.position.xy, 0)).x, close);
     const float3 lifted = figure ? Lifted(surface) : 1, sun = sun_light.rgb * lifted;
     float own_light = 1;  // what the game gives it
@@ -571,7 +589,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     shade = Shown(unsunned + sunned);
     // A sheet of haze has the colour of the light it hangs in painted on: under the title screen's blue sky its yellow
     // turned green. As kind 5.
-    if (scene_depth) shade = lerp(Shown((air.rgb + sun_light.rgb * 0.25 * air.a) / (sky_light.rgb + sun_light.rgb * 0.25)), shade, close);
+    if (scene_depth) shade = lerp(baked_offset < 0 ? Shown((air.rgb + sun_light.rgb * 0.25 * air.a) / (sky_light.rgb + sun_light.rgb * 0.25)) : v.baked, shade, close);
     lamp = 0;
     gloss = seen / max(Weight(shade), 0.1);  // shade is multiplied in after it
     relief = seen;
@@ -616,7 +634,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
                             heap[glow_slot].SampleLevel(samplers[textures[0].y], layer_uv[0] + dx * i - dy, 0).a);
     }
     // A figure that glows all over, as Hot Dog, keeps the shape the game's lamps give it, or its face would be flat.
-    const float3 shaped = figure && much <= least_glow ? saturate(Lamps(any(mapped != 0) ? normalize(mapped) : n)) : 1;
+    float3 shaped = figure && much <= least_glow ? saturate(Lamps(any(mapped != 0) ? normalize(mapped) : n)) : 1;
     much = max(much, least_glow);
     if (kind == 6) return saturate(much);
     // What glows does not get dark in the shade: its own colour, not washed out to white. The 0.2 of coins is only for
@@ -624,7 +642,10 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     // known to glow, as Hex's eyes.
     const float3 lit = Fetch(0, v.values[0].xy).rgb * 2 * glow_tint.rgb;
     const float most = max(lit.r, max(lit.g, lit.b)), pale = much > least_glow ? 0 : min(lit.r, min(lit.g, lit.b)) / max(most, 1e-3);
-    o[0].rgb = max(o[0].rgb, lit / max(most / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much) * (1 - 0.5 * pale * pale) * shaped);
+    // A lamp does not light itself: gold ones were white in their own light. Darker toward its rim, or it would be flat.
+    const bool lamp_itself = least_glow >= 1 && !figure;
+    if (lamp_itself) shaped = 0.3 + 0.6 * saturate(dot(n, e));
+    o[0].rgb = max(lamp_itself ? 0 : o[0].rgb, lit / max(most / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much) * (1 - 0.5 * pale * pale) * shaped);
   }
 #ifdef WRITES_DEPTH
   depth = more.x;
@@ -942,6 +963,8 @@ struct Constants {
 constexpr float kSunStrength = 0.5f, kSkyStrength = 1.35f;
 // Lamps of the level are small, too, for the rooms they light.
 constexpr float kLampPower = 40;
+// Glass domes with a light in them, which have the colour of the place.
+constexpr float kDomePower = 40;
 // Of the lamps only their baked light is left of. Matched by eye with what that looked like.
 constexpr float kHiddenPower = 4.6f;
 // The windows of the lamps in houses: this paint (plaster) with this gloss (bling). The game gives them no light.
@@ -1306,13 +1329,13 @@ std::string UseTracedLight(std::string code, const TranslatedShader& translated)
     code.insert(line, take);
     from += take.size();
   }
-  const int glosses = translated.lit ? (first == 9 ? 6 : -1) : first == 6 ? 3 : -1;
+  const int glosses = translated.shines;
   auto replace = [&](int constant, const char* before, const char* after) {
     const std::string name = "C[" + std::to_string(constant) + "]", with = before + name + after;
     for (size_t from = 0; (from = code.find(name, from)) != std::string::npos; from += with.size()) code.replace(from, name.size(), with);
   };
   for (int i = 0; i < 3; ++i) {
-    replace(i, "(", i || translated.lit ? " * lamp)" : " * relief)");
+    if (glosses) replace(i, "(", i || translated.lit ? " * lamp)" : " * relief)");
     if (translated.lit) replace(3 + i, "Fill(", ")");
     if (glosses >= 0) replace(glosses + i, i ? "Sheen(" : "(", i ? ")" : " * gloss)");
   }
@@ -1331,6 +1354,28 @@ std::string UseMirror(std::string code) {
   return code.replace(at, 9, "Mirror(C[" + std::to_string(constant) + "].z, ");
 }
 
+// A second picture over the first is mixed in, added or multiplied in, by which part of a constant is 1: the first, the
+// second or the third. One that is added is a glow, and as bright in the dark: Second() makes up for our shade. Not over
+// baked light, which comes after it: there it is paint, as the patches on the rocks of Arkus.
+std::string UseSecond(std::string code) {
+  const size_t at = code.find("Fetch(2, r"), adds = code.find("].yyyy) + r", at == std::string::npos ? 0 : at);
+  if (at == std::string::npos || adds == std::string::npos) return code;
+  const size_t digits = code.rfind('[', adds) + 1;
+  return code.replace(at, 9, "Second(C[" + code.substr(digits, adds - digits) + "].y, ");
+}
+
+// The constant with the colour of the material, half grey for none, which the shader takes four times. -1: it has none.
+int TintOf(const std::string& code) {
+  for (size_t at = 0; (at = code.find("  v = (Mul(C[", at)) != std::string::npos; ++at) {
+    int constant = 0, four = 0;
+    char channels[5] = {};
+    // The lamps and the fog come first.
+    if (std::sscanf(code.c_str() + at, "  v = (Mul(C[%d].%4[xyz], C[%d]", &constant, channels, &four) == 3 && constant > 10 && four >= 254 &&
+        std::strchr(channels, 'x') && std::strchr(channels, 'y') && std::strchr(channels, 'z')) return constant;
+  }
+  return -1;
+}
+
 // On any thread.
 Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std::array<uint32_t, 8>& booleans) {
   const bool pixel = stage == kPixel;
@@ -1343,7 +1388,7 @@ Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std:
     std::string source = std::string(translated.writes_depth ? "#define WRITES_DEPTH\n" : "") + kCommon + (pixel ? kPixelShader : kVertexShader);
     const std::string mark = "#include \"shader\"";
     std::string code = translated.code;
-    if (pixel) code = UseTracedLight(UseMirror(code), translated);
+    if (pixel) code = UseTracedLight(UseMirror(translated.lit ? UseSecond(code) : code), translated);
     if (pixel) code = ShadeBeforeFog(code);
     source.replace(source.find(mark), mark.size(), code);
     const char* const target = stage == kSkin ? "cs_5_1" : pixel ? "ps_5_1" : "vs_5_1";
@@ -1394,6 +1439,8 @@ class Renderer {
     uint64_t key = 0;
     int lights = -1;  // see TranslatedShader
     bool lit = false;
+    int shines = -1;
+    int tint = -1;  // see TintOf
     bool writes_depth = false;
     ComPtr<ID3D12PipelineState> skin;  // of a kSkin shader
   };
@@ -2511,6 +2558,8 @@ const Renderer::Shader& Renderer::Finished(uint64_t key, Stage stage) {
   shader.streams = translated.streams;
   shader.lights = translated.lights;
   shader.lit = translated.lit;
+  shader.shines = translated.shines;
+  shader.tint = TintOf(translated.code);
   shader.writes_depth = translated.writes_depth;
   std::string error = compiled.error;
   if (shader.code && stage == kSkin) {
@@ -2751,7 +2800,7 @@ Renderer::Lights Renderer::FindLights(const CapturedFrame& frame,
   for (const CapturedDraw& draw : frame.draws) {
     if (!in_scene(draw)) continue;
     const Shader& pixel = ShaderOf(draw.pixel_shader, kPixel, draw.booleans);
-    if (pixel.lights < 0) continue;
+    if (pixel.lights < 0 || !pixel.shines) continue;
     float length = 0;
     for (int k = 0; k < 3; ++k) length += constant(draw, pixel.lights, k) * constant(draw, pixel.lights, k);
     if (std::fabs(length - 1) > 0.05f) continue;
@@ -2785,9 +2834,13 @@ Renderer::Lights Renderer::FindLights(const CapturedFrame& frame,
     if (!in_scene(draw)) continue;
     const Shader& pixel = ShaderOf(draw.pixel_shader, kPixel, draw.booleans);
     if (!pixel.lit || key_of(draw, pixel.lights) != best_key) continue;
-    float own[3], sum = 0;
-    for (int k = 0; k < 3; ++k) sum += own[k] = constant(draw, 3, k) + constant(draw, 4, k) + constant(draw, 5, k);
-    if (sum < least) {
+    float own[3], sum = 0, lowest = 0;
+    for (int k = 0; k < 3; ++k) {
+      sum += own[k] = constant(draw, 3, k) + constant(draw, 4, k) + constant(draw, 5, k);
+      for (int part = 3; part < 6; ++part) lowest = std::min(lowest, constant(draw, part, k));
+    }
+    // Less than none is how the game darkens single things: the canyon of the giant robot was red, its river purple.
+    if (lowest >= 0 && sum < least) {
       least = sum;
       std::copy_n(own, 3, seen);
     }
@@ -3369,7 +3422,7 @@ void Renderer::Render(CapturedFrame& frame) {
   }
   Precompile(frame.draws, [&](const CapturedDraw& draw) { return in_scene(draw) || glows(draw) || figure(draw); });
   Precompile(frame.passes, [&](const CapturedDraw& pass) { return place_of(pass) != kPlaces; });
-  const Lights lights = has_shadows_ && scene ? FindLights(frame, in_scene) : Lights{};
+  Lights lights = has_shadows_ && scene ? FindLights(frame, in_scene) : Lights{};
   if (!lights.found) native_capture::FrameCapture::Get().AskWhole();  // a level may come next
   wait_ = !lights.found || !had_lights_;
   had_lights_ = lights.found;
@@ -3393,6 +3446,15 @@ void Renderer::Render(CapturedFrame& frame) {
       if (!found.sure && old_known_ && before != old_meshes_.end() && Invert(before->second.view_from_model, model_from_view)) {
         Multiply(model_from_view, found.seen->view.data(), then_from_now);
         Multiply(old_view_from_world_, then_from_now, view_from_world);
+      }
+      // The main lamp shines from below in the village and at the giant robot, where only figures ever see it: as the
+      // sun it would light nothing. At least 20 degrees above the ground, from the same side.
+      constexpr float kLowest = 0.34f;
+      const float* const up = &view_from_world[4];
+      float* const sun = lights.to_light[0];
+      const float height = sun[0] * up[0] + sun[1] * up[1] + sun[2] * up[2], flat = std::sqrt(std::max(1 - height * height, 0.0f));
+      if (height < kLowest && flat > 0.01f) {
+        for (int k = 0; k < 3; ++k) sun[k] = (sun[k] - height * up[k]) / flat * std::sqrt(1 - kLowest * kLowest) + kLowest * up[k];
       }
     }
     shadows_.Begin();
@@ -3443,8 +3505,8 @@ void Renderer::Render(CapturedFrame& frame) {
     sky_light[k] = kSkyStrength * linear(ambient + 0.7f * lights.light[1][k]);
   }
   // Rooms and caves have no roof, for the camera, and a sun like the one outside, only weaker: what light there is should
-  // come from their lamps and crystals. 0.37 inside, 0.73 and more outside. Where the lamps are known, no sun at all.
-  const float inside = std::clamp((0.6f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.2f, 0.0f, 1.0f);
+  // come from their lamps and crystals. 0.31 to 0.37 inside, 0.5 and more outside. Where the lamps are known, no sun at all.
+  const float inside = std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
   for (int k = 0; k < 3; ++k) {
     sun_light[k] *= 1 - (hidden_lamps_.empty() ? 0.65f : 1) * inside;
     sky_light[k] *= 1 - (hidden_lamps_.empty() ? 0.35f : 0.7f) * inside;
@@ -3905,6 +3967,10 @@ void Renderer::Render(CapturedFrame& frame) {
     const auto glowing = glow_of.find(mesh_of(draw));
     const bool house_lamp = contents[0] == kLampPaint && contents[3] == kLampGloss;
     const float strength = house_lamp ? 1 : glowing != glow_of.end() ? glowing->second : 0;
+    // What glows and has no baked light gets none in the game, which shows its paint as it is: the glass domes of Arkus.
+    // They are the lamps of that place, too.
+    const bool dome = constants.traced && level && !colored && pixel.lights >= 0 && !pixel.lit && strength > 0 && !house_lamp;
+    if (dome) constants.traced = 0;
     const Maps* const painted = contents[0] && !glow && !over && opaque ? &MapsOf(contents[0]) : nullptr;
     if (painted && !painted->parts.texels.empty()) constants.glow_slot = painted->slot;
     // A whole body that glows a little, as Sunburn's, is not a lamp as small eyes are: its paint would be all yellow.
@@ -3913,8 +3979,11 @@ void Renderer::Render(CapturedFrame& frame) {
     const bool level_lamp = !skinned && !constants.figure && !house_lamp && strength > 0.7f && painted && constants.traced;
     if (level_lamp) {
       const auto& baked = BakedAround(frame, draw);
-      const float most = std::max({baked[0], baked[1], baked[2], 1e-3f});
-      for (int k = 0; k < 3; ++k) constants.glow_tint[k] = baked[k] / most;
+      // In the colour of its material: the gold ones of the last castle were white.
+      float color[3];
+      for (int k = 0; k < 3; ++k) color[k] = baked[k] * (pixel.tint < 0 ? 1 : constant(draw, pixel.tint * 4 + k));
+      const float most = std::max({color[0], color[1], color[2], 1e-3f});
+      for (int k = 0; k < 3; ++k) constants.glow_tint[k] = color[k] / most;
     }
     for (int i = 0; i < 2; ++i) {
       // A layer: its diffuse texture in sampler 0 or 1, its normal map in 4 or 8.
@@ -4038,6 +4107,7 @@ void Renderer::Render(CapturedFrame& frame) {
     // Small windows for a whole room: more than they look, and warm.
     if (house_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= std::array{16.0f, 10.0f, 5.0f}[k];
     if (level_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= kLampPower * constants.glow_tint[k];
+    if (dome) for (int k = 0; k < 3; ++k) look.glow[k] = kDomePower * (pixel.tint < 0 ? 1 : 2 * constant(draw, pixel.tint * 4 + k));
     if (constants.cracks > 0 && !skinned) {
       look = {constants.textures[1][0], constants.textures[1][1], -1};
       auto all = [&](int k) { return sun_light[k] + 0.3f * sky_light[k]; };  // as in kPixelShader
