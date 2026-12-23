@@ -4308,6 +4308,8 @@ void Renderer::Render(CapturedFrame& frame) {
       Constants parts = constants;
       parts.kind = 6;
       mesh.constants = put(&parts, sizeof(parts));
+      // Its depth is there already. In the portal, whose mask is as large as the window, it hid all else behind a larger figure.
+      mesh.first_pipeline = mesh.depth_pipeline = nullptr;
       mesh.place = over || portal ? kFinalGlow : kGlow;
       if (portal) mesh.viewport.Width = float(kWidth), mesh.viewport.Height = float(kHeight), mesh.over = true;
       mesh.reads = 0;

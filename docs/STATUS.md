@@ -1267,6 +1267,8 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
   How the portal, the views and those pictures look has not been confirmed yet.
 - **Made, not seen yet:** the pipes, spring and plates in the scrap barrels and those barrels' hoops are marked as metal. The fairy's
   room was black: its six fires in bowls are found now (checked on the owner's saved scene, without drawing it).
+  Drobot on the portal had a dark, larger copy of himself over it with FSR on: his glowing parts were drawn into the depth at the
+  window's size. Earlier replays of the portal had run at full size only.
 - **Not checked:** the portal with other figures than Hot Dog, giants, two figures; a second start of this build.
 
 **2026-12-23, midday: the world's own matrix.**
