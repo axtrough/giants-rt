@@ -1459,3 +1459,9 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
   frame. Seven loads of a save, a change of figure and going from the ship to Chapter 1 without an error.
 - **For measuring:** with the screen off for long, the card drops to about 60 % of its speed some 40 s after the game starts, whatever the
   settings. Logs of real play do not show that.
+- **Profile-guided build tried, not used:** trained on five levels, two runs each of old and new build in Levels 201 and 207: game thread
+  7.8 to 8.4 ms in 201 and the same in 207 (8.3 ms). No gain here, unlike in the other ports.
+- **Ignitor's sword lights one tile only:** that is right; the tile is raised to just under the blade. 16 rays without a denoiser agree.
+- **`setup.bat` for people without git:** it installs missing tools with winget, opens the Developer Mode page, asks everything first, makes
+  the unpacked ZIP a git folder, and offers DLSS on NVIDIA cards (files checked to be the ones built with). The installs themselves
+  were only tried with a stand-in for winget, since this PC has all of them.
