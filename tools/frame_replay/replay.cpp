@@ -239,7 +239,7 @@ int main(int count, char** arguments) {
   float pan = 0, walk = 0, back = 0, camera[5] = {};  // the camera: a place in the level, and where it looks in degrees: around, up
   bool moved = false;
   std::set<int> skip;
-  int frames = 1, only = -1, hide_first = -1, hide_last = -1;
+  int frames = 1, film = 1, only = -1, hide_first = -1, hide_last = -1;
   FLAG_native_renderer_shot = arguments[2];
   for (int i = 3; i < count; ++i) {
     const std::string text = arguments[i], value = text.substr(text.find('=') + 1);
@@ -264,6 +264,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("pan=")) pan = std::stof(value);  // how far the camera slides with each frame; the last one is the frame as it was
     if (text.starts_with("back=")) back = std::stof(value);  // with pan= and walk=: the last one is that part of a frame earlier, to compare .between with
     if (text.starts_with("frames=")) frames = std::stoi(value);  // the light needs some to settle
+    if (text.starts_with("film=")) film = std::stoi(value);  // the last ones are kept each, as <picture.bmp>.<number>.bmp: to see what flickers
     if (text.starts_with("only=")) only = std::stoi(value);
     if (text.starts_with("skip=")) skip.insert(std::stoi(value));  // more than one: a figure is in the shadow map too
     if (text.starts_with("again=")) {
@@ -314,11 +315,12 @@ int main(int count, char** arguments) {
   CapturedFrame whole = {};  // F7 saves it too: what is out of the picture throws light and shadows into it
   if (only < 0 && !moved && ReadDraws(beside + ".whole.frame", whole.draws)) {
     whole.whole = true;
-    for (int i = 0; i < 3; ++i) renderer.Render(whole);
+    CapturedFrame wholes[3] = {whole, whole, whole};  // the renderer moves a low sky away in it: a second look found none, and the lamps went out
+    for (CapturedFrame& one : wholes) renderer.Render(one);
   }
   CapturedFrame again[3];  // the renderer adds to it, and looks at it until the next one is there
   for (int i = 1; i <= frames; ++i) {
-    if (i == frames) FLAG_native_renderer_shot = arguments[2];
+    if (i > frames - film) FLAG_native_renderer_shot = i == frames ? arguments[2] : arguments[2] + ("." + std::to_string(frames - i) + ".bmp");
     again[i % 3] = frame;
     for (CapturedDraw& draw : again[i % 3].draws) {
       const float change[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, pan * (frames - i + back), 0, 0, 1};

@@ -22,11 +22,12 @@ cbuffer Frame : register(b0) {
   uint depth_slot, normals_slot, sky_slot, first_slot;
   // Balls around what glows. x, y, z, radius; if the radius is negative the first two are, as whole numbers,
   // where its deformed vertices are and how many; below -1 the third says where the list of those that count is, and the
-  // second how long it is. x of the other: how bright it is; the rest: the light of one in a bowl.
+  // second how long it is. x of the other: how bright it is; the rest: the light of one in a bowl,
+  // below 0 that of the panel of a hidden lamp.
   float4 glowing[16], brightness[16];
   uint glowing_count;
   float2 jitter;  // how far the picture is shifted right and down, in pixels
-  uint bowls;  // 1: some of them are in bowls
+  uint bowls;  // 1: some of them are in bowls or hidden; from 1 << 16 on a bit for each lamp that was not there before
   float2 old_jitter;  // the same of the frame before
   uint paths;  // of light for each pixel that is traced
   uint motion_slot;
@@ -56,7 +57,7 @@ StructuredBuffer<Caster> casters : register(t1);  // by instance ID + geometry
 ByteAddressBuffer kept_triangles : register(t2), deformed_triangles : register(t3);
 ByteAddressBuffer deformed_vertices : register(t4), deformed_indices : register(t5);
 Texture2D textures[4096] : register(t0, space1);
-RWTexture2D<float4> pictures[20] : register(u0, space2);
+RWTexture2D<float4> pictures[22] : register(u0, space2);
 SamplerState samplers[9] : register(s0);
 struct CacheInput {  // as the library wants it
   float3 position;  // 0 to 1 in the box
@@ -77,8 +78,11 @@ RWByteAddressBuffer cells : register(u6, space3);  // see CellOf
 
 static const uint mode = MODE;  // see main
 static const uint kSunRaw = 0, kSun = 1, kRaw = 2, kOldDistance = 5, kLight = 6, kSkyAverage = 8, kMirror = 9, kAir = 10, kNewAir = 11, kLamps = 12, kHalfDepth = 13, kHalfMotion = 14,
-                  kHalfNormals = 15, kHalfPaint = 16, kHalfRaw = 17, kHalfLight = 18, kNewMirror = 19;  // as in NativeShadows
+                  kHalfNormals = 15, kHalfPaint = 16, kHalfRaw = 17, kHalfLight = 18, kNewMirror = 19, kQuick = 20;  // as in NativeShadows
 static const float kLongestMemory = 16, kMovingMemory = 6;  // samples, one every four frames
+// Frames, after AMD's network: its answer boils slowly. The long one keeps still what lies still. The quick one tells when
+// that is no longer true: a shadow that comes or goes.
+static const float kLongestAfterNetwork = 32, kQuickAfterNetwork = 12;
 
 float Distance(int2 pixel) {  // along the view; 0: nothing drawn there
   const float d = textures[depth_slot].Load(int3(clamp(pixel, 0, int2(size) - 1), 0)).x;
@@ -94,6 +98,10 @@ float4 Picture(uint picture, int2 pixel) { return textures[NonUniformResourceInd
 bool Broken(float4 v) { return any((asuint(v) & 0x7F800000) == 0x7F800000); }
 float4 Sound(float4 v) { return Broken(v) ? 0 : v; }
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+float Brightest(float3 c) { return max(c.r, max(c.g, c.b)); }
+// A single path's light, limited: a bright one would leave a speck. Not by luminance alone, in which blue counts for so
+// little that a spark of 55 went through as one of 4.
+float3 Limited(float3 c) { return c * min(1, 4 / max(max(Luminance(c), 0.35 * Brightest(c)), 1e-4)); }
 
 // Three random numbers from three whole ones (pcg3d by Jarzynski and Olano).
 float3 Random(uint3 v) {
@@ -436,7 +444,7 @@ float4 Guide(uint cell) {
 void AddToCell(uint cell, float3 light, float3 way) {
   if (cell == kNoCell || !all(light >= 0) || Broken(float4(light, 0)) || Broken(float4(way, 0))) return;
   cell = InTable(cell);
-  light *= min(1, 4 / max(Luminance(light), 1e-4));
+  light = Limited(light);
   const uint3 whole = uint3(light * kCellScale + 0.5);
   const int3 ways = int3(round(mul(way, (float3x3)world_from_view) * Luminance(light) * kCellScale));
   uint unused;
@@ -470,13 +478,21 @@ void KeepCell(uint cell) {  // once a frame
 
 // A fire in a bowl lights the room below as well, in the paint of the artists too: the bowl throws light back, but what is
 // on its way from the fire through it still arrives. Not at the bowl itself.
-float3 ThroughBowl(float3 origin, float3 at, float3 direction) {
+// Hidden lamps hang where a figure's head or hands can be, and there is nothing to see of them: hair that swung beside one
+// darkened half the room and lit it again. What moves blocks the less of their light the nearer it is to the lamp.
+float3 ThroughBowl(float3 origin, float3 at, float3 direction, bool moves) {
   for (uint i = 0; i < glowing_count; ++i) {
-    if (brightness[i].y <= 0) continue;
+    const float3 light = brightness[i].yzw;
+    if (!any(light != 0)) continue;
     const float4 ball = Picture(kLamps, int2(i, 0));
     const float3 to = ball.xyz - at, off = cross(direction, to);
     const float along = dot(direction, to);
-    if (along > ball.w && dot(to, to) < 4 && length(ball.xyz - origin) > 2 && dot(off, off) < ball.w * ball.w) return brightness[i].yzw;
+    if (along <= ball.w || length(ball.xyz - origin) <= 2 || dot(off, off) >= ball.w * ball.w) continue;
+    if (any(light < 0)) {
+      if (moves) return -light * saturate(mul(direction, (float3x3)world_from_view).y) * (1 - smoothstep(2, 6, length(to)));
+    } else if (dot(to, to) < 4) {
+      return light;
+    }
   }
   return 0;
 }
@@ -484,6 +500,9 @@ float3 ThroughBowl(float3 origin, float3 at, float3 direction) {
 static uint path = number;  // for its random numbers
 static float first_along = 0;  // how far the first ray of Arriving() went
 static const float kContact = 0, kContactReach = 3;
+// In a room lit by bowls. The artists' light, which says how strong those are, has what the room throws back in it already,
+// and Persephone's red walls threw back three times what came straight from the lamps: nobody had a shadow there.
+static const float kBowlBounce = 0.18;
 float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
   float3 sum = 0, through = 1, straight = 0;  // straight: to be left out
   // Of the cells it starts in and first meets. What figures and sparks give is left out: they move on, cells remember.
@@ -513,7 +532,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     if (share <= 0) break;
     through *= share;
     Surface hit = Nearest(origin, direction, 3);
-    if (bowls && hit.along > 0 && !any(hit.glow > 0)) hit.glow = ThroughBowl(origin, origin + direction * hit.along, direction);
+    if ((bowls & 1) && hit.along > 0 && !any(hit.glow > 0)) hit.glow = ThroughBowl(origin, origin + direction * hit.along, direction, hit.moves);
     if (bounce == 0) first_along = hit.along > 0 ? hit.along : 60000;
     const float3 sparks = Sprites(origin, direction, hit.along);
     sum += through * (sparks + hit.glow);
@@ -523,7 +542,7 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
     if (hit.along <= 0) break;
     // The game paints twice as bright as things are: what stands on the floor would throw back all the light it keeps
     // off it, and seem to float. Close by, up to the height of a crate, it throws back less.
-    through *= hit.albedo * (bounce == 0 ? lerp(kContact, 1, smoothstep(0, kContactReach, hit.along)) : 1);
+    through *= hit.albedo * (bounce == 0 && bowls & 2 ? kBowlBounce : 1) * (bounce == 0 ? lerp(kContact, 1, smoothstep(0, kContactReach, hit.along)) : 1);
     normal = hit.normal;
     origin += direction * hit.along;
     float4 known;
@@ -631,11 +650,10 @@ void TraceLight(uint2 pixel, float w) {
   path = number;
   float3 light = Arriving(origin, normal, pixel);
   if (!cached) {
-    light *= min(1, 4 / max(Luminance(light), 1e-4));
+    light = Limited(light);
     for (uint k = 1; k < paths; ++k) {
       path = number + k * 7919;
-      const float3 one = Arriving(origin, normal, pixel);
-      light += one * min(1, 4 / max(Luminance(one), 1e-4));
+      light += Limited(Arriving(origin, normal, pixel));
     }
     light /= paths;
   }
@@ -646,8 +664,7 @@ void TraceLight(uint2 pixel, float w) {
     float4 known;
     if (Random(uint3(pixel, number * 32 + 29)).z < 1 / 400.0 && Inside(here) && Known(eye, normal, known)) Teach(here, known.rgb);
   }
-  light *= min(1, 4 / max(Luminance(light), 1e-4));  // single bright paths would leave specks
-  pictures[kRaw][pixel] = Sound(float4(light, first_along));
+  pictures[kRaw][pixel] = Sound(float4(Limited(light), first_along));
 }
 
 // The cache's answers into the light of the pixels that asked.
@@ -656,7 +673,7 @@ void Answer(uint at) {
   const uint2 pixel = uint2(waiting[at].pixel & 0xFFFF, waiting[at].pixel >> 16);
   const float4 before = pictures[kRaw][pixel];
   const float3 light = before.rgb + waiting[at].through * max(answers[at], 0);
-  pictures[kRaw][pixel] = Sound(float4(light * min(1, 4 / max(Luminance(light), 1e-4)), before.a));
+  pictures[kRaw][pixel] = Sound(float4(Limited(light), before.a));
 }
 
 // What leaves a surface toward the ray that met it: with the light found for it where it is in the picture.
@@ -774,7 +791,7 @@ void FindLamp(uint index, uint part) {  // a group for each lamp
   // Where it was: that follows it, about eight frames behind. In world space.
   const float3 place = mul(float4(ball.xyz, 1), world_from_view).xyz;
   const float4 before = pictures[kLamps][uint2(index, 1)];
-  const bool known = !fresh && before.w > 0 && length(before.xyz - place) < 20 * ball.w;
+  const bool known = !fresh && !(bowls >> (16 + index) & 1) && before.w > 0 && length(before.xyz - place) < 20 * ball.w;
   pictures[kLamps][uint2(index, 1)] = float4(known ? lerp(before.xyz, place, 1.0 / 8) : place, ball.w);
 }
 // The light that comes from lamps that move, or did a moment ago: that must not be remembered for long, or it trails.
@@ -942,9 +959,12 @@ void Remember(int2 pixel, float w) {
   const float4 before = mul(float4(Position(pixel, w), 1), old_from_view);
   const bool moving = fmod(textures[normals_slot].Load(int3(pixel, 0)).a, 2) > 0.75;
   float4 sum = 0;
+  float3 quick = 0;
   float weights = 0;
+  const uint quick_to = kQuick + (to > old), quick_old = kQuick + (old > to);
+  float2 place = 0;
   if (!fresh && before.z < 0) {
-    float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
+    place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
     if (moving) place = pixel - jitter + textures[motion_slot].Load(int3(pixel, 0)).xy * size + old_jitter;
     const int2 corner = int2(floor(place));
     const float2 part = place - corner;
@@ -955,10 +975,11 @@ void Remember(int2 pixel, float w) {
       const float2 share = lerp(1 - part, part, step);
       const float weight = share.x * share.y;
       sum += Picture(old, at) * weight;
+      quick += Picture(quick_old, at).rgb * weight;
       weights += weight;
     }
   }
-  if (Broken(sum)) sum = weights = 0;
+  if (Broken(sum) || Broken(float4(quick, 0))) sum = weights = 0;
   light = Sound(float4(light, 0)).rgb;
   // New in the picture: what the level's cells know of the place. It counts as one sample only: cells lag behind a
   // figure that walks away.
@@ -967,12 +988,14 @@ void Remember(int2 pixel, float w) {
                              Random(uint3(pixel, number * 32 + 26)));
     if (CellSamples(cell) >= 32) {
       sum = float4(CellLight(cell), 1);
+      quick = sum.rgb;
       weights = 1;
     }
   }
   if (!traced) {
     if (weights > 0.01) {
       pictures[to][pixel] = sum / weights;
+      pictures[quick_to][pixel] = float4(quick / weights, 0);
       return;
     }
     // Nothing yet: what its neighbours found.
@@ -987,25 +1010,44 @@ void Remember(int2 pixel, float w) {
   // On thin edges, where few neighbours smooth it, a single bright ray would show. Light that stays gets through:
   // the bound rises with what is remembered.
   if (weights > 0.01 && sum.a > 4 * weights) {
-    float bound = 4 * Luminance(sum.rgb / weights) + 0.02;
+    const float3 known = sum.rgb / weights;
+    float bound = 4 * Brightest(known) + 0.02;
     // But never below what a ray toward the lamps brings: cut off, their light sank for seconds, and the bound with it.
-    if (Luminance(light) > bound) {
+    if (Brightest(light) > bound) {
       const float3 origin = Position(pixel, w), normal = textures[normals_slot].Load(int3(pixel, 0)).xyz;
       float lamps = 0;
       float4 unused;
       for (uint i = 0; i < glowing_count; ++i) lamps += LampWeight(i, origin, normal, false, unused);
-      bound = max(bound, 2.5 * lamps);
+      bound = max(bound, 2.5 * lamps * Brightest(known) / max(Luminance(known), 1e-4));
     }
-    light *= min(1, bound / max(Luminance(light), 0.0001));
+    light *= min(1, bound / max(Brightest(light), 0.0001));
   }
-  float longest = moving ? kMovingMemory : mode == 14 ? 12 : kLongestMemory;
+  float longest = moving ? kMovingMemory : mode == 14 ? kLongestAfterNetwork : kLongestMemory;
   // Where the light is that of a figure's glowing parts, it moves with them: long remembered it would leave a trail.
   if (!moving) {
     const float lit = MovingLight(Position(pixel, w), textures[normals_slot].Load(int3(pixel, 0)).xyz);
     longest = lerp(longest, 3, saturate(lit / (lit + 0.5 * Luminance(sum.rgb / max(weights, 0.01)) + 1e-4) * 2));
   }
-  const float frames = weights > 0.01 ? min(sum.a / weights + 1, longest) : 1;
-  pictures[to][pixel] = float4(lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames), frames);
+  const float frames = weights > 0.01 ? min(sum.a / weights + 1, longest) : 1, few = mode == 14 ? min(frames, kQuickAfterNetwork) : frames;
+  float3 all_of = lerp(weights > 0.01 ? sum.rgb / weights : light, light, 1 / frames);
+  quick = lerp(weights > 0.01 ? quick / weights : light, light, 1 / few);
+  if (frames > few) {  // not further from what the quick memory has around there than a quarter of how that varies: with more it stayed behind and too dark
+    float3 mean = quick, square = quick * quick;
+    float count = 1;
+    for (int i = 0; i < 9; ++i) {
+      const int2 at = int2(place + 0.5) + (int2(i % 3, i / 3) - 1) * 3;
+      if (i == 4 || any(at < 0) || any(at >= int2(size)) || abs(Picture(kOldDistance, at).x + before.z) > 0.05 * w) continue;
+      const float3 one = Picture(quick_old, at).rgb;
+      mean += one;
+      square += one * one;
+      ++count;
+    }
+    mean /= count;
+    const float3 off = sqrt(max(square / count - mean * mean, 0)) * 0.25 + 0.02 * mean;
+    all_of = clamp(all_of, mean - off, mean + off);
+  }
+  pictures[to][pixel] = Sound(float4(all_of, frames));
+  pictures[quick_to][pixel] = Sound(float4(quick, 0));
 }
 
 static const float kDim = 4;
@@ -1030,7 +1072,9 @@ void Smooth(int2 pixel, float w) {
     }
   }
   // How dim: with those around, or a bright speck would stay one.
-  const float much = old ? saturate(kDim - kDim * Luminance(center.rgb + sum) / (1 + weights) / Luminance(sky_light)) : 1;
+  float much = old ? saturate(kDim - kDim * Luminance(center.rgb + sum) / (1 + weights) / Luminance(sky_light)) : 1;
+  // The network makes a dot of a spark, in bright rooms too: what is much brighter than all around it on its surface.
+  much = max(much, saturate(2 * Brightest(center.rgb) * weights / max(Brightest(sum), 1e-4) - 3));
   pictures[to][pixel] = float4((center.rgb + much * sum) / (1 + much * weights), center.a);
 }
 

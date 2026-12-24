@@ -25,7 +25,7 @@ DATA = PLAY / 'Skylanders'
 SCRIPT, STATE, LOG = PLAY / 'input.txt', PLAY / 'state.json', PLAY / 'game.log'
 LIVE = Path(str(SCRIPT) + '.live')
 PICTURE = PLAY / 'now.jpg'
-SAVED = 'Level_214_Tutotial_2'  # the level the player's first save is in
+SAVED = 'Level_Hub_2_Stage_1'  # the level the player's first save is in
 
 
 def length(lines):

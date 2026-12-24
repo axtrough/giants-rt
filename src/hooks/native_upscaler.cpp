@@ -356,13 +356,17 @@ bool NativeDenoiser::Initialize(ID3D12Device* device, UINT width, UINT height) {
   }
   // By default it is steadier, but darker and further from the light of thousands of rays; Remember() in
   // shaders/native_light.hlsl keeps it steady.
-  float bias = 0;
-  ffxConfigureDescDenoiserKeyValue setting = {};
-  setting.header.type = FFX_API_CONFIGURE_DESC_TYPE_DENOISER_KEYVALUE;
-  setting.key = FFX_API_CONFIGURE_DENOISER_KEY_STABILITY_BIAS;
-  setting.count = 1;
-  setting.data = &bias;
-  if (Ffx().configure(&context_, &setting.header) != FFX_API_RETURN_OK) REXLOG_WARN("NativeDenoiser: setting refused");
+  // Its own threshold for what comes into sight is too narrow for pixels that are others in each frame: with the camera going
+  // sideways it took a pillar in Flynn's cabin for new again and again, and that grew to twice its brightness.
+  const std::pair<uint64_t, float> settings[] = {{FFX_API_CONFIGURE_DENOISER_KEY_STABILITY_BIAS, 0.0f}, {FFX_API_CONFIGURE_DENOISER_KEY_DISOCCLUSION_THRESHOLD, 0.03f}};
+  for (const auto& [key, value] : settings) {
+    ffxConfigureDescDenoiserKeyValue setting = {};
+    setting.header.type = FFX_API_CONFIGURE_DESC_TYPE_DENOISER_KEYVALUE;
+    setting.key = key;
+    setting.count = 1;
+    setting.data = &value;
+    if (Ffx().configure(&context_, &setting.header) != FFX_API_RETURN_OK) REXLOG_WARN("NativeDenoiser: setting {} refused", key);
+  }
   width_ = width;
   height_ = height;
   ffxQueryGetProviderVersion version = {};

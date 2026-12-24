@@ -49,9 +49,25 @@ int main() {
   good &= bowls.size() == 1 && bowls[0].all_sides;
   for (int k = 0; good && k < 3; ++k) good &= std::fabs(bowls[0].at[k] - bowl.at[k]) < 1.1f && std::fabs(bowls[0].light[k] / bowl.light[k] - 1) < 0.35f;
   for (const BakedLamp& lamp : bowls) std::printf("%s %.1f %.1f %.1f: %.1f %.1f %.1f\n", lamp.all_sides ? "all sides" : "down", lamp.at[0], lamp.at[1], lamp.at[2], lamp.light[0], lamp.light[1], lamp.light[2]);
+  // Two bowls: one lets twice the light through, the other none; and a bright door that is neither's.
+  std::vector<BakedLamp> pair = {{{-5, 8, 0}, {4, 3, 2}, true}, {{5, 8, 0}, {4, 3, 2}, true}};
+  std::vector<LitPoint> floor;
+  for (float x = -12; x <= 12; ++x) for (float z = -12; z <= 12; ++z) {
+    LitPoint point = {{x, 0, z}, {0, 1, 0}, {}};
+    point.pictured = true;
+    for (int k = 0; k < 3; ++k) point.light[k] = z > 10 && x > 0 ? 0.9f : 2 * pair[0].light[k] * GivenBy(pair[0].at, point, true);
+    floor.push_back(point);
+  }
+  FindBelow(floor, pair);
+  good &= std::fabs(pair[0].below - 2) < 0.1f && pair[1].below < 0.1f;
   // Light that is the same everywhere has no lamp.
   for (LitPoint& point : points) point.light = {0.1f, 0.1f, 0.1f}, point.cut = {};
   good &= FindBakedLamps(points).empty();
+  // It is the room's own then, and what a known lamp gives is not.
+  const auto even = LeftBy(points, {}, {0, 6, 0});
+  for (LitPoint& point : points) for (int k = 0; k < 3; ++k) point.light[k] += bowl.light[k] * GivenBy(bowl.at, point, true);
+  const auto left = LeftBy(points, {bowl}, {0, 6, 0});
+  for (int k = 0; k < 3; ++k) good &= std::fabs(even[k] - 0.1f) < 1e-3f && std::fabs(left[k] - 0.1f) < 1e-3f;
   std::puts(good ? "ok" : "FAILED");
   return good ? 0 : 1;
 }

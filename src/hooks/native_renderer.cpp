@@ -49,6 +49,9 @@
 
 #include "../../thirdparty/fidelityfx/antilag2/ffx_antilag2_dx12.h"
 #include "baked_lamps.h"
+#include "light_picture.h"
+#include "drawn_ground.h"
+#include "low_sky.h"
 #include "level_view.h"
 #include "mip_levels.h"
 #include "native_frame_capture.h"
@@ -142,6 +145,7 @@ constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 std::mutex numbers_mutex;
 std::string numbers;  // for NativeRendererNumbers()
 AMD::AntiLag2DX12::Context anti_lag;       // the driver's, which takes calls from any thread
+std::atomic<int> in_flight = 0;  // pictures the card has not finished
 std::atomic<bool> anti_lag_ready = false;  // set once: the card has it
 std::atomic<bool> reflex_ready = false;    // the same, NVIDIA's
 
@@ -278,7 +282,9 @@ void Skin(uint3 id : SV_DispatchThreadID) {
   float4 input[16] = (float4[16])0, values[16], position;
   input[0].x = id.x;
   Shader(input, values, position);
-  skinned.Store3(skinned_at + id.x * 12, asuint(mul(position, eye_from_clip).xyz));
+  // Without a number for x a triangle is left out: anything else that is none is not allowed in the ray tracing scene.
+  const uint3 at = asuint(mul(position, eye_from_clip).xyz);
+  skinned.Store3(skinned_at + id.x * 12, any((at & 0x7F800000) == 0x7F800000) ? 0x7FC00000 : at);
 }
 )";
 
@@ -1004,8 +1010,15 @@ constexpr float kLampPower = 40;
 // The portal's scene: its size beside a level's, and the light its disc gives.
 constexpr float kPortalScale = 1 / 150.0f, kPortalPower = 0.5f;
 constexpr float kDomePower = 8, kCavernPower = 12;
+// A crystal that is struck beside one at rest, which hardly shimmers.
+constexpr float kStruckPower = 12;
 // Of the lamps only their baked light is left of. Matched by eye with what that looked like.
 constexpr float kHiddenPower = 4.6f;
+// Of a bulb the eight faces, seen from any side, are 1.732 times its radius squared, and a surface gets 1 / pi of what they
+// give: without this it had 0.55 of the light its artists saw.
+// Four times that, with the shader's kBowlBounce of the light the room throws back, or that fills every shadow. The floor
+// below gets more still: sofas and chains are in the way, and the artists' light there is what arrives.
+constexpr float kBulbPower = 4 * kHiddenPower * 3.1416f / 1.732f, kBelowPower = 1.5f;
 // The windows of the lamps in houses: this paint (plaster) with this gloss (bling). The game gives them no light.
 constexpr uint64_t kLampPaint = 0x5db2f495f13a959dull, kLampGloss = 0x70b80f216adb876full;
 // Those fit the level, whose light the game bakes; for its characters and loose things (barrels, gates) see Lifted.
@@ -1015,7 +1028,6 @@ constexpr float kGlowStrength = 8, kSpriteStrength = 12;  // times the setting
 constexpr float kPaintedRelief = 0.012f;
 // Of the green in the cracks of boulders, which the game does not have in its mask: between its eyes and lamps.
 constexpr float kCracks = 0.7f;
-constexpr float kSkyDepth = 0.995f;  // the game draws the sky into the last hundredth of the depth range
 constexpr UINT kSkySize = 256;  // of each side of the box the sky is painted on
 
 constexpr float kDeepestRelief = 0.25f;  // in the game's units, a barrel is 6 high
@@ -1042,6 +1054,7 @@ struct Texture {
   UINT slot = 0;
   uint64_t content = 0;
   bool solid = false;  // its alpha channel is a shape with a hard edge
+  LightPicture light;  // it, if it has colours and is not in shades of grey: the light on a floor may be in it
 };
 // A texture that gets its smaller versions, made on another thread while the first one is shown.
 const std::filesystem::path kPacks[] = {"", OfTheGame("texture_packs/hd/textures"), OfTheGame("texture_packs/upscaled/textures")};
@@ -1394,14 +1407,20 @@ std::string UseMirror(std::string code) {
   return code.replace(at, 9, "Mirror(C[" + std::to_string(constant) + "].z, ");
 }
 
+// The constant that says how a shader takes its second picture, see UseSecond. -1: it has none.
+int SecondOf(const std::string& code) {
+  const size_t at = code.find("Fetch(2, r"), adds = code.find("].yyyy) + r", at == std::string::npos ? 0 : at);
+  if (at == std::string::npos || adds == std::string::npos) return -1;
+  return std::atoi(code.c_str() + code.rfind('[', adds) + 1);
+}
+
 // A second picture over the first is mixed in, added or multiplied in, by which part of a constant is 1: the first, the
 // second or the third. One that is added is a glow, and as bright in the dark: Second() makes up for our shade. Not over
 // baked light, which comes after it: there it is paint, as the patches on the rocks of Arkus.
 std::string UseSecond(std::string code) {
-  const size_t at = code.find("Fetch(2, r"), adds = code.find("].yyyy) + r", at == std::string::npos ? 0 : at);
-  if (at == std::string::npos || adds == std::string::npos) return code;
-  const size_t digits = code.rfind('[', adds) + 1;
-  return code.replace(at, 9, "Second(C[" + code.substr(digits, adds - digits) + "].y, ");
+  const int constant = SecondOf(code);
+  if (constant < 0) return code;
+  return code.replace(code.find("Fetch(2, r"), 9, "Second(C[" + std::to_string(constant) + "].y, ");
 }
 
 // The constant with the colour of the material, half grey for none, which the shader takes four times. -1: it has none.
@@ -1502,6 +1521,7 @@ class Renderer {
     bool lit = false;
     int shines = -1;
     int tint = -1;  // see TintOf
+    int second = -1;  // see SecondOf
     bool writes_depth = false;
     ComPtr<ID3D12PipelineState> skin;  // of a kSkin shader
   };
@@ -1599,19 +1619,27 @@ class Renderer {
   void KeepMaps(uint64_t content, const MapsFile& read);
   UINT ReliefOf(uint64_t content);  // the slot of the normal map the pack has for this paint; 0: none, or not yet
   float RepeatSizeOf(const CapturedDraw& draw);
+  const LightPicture* LightPictureOf(const CapturedDraw& draw, const Shader& pixel) const;
   const std::array<float, 3>& BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp);
   std::map<uint64_t, std::array<float, 3>> baked_around_;  // by the lamp's vertices
   std::map<uint64_t, int> baked_asked_;
   // The lamps a cave's artists lit it with, as rays need them: a small panel each, that no picture shows but mirrors, with a
   // dark lid, as they shine down only.
   void AddHiddenLamps(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16], float inside);
+  bool SeeGround(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16]);
+  std::array<float, 3> ground_seen_at_ = {1e9f, 1e9f, 1e9f}, camera_was_ = {};
   std::vector<BakedLamp> hidden_lamps_;
   // The colours, linear, that the artists gave to the shade of a level and to what is lit, from its vertices.
   struct Mood { std::array<float, 3> shade = {}, lit = {}; };
   Mood MoodOf(const CapturedFrame& frame, const float view_from_world[16]);
   Mood mood_, mood_there_;  // now, and where it goes: from place to place it changes slowly
   std::array<float, 3> mood_sought_at_ = {1e9f, 1e9f, 1e9f};
-  std::future<std::vector<BakedLamp>> finding_lamps_;
+  struct FoundLamps {
+    std::vector<BakedLamp> lamps;
+    std::array<float, 3> left;  // see LeftBy
+  };
+  std::future<FoundLamps> finding_lamps_;
+  std::array<float, 3> room_light_ = {}, room_light_there_ = {};  // now, and what it goes to
   std::array<float, 3> lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
   CapturedDraw panel_, lid_, bulb_;
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
@@ -1733,7 +1761,10 @@ class Renderer {
   float ambient_[4] = {};  // the last seen
   float ambient_light_[3][3] = {};  // the lamps it was seen with
   bool ambient_known_ = false;      // for those
+  bool low_sky_ = false;            // see low_sky.h
   bool closed_ = false;             // the level has no sky, as the caverns of Arkus
+  bool under_roof_ = false;
+  float covered_ = 0;               // 1: in a room of Flynn's ship in flight
   std::chrono::steady_clock::time_point ambient_seen_;
   std::string last_shot_;
   int pictures_ = 0;  // since the last report
@@ -1747,6 +1778,8 @@ class Renderer {
   // How long the parts of a frame take: the GPU's time stamps, one after each part, and what they add up to since
   // the last report. The first part is the CPU's.
   static constexpr UINT kMostParts = 32;
+  std::array<std::atomic<const char*>, kMostParts> parts_done_ = {};  // the third number of progress_: which of these was the last
+  void WatchForHang();
   ComPtr<ID3D12QueryHeap> stamps_;
   ComPtr<ID3D12Resource> stamps_read_;
   uint64_t stamp_frequency_ = 1;
@@ -1821,6 +1854,9 @@ bool Renderer::Initialize() {
       SUCCEEDED(cards->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&card)))) {
     card->GetDesc1(&card_desc);
   }
+  // To know after a hang whether the graphics card has read what was not there.
+  ComPtr<ID3D12DeviceRemovedExtendedDataSettings> after_hang;
+  if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&after_hang)))) after_hang->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
   CHECK(D3D12CreateDevice(card.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device_)));
   if (!anti_lag_ready) {
     const HRESULT anti_lag_there = AMD::AntiLag2DX12::Initialize(&anti_lag, device_.Get());
@@ -1905,7 +1941,7 @@ bool Renderer::Initialize() {
   CHECK(list_->Close());
   CHECK(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)));
   fence_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  progress_ = Buffer(8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+  progress_ = Buffer(12, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
   if (!progress_) return false;
   const D3D12_QUERY_HEAP_DESC stamps = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kMostParts};
   CHECK(device_->CreateQueryHeap(&stamps, IID_PPV_ARGS(&stamps_)));
@@ -1913,6 +1949,7 @@ bool Renderer::Initialize() {
   stamps_read_ = Buffer(2 * kMostParts * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
   if (!stamps_read_) return false;
   CHECK(progress_->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint32_t**>(&progress_data_))));
+  WatchForHang();
   REXLOG_INFO("NativeRenderer: window and device ready, {}x{}", kWidth, kHeight);
   return true;
 }
@@ -2377,6 +2414,25 @@ UINT Renderer::TextureSlot(const uint32_t fetch[6], uint64_t* content_out, bool*
     }
     texture.solid = full * 5 > info.rows * info.columns * 16 && soft * 4 < full;
   }
+  texture.light = {};
+  if (info.format == DXGI_FORMAT_BC1_UNORM) {
+    // The two colours each block mixes its own from, 5, 6 and 5 bits. In greys they are up to 1.3 of 255 apart, by rounding.
+    std::vector<uint8_t> row(size_t(info.columns) * info.bytes);
+    LightPicture light = {info.columns, info.rows, {}};
+    light.colors.reserve(size_t(info.columns) * info.rows);
+    float apart = 0;
+    for (uint32_t y = 0; y < info.rows; ++y) {
+      info.CopyRow(y, row.data());
+      for (uint32_t x = 0; x < info.columns; ++x) {
+        uint16_t ends[2];
+        std::memcpy(ends, &row[x * info.bytes], 4);
+        const float r = ((ends[0] >> 11) + (ends[1] >> 11)) / 62.0f, g = ((ends[0] >> 5 & 63) + (ends[1] >> 5 & 63)) / 126.0f, b = ((ends[0] & 31) + (ends[1] & 31)) / 62.0f;
+        apart += std::max({r, g, b}) - std::min({r, g, b});
+        light.colors.push_back({r, g, b});
+      }
+    }
+    if (apart * 255 > 2.0f * info.rows * info.columns) texture.light = std::move(light);
+  }
   if (solid_out) *solid_out = texture.solid;
   MakeView(texture.resource.Get(), info.format, texture.slot,
            swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES);
@@ -2707,6 +2763,7 @@ const Renderer::Shader& Renderer::Finished(uint64_t key, Stage stage) {
   shader.lit = translated.lit;
   shader.shines = translated.shines;
   shader.tint = TintOf(translated.code);
+  shader.second = SecondOf(translated.code);
   shader.writes_depth = translated.writes_depth;
   std::string error = compiled.error;
   shader.skin = compiled.skin;
@@ -2863,6 +2920,25 @@ void SaveFrame(const std::string& path, const CapturedFrame& frame) {
   std::fclose(file);
 }
 
+// Says in the log what the graphics card was at when it is lost. On a thread of its own, for the whole run: the game ends
+// within a millisecond of that. shortcut: when it is faster than this thread the log has nothing; the SDK would have to wait.
+void Renderer::WatchForHang() {
+  const HANDLE lost = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!lost || FAILED(fence_->SetEventOnCompletion(UINT64_MAX, lost))) return;
+  std::thread([this, lost, device = device_, fence = fence_, progress = progress_, data = progress_data_] {
+    WaitForSingleObject(lost, INFINITE);
+    const uint32_t part = data[2];
+    const char* const name = part < parts_done_.size() ? parts_done_[part].load() : nullptr;
+    REXLOG_ERROR("NativeRenderer: the graphics card is lost ({:08X}); done was \"{}\" (part {}), draw {} begun, {} done", uint32_t(device->GetDeviceRemovedReason()),
+                 name ? name : "", part, uint32_t(data[0]), uint32_t(data[1]));
+    ComPtr<ID3D12DeviceRemovedExtendedData> after;
+    D3D12_DRED_PAGE_FAULT_OUTPUT fault = {};
+    if (FAILED(device.As(&after)) || FAILED(after->GetPageFaultAllocationOutput(&fault)) || !fault.PageFaultVA) return;
+    REXLOG_ERROR("NativeRenderer: it read at {:016X}, where there is {}", fault.PageFaultVA,
+                 fault.pHeadRecentFreedAllocationNode ? "something just freed" : fault.pHeadExistingAllocationNode ? "something" : "nothing");
+  }).detach();
+}
+
 void Renderer::Finish(size_t left) {
   HandOverDone();
   if (submitted_.size() <= left) return;
@@ -2905,6 +2981,7 @@ void Renderer::HandOver() {
   }
   rex::ui::d3d12::SetOtherPicture(submitted_.front().handed, submitted_.front().between);
   submitted_.pop_front();
+  in_flight = int(submitted_.size());
 }
 
 void Renderer::Swap(UINT place) {
@@ -3027,6 +3104,15 @@ Renderer::Lights Renderer::FindLights(const CapturedFrame& frame,
 
 // The light the game's artists baked into the level right around one of its lamps: what colour the lamp has and how strong it
 // is is nowhere else. 1, 1, 1: there is none.
+// The picture that has the light its artists saw on a surface; none: it has no such, or that is not loaded.
+const LightPicture* Renderer::LightPictureOf(const CapturedDraw& draw, const Shader& pixel) const {
+  if (pixel.lit || !(pixel.textures & 4) || pixel.second < 0 ||
+      std::bit_cast<float>(_byteswap_ulong(draw.constants[1024 + pixel.second * 4 + 2])) != 1) return nullptr;
+  const uint32_t* const fetch = draw.texture_fetch[2];
+  const auto found = textures_.find({fetch[0], fetch[1], fetch[2], (fetch[3] >> 1) & 0xFFF});
+  return found == textures_.end() || found->second.light.colors.empty() ? nullptr : &found->second.light;
+}
+
 const std::array<float, 3>& Renderer::BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp) {
   static constexpr std::array<float, 3> kNone = {1, 1, 1};
   struct Place { float at[3]; };
@@ -3079,6 +3165,65 @@ const std::array<float, 3>& Renderer::BakedAround(const CapturedFrame& frame, co
   return found;
 }
 
+// For ground_hook.cpp.
+// Whether it has just been seen anew: the camera has jumped, into a room for one.
+bool Renderer::SeeGround(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16]) {
+  constexpr float kAround = 100, kAgain = 30;
+  const std::array<float, 3> camera = {world_from_view[12], world_from_view[13], world_from_view[14]};
+  std::vector<DrawnGround::Point> figures;
+  std::vector<DrawnGround::Triangle> triangles;
+  auto apart = [&](const std::array<float, 3>& from) { return std::hypot(camera[0] - from[0], camera[1] - from[1], camera[2] - from[2]); };
+  // shortcut: while no whole frame has come around a camera that went far, figures there stand as the game has them.
+  const bool look = frame.whole && apart(ground_seen_at_) > kAgain;
+  // Through a door: soon then, or a room is lit as outside for up to 900 frames.
+  if (!look && apart(camera_was_) > kAgain && apart(ground_seen_at_) > kAgain) native_capture::FrameCapture::Get().AskWhole();
+  camera_was_ = camera;
+  const auto start = std::chrono::steady_clock::now();
+  for (const CapturedDraw& draw : frame.draws) {
+    const size_t stride = draw.format.stride;
+    if (!draw.projection[11] || draw.depth_offset > kSkyDepth) continue;
+    float view_from_model[16];
+    if (draw.format.first_stream_stride) {
+      float world_from_model[16];
+      Multiply(draw.model, draw.view, view_from_model);
+      Multiply(view_from_model, world_from_view, world_from_model);
+      const DrawnGround::Point at = {world_from_model[12], world_from_model[13], world_from_model[14]};
+      if (std::find(figures.begin(), figures.end(), at) == figures.end()) figures.push_back(at);
+      continue;
+    }
+    if (!look || !stride || draw.primitive_type != 3 || draw.blend_control != 0x00010001 || (draw.depth_control & 6) != 6 || !(draw.color_mask & 7)) continue;
+    const auto place = std::find_if(draw.format.elements.begin(), draw.format.elements.end(), [](const auto& element) { return element.usage == 0 && element.type == 2; });
+    if (place == draw.format.elements.end()) continue;
+    Multiply(draw.model, draw.view, view_from_model);
+    if (std::memcmp(view_from_model, view_from_world, sizeof(view_from_model))) continue;
+    const size_t end = std::min(size_t(draw.first_index) + draw.index_count, draw.index_data.size());
+    for (size_t i = draw.first_index; i + 3 <= end; i += 3) {
+      DrawnGround::Triangle triangle;
+      bool close = true;
+      for (int corner = 0; corner < 3 && close; ++corner) {
+        const size_t at = draw.index_data[i + corner] * stride + place->offset;
+        close = at + 12 <= draw.vertex_data.size();
+        for (int k = 0; k < 3 && close; ++k) {
+          triangle[corner][k] = std::bit_cast<float>(Load32(&draw.vertex_data[at + 4 * k]));
+          close = std::fabs(triangle[corner][k] - camera[k]) < kAround;
+        }
+      }
+      if (close) triangles.push_back(triangle);
+    }
+  }
+  SeenGround& seen = SeenGround::Get();
+  if (look) {
+    ground_seen_at_ = camera;
+    auto ground = std::make_shared<const DrawnGround>(triangles);
+    REXLOG_INFO("NativeRenderer: the ground of {} triangles seen in {:.1f} ms", triangles.size(), std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count());
+    std::lock_guard lock(seen.mutex);
+    seen.ground = std::move(ground);
+  }
+  std::lock_guard lock(seen.mutex);
+  seen.figures = std::move(figures);
+  return look;
+}
+
 void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16],
                               float inside) {
   // How far around the camera there are points, up to where a lamp among them is trusted, and how far the camera goes before
@@ -3086,7 +3231,10 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
   constexpr float kAround = 80, kTrusted = 60, kAgain = 15, kRadius = 0.3f;
   auto apart = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
   if (finding_lamps_.valid() && (wait_ || finding_lamps_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
-    std::vector<BakedLamp> found = finding_lamps_.get();
+    auto [found, left] = finding_lamps_.get();
+    // In the units of the sky's light: the game's shaders double what the vertices hold.
+    for (float& one : left) one *= std::pow(2.0f, 2.2f);
+    room_light_there_ = left;
     std::erase_if(found, [&](const BakedLamp& lamp) { return apart(lamp.at, lamps_sought_at_) >= kTrusted; });
     // The ones that are known stay where they are: from elsewhere they come out a hand's breadth away.
     for (BakedLamp& lamp : found) for (const BakedLamp& known : hidden_lamps_) if (apart(lamp.at, known.at) < 3) lamp = known;
@@ -3099,6 +3247,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
   }
   if (inside <= 0) {
     hidden_lamps_.clear();
+    room_light_ = room_light_there_ = {};
     lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
     return;
   }
@@ -3107,17 +3256,40 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     lamps_sought_at_ = camera;
     std::vector<LitPoint> points;
     for (const CapturedDraw& draw : frame.draws) {
-      int place_at = -1, normal_at = -1, color_at = -1;
+      int place_at = -1, normal_at = -1, color_at = -1, second_at = -1;
       for (const auto& element : draw.format.elements) {
         if (element.usage == 0 && element.type == 2) place_at = element.offset;
         if (element.usage == 1 && element.type == 0x28) normal_at = element.offset;
         if (element.usage == 4 && element.type == 5) color_at = element.offset;
+        if (element.usage == 5 && element.usage_index == 1 && element.type == 0x2A) second_at = element.offset;
       }
       const size_t stride = draw.format.stride;
-      if (place_at < 0 || normal_at < 0 || color_at < 0 || !stride || draw.format.first_stream_stride) continue;
+      if (place_at < 0 || normal_at < 0 || (color_at < 0 && second_at < 0) || !stride || draw.format.first_stream_stride) continue;
       float view_from_model[16];
       Multiply(draw.model, draw.view, view_from_model);
       if (std::memcmp(view_from_model, view_from_world, sizeof(view_from_model))) continue;
+      if (color_at < 0) {  // a floor whose light is in a picture
+        const LightPicture* const picture = draw.primitive_type == 3 && (draw.depth_control & 6) == 6 ? LightPictureOf(draw, ShaderOf(draw.pixel_shader, kPixel, draw.booleans)) : nullptr;
+        const size_t end = std::min(size_t(draw.first_index) + draw.index_count, draw.index_data.size());
+        for (size_t i = draw.first_index; picture && i + 3 <= end; i += 3) {
+          std::array<PicturedCorner, 3> corners;
+          bool known = true;
+          for (int c = 0; c < 3 && known; ++c) {
+            const size_t at = draw.index_data[i + c] * stride;
+            known = at + stride <= draw.vertex_data.size();
+            if (!known) break;
+            const uint8_t* const vertex = &draw.vertex_data[at];
+            for (int k = 0; k < 3; ++k) corners[c].at[k] = std::bit_cast<float>(Load32(vertex + place_at + 4 * k));
+            const uint32_t packed = Load32(vertex + normal_at), half = Load32(vertex + second_at);
+            for (int k = 0; k < 3; ++k) corners[c].normal[k] = float(int32_t(packed << (22 - 10 * k)) >> 22) / 511;
+            corners[c].u = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(half >> 16));
+            corners[c].v = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(half));
+            known = apart(corners[c].at, camera) < kAround;
+          }
+          if (known) AddLitPoints(*picture, corners, points);
+        }
+        continue;
+      }
       for (size_t at = 0; at + stride <= draw.vertex_data.size(); at += stride) {
         const uint8_t* const vertex = &draw.vertex_data[at];
         LitPoint point;
@@ -3130,7 +3302,10 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
         points.push_back(point);
       }
     }
-    finding_lamps_ = std::async(std::launch::async, [points = std::move(points)] { return FindBakedLamps(points); });
+    finding_lamps_ = std::async(std::launch::async, [points = std::move(points), camera] {
+      const std::vector<BakedLamp> lamps = FindBakedLamps(points);
+      return FoundLamps{lamps, LeftBy(points, lamps, camera)};
+    });
   }
   if (hidden_lamps_.empty()) return;
   if (panel_.vertex_data.empty()) {
@@ -3165,8 +3340,9 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     float view_from_panel[16];
     Multiply(world_from_panel, view_from_world, view_from_panel);
     NativeShadows::Look look = {};
-    for (int k = 0; k < 3; ++k) look.glow[k] = kHiddenPower * inside * lamp.light[k] / (kRadius * kRadius);
-    look.in_bowl = lamp.all_sides;
+    for (int k = 0; k < 3; ++k) look.glow[k] = (lamp.all_sides ? kBulbPower : kHiddenPower) * inside * lamp.light[k] / (kRadius * kRadius);
+    look.in_bowl = lamp.all_sides ? kBelowPower * lamp.below : 0;
+    look.flat = !lamp.all_sides;
     shadows_.AddRigid(lamp.all_sides ? bulb_ : panel_, view_from_panel, false, look);
     if (!lamp.all_sides) shadows_.AddRigid(lid_, view_from_panel, false, {});
   }
@@ -3380,6 +3556,8 @@ void Renderer::Render(CapturedFrame& frame) {
     SaveFrame(whole_shot_, frame);
     whole_shot_.clear();
   }
+  if (frame.whole) low_sky_ = HasLowSky(frame.draws);
+  if (low_sky_) RaiseLowSky(frame.draws);
   FillGrass(frame);
   if (next_slot_ > kMaxTextures - 1024) {
     Finish();
@@ -3490,6 +3668,10 @@ void Renderer::Render(CapturedFrame& frame) {
     cpu_part(part);
     if (parts_.size() == kMostParts) return;
     list_->EndQuery(stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(turn_ * kMostParts + parts_.size()));
+    parts_done_[parts_.size()] = part;
+    const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER done = {progress_->GetGPUVirtualAddress() + 8, uint32_t(parts_.size())};
+    const D3D12_WRITEBUFFERIMMEDIATE_MODE out = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+    list_->WriteBufferImmediate(1, &done, &out);
     parts_.push_back(part);
   };
   stamp("");
@@ -3646,7 +3828,16 @@ void Renderer::Render(CapturedFrame& frame) {
     auto finished_picture = [&](size_t k) { return (fetch[k][1] & 0x3F) == 6 && fetch[k][2] == ((1079u << 13) | 1919u); };
     if (!finished_picture(0) || !finished_picture(1) || (fetch[0][1] ^ fetch[1][1]) >> 12 == 0) continue;
     masks = masks_end = i;
-    while (masks && painted_before(masks - 1)) --masks;
+    // At the same place, too: the corners of all pictures are alike, and with a chest beside the health bar the colours of
+    // the level and the coins, painted last, went into the mask.
+    auto placed_before = [&](size_t k) {
+      const CapturedDraw& again = frame.passes[k];
+      return std::any_of(frame.passes.begin(), frame.passes.begin() + k, [&](const CapturedDraw& pass) {
+        return pass.pixel_shader != again.pixel_shader && pass.vertex_data == again.vertex_data &&
+               !std::memcmp(&pass.constants[0], &again.constants[0], 64);
+      });
+    };
+    while (masks && placed_before(masks - 1)) --masks;
     break;  // later passes can match by what is left in a slot they do not read
   }
   // The scene's particles too are painted once more, into the mask of its glowing things, before the pass
@@ -3790,10 +3981,36 @@ void Renderer::Render(CapturedFrame& frame) {
     closed_ = std::none_of(frame.draws.begin(), frame.draws.end(), [&](const CapturedDraw& draw) { return in_scene(draw) && draw.depth_offset > kSkyDepth; });
   }
   const bool closed = closed_ && !portal;
-  const float inside = portal ? 0 : closed ? 1 : std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
+  // In flight Flynn's ship lights its figures as on deck, 0.79, in its rooms too: there it is the ceiling that tells.
+  if (float world_from_view[16]; !portal && lights.found && Invert(view_from_world, world_from_view)) {
+    const bool jumped = SeeGround(frame, view_from_world, world_from_view);
+    std::lock_guard lock(SeenGround::Get().mutex);
+    const auto& ground = SeenGround::Get().ground;
+    // Over the figure closest to the camera: that itself hangs in the ceiling's cloths, or outside the wall.
+    DrawnGround::Point at = {world_from_view[12], world_from_view[13], world_from_view[14]};
+    const auto& figures = SeenGround::Get().figures;
+    auto apart = [camera = at](const DrawnGround::Point& one) { return std::hypot(one[0] - camera[0], one[1] - camera[1], one[2] - camera[2]); };
+    const auto closest = std::min_element(figures.begin(), figures.end(), [&](const auto& a, const auto& b) { return apart(a) < apart(b); });
+    if (closest != figures.end() && apart(*closest) < 40) at = {(*closest)[0], (*closest)[1] + 1, (*closest)[2]};
+    under_roof_ = low_sky_ && ground && ground->Covered(at, under_roof_);
+    const float there = under_roof_;
+    covered_ = jumped || wait_ ? there : std::clamp(there, covered_ - 0.05f, covered_ + 0.05f);
+  }
+  const float dim = std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
+  const float inside = portal ? 0 : closed ? 1 : std::max(dim, covered_);
   for (int k = 0; k < 3; ++k) {
     sun_light[k] *= 1 - (hidden_lamps_.empty() && !closed ? 0.65f : 1) * inside;
     sky_light[k] *= 1 - (hidden_lamps_.empty() ? 0.35f : 0.7f) * inside;
+    room_light_[k] += (wait_ ? 1 : 0.05f) * (room_light_there_[k] - room_light_[k]);
+  }
+  // A room whose artists gave its walls more light than that, beside the lamps', has that instead: the blue of an evening on
+  // Flynn's ship, where the lamp shines on the floor alone and the walls were black. At most twice as bright, or it is no
+  // longer the lamps that light it.
+  if (inside > 0 && !closed && !hidden_lamps_.empty()) {
+    auto brightness = [](const auto& color) { return 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2]; };
+    const float sky = brightness(sky_light), room = brightness(room_light_);
+    const float much = std::clamp((room / std::max(sky, 1e-4f) - 1) / 0.5f, 0.0f, 1.0f) * inside;
+    for (int k = 0; k < 3; ++k) sky_light[k] = std::lerp(sky_light[k], room_light_[k] * std::min(1.0f, 2 * sky / std::max(room, 1e-4f)), much);
   }
   // Those lamps are made for the characters, and some levels' are green where the level is blue. The sun has the colour the
   // artists gave the level then, and the light from all around has half of its shade's; what that gains the sun loses.
@@ -3849,10 +4066,20 @@ void Renderer::Render(CapturedFrame& frame) {
   constexpr size_t kMaskWords = 30;
   std::map<std::array<uint32_t, 3>, float> glow_of;
   std::map<std::array<uint32_t, 3>, std::array<float, 3>> tint_of;  // the portal's: the colour of the element
+  // What the game lights up for a moment, as a crystal that is struck, it paints brighter than its paint (0.5: as it is).
+  // Two of a kind have the same mesh, so by the place too, the first constants of both draws.
+  std::map<std::pair<std::array<uint32_t, 3>, std::array<uint32_t, 16>>, std::array<float, 3>> struck_of;
+  auto placed_mesh = [&](const CapturedDraw& draw) {
+    std::array<uint32_t, 16> place;
+    std::copy_n(draw.constants.begin(), 16, place.begin());
+    return std::pair(mesh_of(draw), place);
+  };
   for (const CapturedDraw& draw : frame.draws) {
     if (lights.found && glows(draw) && draw.pixel_shader.size() == kMaskWords) {
       glow_of[mesh_of(draw)] = std::clamp(constant(draw, 6), 0.0f, 1.0f);
-      if (portal) tint_of[mesh_of(draw)] = {constant(draw, 0), constant(draw, 1), constant(draw, 2)};
+      const std::array<float, 3> tint = {constant(draw, 0), constant(draw, 1), constant(draw, 2)};
+      if (portal) tint_of[mesh_of(draw)] = tint;
+      else if (std::max({tint[0], tint[1], tint[2]}) > 0.53f) struck_of[placed_mesh(draw)] = tint;
     }
   }
   // What a character always has, as Hot Dog, is its own. A flash, as when it collects something, has the game's bloom
@@ -4109,6 +4336,14 @@ void Renderer::Render(CapturedFrame& frame) {
   // keeps the ones it had, or most would be gone for seconds.
   if (!lights.found) drawn_.clear();
   cpu_part("camera and light");
+  // Where a wall hides the player's figure the game shows it faintly: it forgets the depth of all else, lays that of the
+  // figure alone and draws it over the picture. The depth is needed here, so it is drawn where it is behind something.
+  std::set<std::array<uint32_t, 3>> laid;
+  for (CapturedDraw& draw : frame.draws) {
+    if (!lights.found || !in_scene(draw)) continue;
+    if (!(draw.color_mask & 15) && (draw.depth_control & 6) == 6) laid.insert(mesh_of(draw));
+    else if ((draw.depth_control & 6) == 2 && (draw.blend_control & 0x1FFF) == 0x0706 && laid.contains(mesh_of(draw))) draw.depth_control = (draw.depth_control & ~0x70) | 0x40;
+  }
   std::vector<LookKey> look_keys(frame.draws.size());
   size_t stand_ins = 0;
   for (CapturedDraw& draw : frame.draws) {
@@ -4257,6 +4492,17 @@ void Renderer::Render(CapturedFrame& frame) {
 
     uint64_t contents[4] = {};
     const uint32_t reads = set_textures(draw, pixel, constants, contents);
+    // A second picture that is multiplied in and has colours is the light its artists saw on it, from lamps to the shadows of
+    // the sun: Flynn's cabin has the light of its floor in one, and as paint that made it black wherever they saw little.
+    // The shaders double it, so half grey changes nothing.
+    // shortcut: those in greys, the shade in corners, stay. We trace that too, but levels approved by eye have them.
+    // What has its light there has none in its vertices, and is no thing that glows: the carpet of Persephone's room got no
+    // light of ours, and nobody had a shadow on it.
+    const bool lit_by_picture = !portal && solid && opaque && !glow && draw.depth_offset <= kSkyDepth;
+    if ((constants.traced || lit_by_picture) && !skinned && LightPictureOf(draw, pixel)) {
+      constants.textures[2][0] = kNoShadowSlot;
+      constants.traced = 1;
+    }
     const Maps* const own_light = lights.found && !skinned && !glow && !over && contents[0] && MapsOf(contents[0]).own_light[0] > 0 ? &MapsOf(contents[0]) : nullptr;
     if (own_light) {
       constants.traced = constants.kind = 0;
@@ -4506,6 +4752,12 @@ void Renderer::Render(CapturedFrame& frame) {
         placed->second.vertex_count = draw.vertex_count;
       }
     } else {
+      const auto struck = level ? struck_of.end() : struck_of.find(placed_mesh(draw));
+      if (struck != struck_of.end()) {
+        const auto& tint = struck->second;
+        const float much = std::clamp((std::max({tint[0], tint[1], tint[2]}) - 0.53f) / 0.13f, 0.0f, 1.0f) * (1 - std::min(strength, 1.0f));
+        for (int k = 0; k < 3; ++k) look.glow[k] *= linear(2 * tint[k]) * (1 + kStruckPower * much);
+      }
       shadows_.AddRigid(draw, constants.view_from_model, level, look);
     }
   }
@@ -4966,6 +5218,7 @@ void Renderer::Render(CapturedFrame& frame) {
   queue_->Signal(fence_.Get(), ++fence_value_);
   if (between && REXCVAR_GET(native_renderer_only_generated)) handed = std::exchange(between, nullptr);
   submitted_.push_back({&frame, handed, between, parts_, fence_value_, turn_, frame.input});
+  in_flight = int(submitted_.size());
   if (readback) {
     Finish();
     SaveShot(shot, readback.Get(), row_pitch);
@@ -5113,7 +5366,23 @@ bool NativeRendererBeforeInput() {
   const bool on = REXCVAR_GET(native_renderer_anti_lag) && REXCVAR_GET(native_renderer);
   if (reflex_ready) NativeReflexSleep(on);
   if (!anti_lag_ready) return on && reflex_ready;
-  AMD::AntiLag2DX12::Update(&anti_lag, on, 0);
+  // AMD's own wait lets the game's steps come in bunches (33, 3, 4, 4 ms and not 8 each, measured 2026-12-24), which
+  // looks jittery. So it is only used with generated pictures. Otherwise the game waits until the card has one picture
+  // left. In both cases a step does not begin much sooner after the last one than usual.
+  const bool generated = REXCVAR_GET(native_renderer_generation);
+  AMD::AntiLag2DX12::Update(&anti_lag, on && generated, 0);
+  if (!on) return false;
+  using Clock = std::chrono::steady_clock;
+  constexpr auto kNap = std::chrono::microseconds(250);
+  static Clock::time_point last = Clock::now();  // the game's thread only
+  static double usual = 8;  // ms
+  const auto called = Clock::now();
+  while (!generated && in_flight > 1 && Clock::now() - called < std::chrono::milliseconds(50)) std::this_thread::sleep_for(kNap);
+  const auto due = last + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(0.85 * usual));
+  while (Clock::now() < due) std::this_thread::sleep_for(kNap);
+  const auto now = Clock::now();
+  usual += 0.05 * (std::min(std::chrono::duration<double, std::milli>(now - last).count(), 50.0) - usual);
+  last = now;
   return on;
 }
 

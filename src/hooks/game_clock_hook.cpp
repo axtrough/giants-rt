@@ -53,6 +53,9 @@ float g_scale = 1.0f;  // what the game's world is slowed to, as last asked
 
 }  // namespace
 
+// Another number in each frame. The game thread only.
+double GameTime() { return g_game_time; }
+
 void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
   static std::atomic<bool> logged{false};
   if (!logged.exchange(true)) {

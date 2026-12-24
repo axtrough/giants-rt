@@ -15,11 +15,13 @@
 struct LitPoint {
   std::array<float, 3> at, normal, light;  // light: adds up, not as shown; 1 is the most a vertex can hold
   std::array<bool, 3> cut = {};  // there would be more
+  bool pictured = false;  // from light_picture.h, as many everywhere: the vertices of sofas outvote a whole floor
 };
 
 struct BakedLamp {  // shines down, to the side less and less, and not up
   std::array<float, 3> at, light;  // what a surface that faces it gets from one unit below
   bool all_sides = false;  // shines up as well, as the fire in a bowl on chains
+  float below = 1;  // how much of its light the bowl lets through to the floor
 };
 
 // What a lamp of strength 1 there gives to a point. A flat one: the light on floors and walls goes better with that than
@@ -162,6 +164,46 @@ inline float Explained(const std::vector<LitPoint>& points, const std::vector<Ba
   return with > 0 && spread > 0 ? float(with * with / spread) : 0;
 }
 
+// How much of each lamp comes through its bowl, by the light in the picture of the floor. In Persephone's room the big one with
+// holes lights the walkway and the small ones hardly more than what is right beside them: with the same of all seven there,
+// nobody had a shadow. By the sum of the errors and not their squares, or a few bright places at a door decide.
+inline void FindBelow(const std::vector<LitPoint>& points, std::vector<BakedLamp>& lamps) {
+  constexpr float kReach = 30, kUnder = 3, kShade = 0.01f;  // darker is what other things keep the light from
+  const size_t count = lamps.size();
+  std::vector<std::vector<float>> floor;  // of each point: what each lamp gives, then what there is
+  for (const LitPoint& point : points) {
+    const float there = (point.light[0] + point.light[1] + point.light[2]) / 3;
+    if (!point.pictured || point.normal[1] < 0.9f || there < kShade || point.cut[0] || point.cut[1] || point.cut[2]) continue;
+    std::vector<float> row;
+    bool under = false;
+    for (const BakedLamp& lamp : lamps) {
+      const bool reached = lamp.at[1] - point.at[1] > kUnder && std::hypot(lamp.at[0] - point.at[0], lamp.at[1] - point.at[1], lamp.at[2] - point.at[2]) < kReach;
+      row.push_back(reached ? (lamp.light[0] + lamp.light[1] + lamp.light[2]) / 3 * GivenBy(lamp.at, point, true) : 0);
+      under |= reached;
+    }
+    row.push_back(there);
+    if (under) floor.push_back(std::move(row));
+  }
+  if (floor.size() < 100) return;
+  std::vector<double> times(count, 1.0);
+  for (int turn = 0; turn < 30; ++turn) {
+    std::vector<double> both(count * (count + 1));
+    for (const auto& row : floor) {
+      double off = row[count];
+      for (size_t i = 0; i < count; ++i) off -= times[i] * row[i];
+      const double weight = 1 / std::max(std::fabs(off), 0.01);
+      for (size_t i = 0; i < count; ++i) for (size_t k = 0; k <= count; ++k) both[i * (count + 1) + k] += weight * row[i] * row[k];
+    }
+    for (int step = 0; step < 60; ++step) for (size_t i = 0; i < count; ++i) {
+      const double* line = &both[i * (count + 1)];
+      double wanted = line[count];
+      for (size_t k = 0; k < count; ++k) if (k != i) wanted -= times[k] * line[k];
+      if (line[i] > 1e-9) times[i] = std::clamp(wanted / line[i], 0.02, 3.0);  // never 0: the renderer knows a hidden lamp by it
+    }
+  }
+  for (size_t i = 0; i < count; ++i) lamps[i].below = float(times[i]);
+}
+
 // Most rooms are lit from above. Where that explains less than half of the light and lamps that shine to all sides more, it
 // is those. In the rooms seen so far it was 0.63 to 0.83 against 0 and the other way round.
 inline std::vector<BakedLamp> FindBakedLamps(const std::vector<LitPoint>& points) {
@@ -187,5 +229,29 @@ inline std::vector<BakedLamp> FindBakedLamps(const std::vector<LitPoint>& points
     const double spread = gg[k] * n[k] - g[k] * g[k];
     if (spread > 1e-9) for (BakedLamp& lamp : others) lamp.light[k] *= float(std::clamp((gl[k] * n[k] - g[k] * l[k]) / spread, 0.2, 6.0));
   }
+  FindBelow(points, others);
   return others;
+}
+
+// What walls and ceilings around there have beside the light of these lamps, on average: the room's own, as the blue of an
+// evening. Not the floor, which is under the lamps: what they fail to explain is most there. None where much of it is white-hot:
+// around fires in bowls the bowls and their curtains would be all of it, 0.29 of the points there against 0.01 elsewhere.
+inline std::array<float, 3> LeftBy(const std::vector<LitPoint>& points, const std::vector<BakedLamp>& lamps, const std::array<float, 3>& camera) {
+  constexpr float kAround = 22, kBelow = 12, kAbove = 4;
+  std::array<float, 3> sum = {};
+  int count = 0, hot = 0;
+  for (const LitPoint& point : points) {
+    if (point.normal[1] > 0.5f || std::hypot(point.at[0] - camera[0], point.at[2] - camera[2]) > kAround ||
+        point.at[1] < camera[1] - kBelow || point.at[1] > camera[1] + kAbove) continue;
+    for (int k = 0; k < 3; ++k) {
+      float rest = point.light[k];
+      for (const BakedLamp& lamp : lamps) rest -= lamp.light[k] * GivenBy(lamp.at, point, lamp.all_sides);
+      sum[k] += std::max(rest, 0.0f);
+    }
+    ++count;
+    hot += point.cut[0] || point.cut[1] || point.cut[2];
+  }
+  if (count < 100 || hot * 10 > count) return {};
+  for (float& one : sum) one /= count;
+  return sum;
 }

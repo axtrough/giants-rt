@@ -28,7 +28,7 @@ namespace {
 
 using native_capture::CapturedDraw;
 
-constexpr UINT kMostLamps = 16, kMostLessons = 8192;  // as in the shader
+constexpr UINT kMostLamps = UINT(LampSlots::kMost), kMostLessons = 8192;  // as in the shader
 // Of the box around the camera the cache knows, in the game's units, and how many frames it learns before it is asked.
 constexpr UINT kCells = 1 << 18;  // as in shaders/native_light.hlsl, 64 bytes each
 constexpr float kCacheSize = 400;
@@ -138,6 +138,13 @@ std::vector<uint32_t> Surfaces(const CapturedDraw& draw, const std::vector<uint1
 bool Usable(const CapturedDraw& draw) {
   // shortcut: triangle strips cast no shadow, none of the captured frames has any.
   return draw.primitive_type == 3 && draw.index_count >= 3 && !draw.index_data.empty() && draw.vertex_count;
+}
+
+// Not of size zero, as things are at first that the game lets pop up: rays are turned into the space of what they may meet,
+// and out of a flat one there is no way back. What the graphics card then does is not defined.
+bool Solid(const float m[16]) {
+  const float volume = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+  return std::fabs(volume) > 1e-9f && std::all_of(m, m + 16, [](float one) { return std::isfinite(one); });
 }
 
 D3D12_RAYTRACING_GEOMETRY_DESC Geometry(UINT vertices, UINT indices, bool cut_out) {
@@ -345,8 +352,8 @@ bool NativeShadows::Resize(ID3D12Resource* depth, UINT width, UINT height) {
                                 : i == kLamps              ? DXGI_FORMAT_R32G32B32A32_FLOAT
                                                            : DXGI_FORMAT_R16G16B16A16_FLOAT;
     const bool air = i == kAir || i == kNewAir;  // the sizes as in the shader
-    desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : i >= kHalfDepth && i != kNewMirror ? width / 2 : width;
-    desc.Height = i == kSkyAverage ? 1 : i == kLamps ? 2 : air ? 36 * 8 : i >= kHalfDepth && i != kNewMirror ? height / 2 : height;
+    desc.Width = i == kSkyAverage ? 1 : i == kLamps ? kMostLamps : air ? 64 * 8 : i >= kHalfDepth && i < kNewMirror ? width / 2 : width;
+    desc.Height = i == kSkyAverage ? 1 : i == kLamps ? 2 : air ? 36 * 8 : i >= kHalfDepth && i < kNewMirror ? height / 2 : height;
     states_[i] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     CHECK(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, states_[i], nullptr,
                                           IID_PPV_ARGS(&pictures_[i])));
@@ -504,9 +511,10 @@ void NativeShadows::AddCaster(const Mesh& mesh, const float view_from_model[16])
       }
       ball[3] = std::sqrt(ball[3]);
       AddLamp(ball, glow);
-      // The ball around those eight faces covers 1 / 0.184 as much of the view as they do. Half of it: by eye, or the bowl
-      // glows red from the curtains under it.
-      if (mesh.look.in_bowl) for (int k = 0; k < 3; ++k) lamps_.back().through[k] = 0.5f * 0.184f * glow[k];
+      // The ball around those eight faces covers 1 / 0.184 as much of the view as they do.
+      if (mesh.look.in_bowl > 0) for (int k = 0; k < 3; ++k) lamps_.back().through[k] = mesh.look.in_bowl * 0.184f * glow[k];
+      // The panel fills 1 / pi of its ball, seen from below. Below 0: what the shader knows it by.
+      if (mesh.look.flat) for (int k = 0; k < 3; ++k) lamps_.back().through[k] = -0.318f * glow[k];
     }
   }
 }
@@ -591,10 +599,26 @@ static std::vector<std::array<float, 6>> Pieces(const std::vector<uint16_t>& ind
   return pieces;
 }
 
+// Whether a mesh hangs before the camera and reaches beyond the picture on all sides: the black sheet with a keyhole in
+// it through which one enters a lock. It is out of the picture once that is open, but would shade all of the lock.
+static bool BeforeLens(const float low[3], const float high[3], const float view_from_model[16], const float projection[16]) {
+  float least[3] = {1e30f, 1e30f, 1e30f}, most[3] = {-1e30f, -1e30f, -1e30f};
+  for (int corner = 0; corner < 8; ++corner) {
+    for (int k = 0; k < 3; ++k) {
+      float at = view_from_model[12 + k];
+      for (int i = 0; i < 3; ++i) at += (corner >> i & 1 ? high[i] : low[i]) * view_from_model[i * 4 + k];
+      least[k] = std::min(least[k], at);
+      most[k] = std::max(most[k], at);
+    }
+  }
+  const float x = std::fabs(projection[0]), y = std::fabs(projection[5]), away = -least[2];
+  return most[2] < 0 && least[0] * x < -away && most[0] * x > away && least[1] * y < -away && most[1] * y > away;
+}
+
 void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_model[16], bool level,
                              const Look& look) {
   const auto* position = Element(draw, 0, 2);
-  if (!position || !Usable(draw)) return;
+  if (!position || !Usable(draw) || !Solid(view_from_model)) return;
   // The device's vertex stream 0 is fetch constant 95.
   const uint32_t address = _byteswap_ulong(draw.fetch_constants[95 * 2]) & 0x1FFFFFFC;
   const uint64_t content = Content(draw.vertex_data.data(), draw.vertex_data.size());
@@ -647,7 +671,7 @@ void NativeShadows::AddRigid(const CapturedDraw& draw, const float view_from_mod
     mesh->bytes = uint32_t(draw.vertex_data.size());
     mesh->content = content;
   }
-  if (!mesh->structure) return;
+  if (!mesh->structure || (!level && BeforeLens(mesh->low, mesh->high, view_from_model, draw.projection))) return;
   if (level && mesh->level_frame == frame_) return;  // drawn in several passes
   if (level) mesh->level_frame = frame_;
   if (level && !mesh->level) last_new_ = frame_;
@@ -767,6 +791,16 @@ uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
   std::array<float, 4> vertices = {0, 0, -1, -1};
   std::memcpy(&vertices[0], &at, 4);
   std::memcpy(&vertices[1], &draw.vertex_count, 4);
+  const std::array<float, 16> view_from_model = Product(draw.model, draw.view);
+  uint32_t part_number = draw.vertex_count << 3;
+  auto add_lamp = [&](const float glow[3]) {
+    const size_t before = lamps_.size();
+    AddLamp(vertices, glow);
+    ++part_number;
+    if (lamps_.size() == before) return;
+    std::copy_n(view_from_model.data() + 12, 3, lamps_.back().figure.data());
+    lamps_.back().part = part_number;
+  };
   if (look.glow_slot && look.glow_map && look.least_glow == 0) {
     for (const Part& part : PartsOf(draw, indices, look)) {
       const uint32_t count = uint32_t(part.vertices.size()), first = uint32_t(skinned_indices_.size());
@@ -775,10 +809,10 @@ uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
       std::memcpy(&vertices[2], &first, 4);
       vertices[3] = -2;
       const float glow[3] = {look.glow[0] * part.brightness, look.glow[1] * part.brightness, look.glow[2] * part.brightness};
-      AddLamp(vertices, glow);
+      add_lamp(glow);
     }
   } else {
-    AddLamp(vertices, look.glow);
+    add_lamp(look.glow);
   }
   const std::vector<uint32_t> surfaces = Surfaces(draw, indices, nullptr, look.fades);
   skinned_triangles_.insert(skinned_triangles_.end(), surfaces.begin(), surfaces.end());
@@ -788,7 +822,8 @@ uint32_t NativeShadows::AddSkinned(const CapturedDraw& draw, const Look& look) {
 
 void NativeShadows::AddSprites(const std::vector<float>& corners, const std::vector<uint32_t>& surfaces,
                                const Look& look) {
-  if (corners.empty()) return;
+  // The game has had sprites with a corner at infinity.
+  if (corners.empty() || !std::all_of(corners.begin(), corners.end(), [](float one) { return std::fabs(one) < 1e6f; })) return;
   D3D12_RAYTRACING_GEOMETRY_DESC geometry = Geometry(UINT(corners.size() / 3), 0, true);
   geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
   geometry.Triangles.IndexFormat = DXGI_FORMAT_UNKNOWN;
@@ -1034,19 +1069,13 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
                  {light.sky[0], light.sky[1], light.sky[2]}, 0,
                  {width_, height_}, traced_frames_++, fresh, first_slot_ + kDepthSlot, light.normals_slot, light.sky_slot, first_slot_};
   constants.motion_slot = light.motion_slot;
-  // The brightest from the camera; what is left out is still met by chance.
-  auto shows = [](const Lamp& lamp) {
-    const auto& [x, y, z, radius] = lamp.ball;
-    return radius < 0 ? 1e30f : lamp.brightness * radius * radius / std::max(x * x + y * y + z * z, 1.0f);
-  };
-  std::stable_sort(lamps_.begin(), lamps_.end(), [&](const Lamp& a, const Lamp& b) { return shows(a) > shows(b); });
-  if (lamps_.size() > kMostLamps) lamps_.resize(kMostLamps);
+  constants.bowls = lamp_slots_.Choose(lamps_, world_from_view) << 16;
   constants.lamp_count = UINT(lamps_.size());
   for (size_t i = 0; i < lamps_.size(); ++i) {
     std::copy_n(lamps_[i].ball.data(), 4, constants.lamps[i]);
     constants.brightness[i][0] = lamps_[i].brightness;
     std::copy_n(lamps_[i].through.data(), 3, &constants.brightness[i][1]);
-    constants.bowls |= lamps_[i].through[0] > 0;
+    constants.bowls |= lamps_[i].hidden() | (lamps_[i].through[0] > 0) << 1;
   }
   std::memcpy(constants.world_from_view, world_from_view, 64);
   std::memcpy(constants.old_from_view, Product(world_from_view, old_view_from_world_).data(), 64);
@@ -1106,6 +1135,7 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
     UINT mode, apart, from, to, old;
   };
   const UINT now = traced_frames_ % 2 ? kHistory : kOtherHistory, before = traced_frames_ % 2 ? kOtherHistory : kHistory;
+  const UINT quick = traced_frames_ % 2 ? kQuick : kOtherQuick, quick_before = traced_frames_ % 2 ? kOtherQuick : kQuick;
   auto run = [&](const Step& step, std::initializer_list<UINT> reads, std::initializer_list<UINT> writes) {
     const bool one = step.mode == 6, lamps = step.mode == 8, air = step.mode == 9 || step.mode == 10;
     for (UINT picture : reads) turn(picture, kRead);
@@ -1172,10 +1202,10 @@ void NativeShadows::Trace(ID3D12GraphicsCommandList4* list, const float projecti
       bind();
       written();
       stamp("rays: regenerate");
-      if (regenerated) run({14, 0, 0, now, before}, {kHalfLight, before, kOldDistance}, {now});
+      if (regenerated) run({14, 0, 0, now, before}, {kHalfLight, before, quick_before, kOldDistance}, {now, quick});
     }
     {
-      if (!regenerated) run({3, 0, kRaw, now, before}, {kRaw, before, kOldDistance}, {now});
+      if (!regenerated) run({3, 0, kRaw, now, before}, {kRaw, before, quick_before, kOldDistance}, {now, quick});
       UINT from = now, to = kLight;
       for (UINT apart = 1; apart <= 16; apart *= 2) {  // an odd number of passes: the last goes to kLight
         run({4, apart, from, to, regenerated}, {from}, {to});

@@ -43,12 +43,77 @@ endif()
 add_subdirectory(thirdparty/skylanders-portal)
 # Its menus with this game's own look: src/menu has two of its files and their header changed.
 get_target_property(_portal_sources skylanders_portal_rex SOURCES)
-list(REMOVE_ITEM _portal_sources src/portal_rex/menu_draw.cpp src/portal_rex/settings_menu.cpp)
+list(REMOVE_ITEM _portal_sources src/portal_rex/menu_draw.cpp src/portal_rex/settings_menu.cpp
+    src/portal_rex/portal_menu.cpp)
 set_property(TARGET skylanders_portal_rex PROPERTY SOURCES ${_portal_sources})
 target_sources(skylanders_portal_rex PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/menu_draw.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/settings_menu.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/look.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/pad_picture.cpp")
 target_include_directories(skylanders_portal_rex BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/menu")
+# Its Portal of Power menu with the favourites as the first tab, the one it opens on: some lines changed in a copy, as the
+# file is long and nothing else in it differs. Without favourites there is no such tab and Recent comes first, as before.
+set(_portal_menu "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/skylanders-portal/src/portal_rex/portal_menu.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_portal_menu}")
+file(READ "${_portal_menu}" _portal_menu_text)
+function(portal_menu_change from to)
+    string(FIND "${_portal_menu_text}" "${from}" _at)
+    if(_at EQUAL -1)
+        message(FATAL_ERROR "portal_menu.cpp of skylanders-portal no longer has: ${from}")
+    endif()
+    string(REPLACE "${from}" "${to}" _text "${_portal_menu_text}")
+    set(_portal_menu_text "${_text}" PARENT_SCOPE)
+endfunction()
+portal_menu_change("tabs_.insert(tabs_.begin() + 1, std::move(sorted));" "tabs_.insert(tabs_.begin(), std::move(sorted));")
+# A favourite is one version, not the whole character: Series 2 Chop Chop in Giants without the Series 1 of Spyro's
+# Adventure. The file keeps the plain name for the version of the first game, as Core of Light writes it, and name, tab
+# character, game for the others. In the Favourites tab each has a copy of its character that knows its game.
+portal_menu_change("  const std::string& FavouriteKey() const { return favourite.empty() ? name : favourite; }"
+[==[  std::string from_game;  // of a copy for the Favourites tab: the game whose version it is
+  std::string FavouriteKey(std::string_view game) const {
+    if (!from_game.empty()) game = from_game;
+    const std::string& key = favourite.empty() ? name : favourite;
+    return game.empty() || versions.empty() || versions.front().sky->game == game ? key : key + "\t" + std::string(game);
+  }]==])
+portal_menu_change("    for (const Character& character : characters_) character_names.push_back(character.FavouriteKey());"
+[==[    const size_t originals = characters_.size();
+    for (size_t i = 0; i < originals; ++i) {
+      std::vector<std::string> from;
+      if (!characters_[i].item) {
+        for (const Version& v : characters_[i].versions) {
+          if (std::find(from.begin(), from.end(), v.sky->game) == from.end()) from.emplace_back(v.sky->game);
+        }
+      }
+      for (std::string& game : from) {
+        if (!portal::HasFavourite(favourites_, characters_[i].FavouriteKey(game))) continue;
+        Character copy = characters_[i];
+        copy.from_game = std::move(game);
+        characters_.push_back(std::move(copy));
+      }
+    }
+    for (const Character& character : characters_) {
+      character_names.push_back(character.from_game.empty() ? std::string() : character.FavouriteKey({}));
+    }]==])
+portal_menu_change("characters_[i].item || !characters_[i].HasVersionFrom(game)"
+    "characters_[i].item || !characters_[i].from_game.empty() || !characters_[i].HasVersionFrom(game)")
+portal_menu_change("if (!character.sidekick || character.versions.empty()) continue;"
+    "if (!character.sidekick || character.versions.empty() || !character.from_game.empty()) continue;")
+portal_menu_change("if (!c.swapper) continue;" "if (!c.swapper || !c.from_game.empty()) continue;")
+portal_menu_change("const std::string& game = CurrentTab().game;"
+    "const std::string& game = character.from_game.empty() ? CurrentTab().game : character.from_game;")
+portal_menu_change("character->FavouriteKey()" "character->FavouriteKey(CurrentTab().game)")
+portal_menu_change("character.FavouriteKey()" "character.FavouriteKey(CurrentTab().game)")
+# Then the menu stays on that version's card. It went to the first version's, in the tab of another game.
+portal_menu_change("const SkylanderInfo* sky = character->versions.empty() ? nullptr : character->versions.front().sky;"
+    "const SkylanderInfo* sky = character->versions.empty() ? nullptr : ShownVersion(*character).sky;")
+# A co-op guest's own tab stays right after Recent.
+portal_menu_change("tabs_.begin() + std::min<size_t>(1, tabs_.size())"
+    "std::find_if(tabs_.begin(), tabs_.end(), [](const Tab& t) { return !t.favourites && !t.recent; })")
+portal_menu_change("if (!library_.recent().empty()) selected_ = extras_.size();"
+    "if (library_.tabs().front().favourites) return; if (!library_.recent().empty()) selected_ = extras_.size();")
+file(WRITE "${CMAKE_BINARY_DIR}/portal_menu/portal_menu.cpp.new" "${_portal_menu_text}")
+file(COPY_FILE "${CMAKE_BINARY_DIR}/portal_menu/portal_menu.cpp.new" "${CMAKE_BINARY_DIR}/portal_menu/portal_menu.cpp"
+    ONLY_IF_DIFFERENT)
+target_sources(skylanders_portal_rex PRIVATE "${CMAKE_BINARY_DIR}/portal_menu/portal_menu.cpp")
 
 # Recompiled code is generated from the user's own default.xex and is not in the repository.
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/sources.cmake")
@@ -96,7 +161,9 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/multiplier_cheats_hook.cpp
     src/hooks/scene_size_hook.cpp
     src/hooks/semaphore_hook.cpp
+    src/hooks/ground_hook.cpp
     src/hooks/soul_gem_hook.cpp
+    src/hooks/spin_hook.cpp
     src/hooks/ultrawide_hook.cpp
     src/hooks/where_hook.cpp
     src/hooks/world_query_hook.cpp

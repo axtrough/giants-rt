@@ -18,6 +18,7 @@
 #include <memory>
 #include <vector>
 
+#include "lamp_slots.h"
 #include "native_frame_capture.h"
 #include "native_upscaler.h"
 
@@ -36,7 +37,7 @@ class NativeShadows {
   // comes from everything else, linear. kMirror: what mirrors show, alpha 0 elsewhere.
   // kAir: the light in the air, see there.
   enum Picture : UINT { kSunRaw, kSun, kRaw, kHistory, kOtherHistory, kOldDistance, kLight, kSmoothing, kSkyAverage, kMirror, kAir, kNewAir, kLamps,
-                      kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw, kHalfLight, kNewMirror, kPictures };
+                      kHalfDepth, kHalfMotion, kHalfNormals, kHalfPaint, kHalfRaw, kHalfLight, kNewMirror, kQuick, kOtherQuick, kPictures };
   // The descriptors it uses in the renderer's heap, from first_slot on: to read the pictures, to write
   // them, the depth.
   enum : UINT { kTargetSlots = kPictures, kDepthSlot = 2 * kPictures, kSlots };
@@ -50,7 +51,8 @@ class NativeShadows {
     UINT glow_slot = 0;  // not 0: times the square of what these maps say for each texel, or least_glow
     float least_glow = 0;
     const GlowMap* glow_map = nullptr;  // the same for the CPU
-    bool in_bowl = false;  // a lamp whose own bowl keeps none of its light off the room
+    float in_bowl = 0;  // of a lamp in a bowl: how much of its light that lets through
+    bool flat = false;  // the panel of a hidden lamp, which a figure may stand in
   };
 
   // False if the GPU can't do it.
@@ -236,12 +238,8 @@ class NativeShadows {
   std::vector<uint16_t> skinned_indices_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> skinned_geometry_;  // offsets instead of addresses
   uint32_t skinned_bytes_ = 0;
-  struct Lamp {
-    std::array<float, 4> ball;
-    float brightness;
-    std::array<float, 3> through = {};  // of one in a bowl: its light, for what the bowl would hide
-  };
   std::vector<Lamp> lamps_;
+  LampSlots lamp_slots_;
   // The glowing parts of deformed meshes: which vertices are around each, and how brightly it glows on average.
   struct Part {
     std::vector<uint16_t> vertices;
