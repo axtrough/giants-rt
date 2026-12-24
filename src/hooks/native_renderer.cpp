@@ -1767,7 +1767,7 @@ class Renderer {
   std::set<std::array<uint32_t, 3>> figures_before_;  // the skinned meshes of the last frame that was not whole
   std::map<std::array<uint32_t, 4>, NativeShadows::Look> looks_;  // of the things drawn so far, by where their vertices are
   std::set<std::array<uint32_t, 4>> asked_about_;  // those only the shadow map had, see AddUnseenMoving
-  std::set<uint64_t> glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
+  std::set<uint64_t> glow_shaders_, portal_glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
   ComPtr<ID3D12Resource> no_shadow_, normals_, sky_, sky_depth_;
   ComPtr<ID3D12Resource> solid_depth_;  // of the scene without its sheets of leaves
   NativeShadows shadows_;
@@ -3677,12 +3677,23 @@ void Renderer::Render(CapturedFrame& frame) {
   }
   if (scene && final_surface && !portal) scene_surface_ = scene->first->surface_info;
 
+  // A level's sky was gone once, and the level a cavern without a sun, until the program ended: the sky's shader had got
+  // among these. So the portal's, found by a looser rule, are kept apart, and in a level nothing that writes depth is a
+  // glow, nor a sky that leaves the mask, the alpha, alone.
+  auto paints_glow = [&](const CapturedDraw& draw) {
+    if (!portal && ((draw.depth_control & 4) || (draw.depth_offset > kSkyDepth && !(draw.color_mask & 8)))) return false;
+    const uint64_t shader = Hash(draw.pixel_shader);
+    return glow_shaders_.contains(shader) || (portal && portal_glow_shaders_.contains(shader));
+  };
+  auto add_glow = [&](uint64_t shader) {
+    if ((portal ? portal_glow_shaders_ : glow_shaders_).insert(shader).second) REXLOG_INFO("NativeRenderer: shader {:016X} paints the glow of {}", shader, portal ? "the portal" : "a level");
+  };
   // After the scene the game draws its glowing objects into a mask for the bloom, with a shader of its
   // own, the only one that writes alpha without blending or depth.
   for (const CapturedDraw& draw : frame.draws) {
     if (scene && same(*scene->first, draw) && (draw.color_mask & 15) == 15 &&
         (draw.blend_control & 0x1FFF1FFF) == 0x00010001 && !(draw.depth_control & 4)) {
-      glow_shaders_.insert(Hash(draw.pixel_shader));
+      add_glow(Hash(draw.pixel_shader));
     }
   }
   // The portal paints everything a second time for it, blended. A game that starts there has seen no level yet.
@@ -3694,7 +3705,7 @@ void Renderer::Render(CapturedFrame& frame) {
     if (!portal || !same(*scene->first, draw)) continue;
     ++painted[Hash(draw.pixel_shader)][!painted_once.insert({draw.fetch_constants[95 * 2], draw.first_index}).second];
   }
-  for (const auto& [shader, times] : painted) if (!times[0] && times[1] >= 4 && times[1] * 2 >= painted_once.size()) glow_shaders_.insert(shader);
+  for (const auto& [shader, times] : painted) if (!times[0] && times[1] >= 4 && times[1] * 2 >= painted_once.size()) add_glow(shader);
 
   turn_ ^= 1;
   allocators_[turn_]->Reset();
@@ -3832,7 +3843,7 @@ void Renderer::Render(CapturedFrame& frame) {
   size_t reflected = 0;  // how many draws until the last of them
   for (size_t i = 0; scene && i < frame.draws.size(); ++i) {
     const CapturedDraw& draw = frame.draws[i];
-    if ((draw.color_mask & 15) != 15 || !same(*scene->first, draw) || glow_shaders_.contains(Hash(draw.pixel_shader))) continue;
+    if ((draw.color_mask & 15) != 15 || !same(*scene->first, draw) || paints_glow(draw)) continue;
     float m[16];
     Multiply(draw.model, draw.view, m);
     const float turned = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
@@ -3841,12 +3852,12 @@ void Renderer::Render(CapturedFrame& frame) {
   auto in_scene = [&](const CapturedDraw& draw) {
     return scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
            (size_t(&draw - frame.draws.data()) >= reflected || (draw.color_mask & 15) != 15) &&
-           !glow_shaders_.contains(Hash(draw.pixel_shader));
+           !paints_glow(draw);
   };
   const int view = std::clamp(REXCVAR_GET(native_renderer_view), 0, 11);
   auto glows = [&](const CapturedDraw& draw) {
     return scene && same(*scene->first, draw) && !draw.vertex_data.empty() && !draw.index_data.empty() &&
-           glow_shaders_.contains(Hash(draw.pixel_shader));
+           paints_glow(draw);
   };
   auto figure = [&](const CapturedDraw& draw) {
     return !view && draw.surface_info == final_surface && draw.projection[11] != 0 &&
@@ -4431,7 +4442,7 @@ void Renderer::Render(CapturedFrame& frame) {
   if (stand_ins && !stood_in_) REXLOG_INFO("NativeRenderer: {} meshes keep their old shaders until the new ones are ready", stand_ins);
   stood_in_ = stand_ins;
   for (const CapturedDraw& draw : frame.draws) {
-    const bool over = figure(draw) || (portal && glows(draw)), glow = over ? glow_shaders_.contains(Hash(draw.pixel_shader)) : glows(draw);
+    const bool over = figure(draw) || (portal && glows(draw)), glow = over ? paints_glow(draw) : glows(draw);
     if (!in_scene(draw) && !glow && !over) continue;
     add_passes_before(&draw - frame.draws.data());
     if (view && glow) continue;

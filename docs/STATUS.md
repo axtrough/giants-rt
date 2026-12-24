@@ -1389,3 +1389,17 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Known:** after F9 from outside straight into a cave the game itself still believes it is outside, and lights it so. Through
   the door it is right.
 - **Not checked:** caves of other levels; Junkyard Isles is the only level played.
+
+## 2026-12-24, afternoon: see-through figure, a lost sky, shimmering metal
+
+- **The player's figure showed through itself** (its silhouette behind walls, new that night, drew its far side through its
+  near one). The figure's own pixels are marked in the normals' alpha (1.25) and left out. Seen in the game with Chop Chop
+  on deck and in the red room; the silhouette behind things checked on a saved scene only.
+- **Level_201 without sky and sun.** The sky's shader had got among those that paint the bloom's mask, so the sky was not
+  drawn and the level counted as a cavern. The portal's glow shaders are now kept apart, and in a level nothing that writes
+  depth and no sky without alpha is a glow. Reproduced and fixed in the replay by putting the shader there on purpose, and
+  the level seen in the game with its sky next to the original. How the shader got there was not reproduced; each new one
+  is logged now ("paints the glow of").
+- **Metal in Flynn's cabin sparkled** though nothing moved: its reflections came from two random rays and a short memory,
+  as for figures. Rays are spread evenly, and what rests remembers longer. On the saved scene the biggest jumps from one
+  picture to the next went from 14 to 5 (of 255, 99.9 % of the pixels). Not yet seen in the game.

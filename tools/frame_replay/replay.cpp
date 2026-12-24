@@ -19,6 +19,7 @@
 #define ShowWindow(window, how) ShowWindow(window, SW_HIDE)
 #include "../../src/hooks/native_renderer.cpp"
 extern int32_t FLAG_native_renderer_rays;  // in native_shadows.cpp
+extern int32_t FLAG_native_renderer_mirrors;  // the same
 extern double FLAG_native_renderer_shadow_softness;
 
 namespace native_capture {
@@ -253,6 +254,7 @@ int main(int count, char** arguments) {
     if (text.starts_with("generation=")) FLAG_native_renderer_generation = value == "1";  // also writes <picture.bmp>.between and .handed: 10 bits a colour, as raw
     if (text.starts_with("caching=")) FLAG_native_renderer_caching = value == "1";  // the same
     if (text.starts_with("rays=")) FLAG_native_renderer_rays = std::stoi(value);
+    if (text.starts_with("mirrors=")) FLAG_native_renderer_mirrors = std::stoi(value);
     if (text.starts_with("softness=")) FLAG_native_renderer_shadow_softness = std::stod(value);
     if (text.starts_with("parallax=")) FLAG_native_renderer_parallax = value == "1";
     if (text.starts_with("glow=")) FLAG_native_renderer_glow = std::stod(value);

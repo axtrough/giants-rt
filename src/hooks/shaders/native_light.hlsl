@@ -709,9 +709,14 @@ void Mirror(uint2 pixel, float w) {
   float4 kept = 0;
   const float4 before = mul(float4(eye, 1), old_from_view);
   const bool moving = fmod(surface.a, 2) > 0.75;
+  bool rests = !moving;  // much that could move does not, as the gauges in Flynn's cabin: that sparkled
   if (!fresh && before.z < 0) {
     float2 place = (before.xy / -before.z * projection * float2(1, -1) * 0.5 + 0.5) * size + old_jitter - 0.5;
-    if (moving) place = pixel - jitter + textures[motion_slot].Load(int3(pixel, 0)).xy * size + old_jitter;
+    if (moving) {
+      const float2 went = pixel - jitter + textures[motion_slot].Load(int3(pixel, 0)).xy * size + old_jitter;
+      rests = length(went - place) < 0.02;
+      place = went;
+    }
     const int2 corner = int2(floor(place));
     const float2 part = place - corner;
     for (int i = 0; i < 4; ++i) {
@@ -734,7 +739,10 @@ void Mirror(uint2 pixel, float w) {
     // The normals around here too: the relief of a small coin is finer than the pixels.
     const float4 near = textures[normals_slot].Load(int3(int2(pixel) + int2(k & 1, k >> 1 & 1), 0));
     const float3 straight = reflect(look, normalize(near.a >= 2 ? near.xyz : surface.xyz));
-    const float3 direction = Around(straight, Random(uint3(pixel, worn ? number * 32 + k : k)).xy, worn ? (moving ? 0.07 : 0.15) : glass ? 0.003 : 0.03);
+    // Worn metal's come evenly from all over the blur, one after another: at random, a small lamp among them made spots
+    // that came and went.
+    const float2 chance = worn ? frac(Random(uint3(pixel, 0)).xy + (number / 4 * rays + k) % 4096 * float2(0.7548777, 0.5698403)) : Random(uint3(pixel, k)).xy;
+    const float3 direction = Around(straight, chance, worn ? (moving ? 0.07 : 0.15) : glass ? 0.003 : 0.03);
     Surface hit = Nearest(origin, direction, 0);
     float3 light = Sprites(origin, direction, hit.along);
     if (worn && !moving) {  // floors and rails are rough: the glow of a figure's eyes lay on them as a sharp yellow spot
@@ -753,7 +761,7 @@ void Mirror(uint2 pixel, float w) {
     sum += worn ? min(light, 2) : light;
   }
   sum = Sound(float4(sum / rays, 0)).rgb;
-  pictures[kNewMirror][pixel] = float4(kept.a > 0.01 ? lerp(kept.rgb / kept.a, sum, worn && !moving ? 0.15 : 0.2) : sum, 1);
+  pictures[kNewMirror][pixel] = float4(kept.a > 0.01 ? lerp(kept.rgb / kept.a, sum, worn && rests ? 0.05 : 0.2) : sum, 1);
 }
 
 // The balls around what glows, those of deformed meshes from their vertices.
