@@ -372,12 +372,6 @@ float4 Fetch(int sampler_index, float2 uv) {
   }
   uint4 which = textures[sampler_index];
   float4 t = heap[which.x].SampleGrad(samplers[which.y], uv, dx, dy);
-  if (sampler_index == 0 && which.z) {
-    // Its steps are two of the game's pixels: as wide as one of those each, or a fine grid stays between them.
-    const float2 half_pixel = float2(0.5 / 632, 0.5 / 352);
-    t = 0;
-    for (int i = 0; i < 4; ++i) t += heap[which.x].SampleLevel(samplers[which.y], uv + half_pixel * float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1), 0) / 4;
-  }
   if (brightest > 0) t = min(t, brightest);
   if (cracks < 0 && sampler_index == 1) t.rgb /= max(shade, 0.1);  // shade is multiplied in after it: none on this
   return t;
@@ -1445,6 +1439,32 @@ int TintOf(const std::string& code) {
   return -1;
 }
 
+// The game's blur of the bloom, of fifteen steps with a weight and a way each. It runs twice with its own weights and twice
+// with only the first one: the steps without weight are left out here, they were 0.8 ms of each picture.
+constexpr uint64_t kBlurCode = 0xBBFAE1076C1F501Full;
+constexpr char kBlur[] = R"(
+void Shader(float4 input[16], out float4 o[16], out float4 position) {
+  o = (float4[16])0;
+  position = 0;
+  // Its steps are two of the game's pixels: as wide as one of those each, or a fine grid stays between them.
+  const float2 half_pixel = textures[0].z ? float2(0.5 / 632, 0.5 / 352) : 0;
+  [unroll] for (int step = 0; step < 15; ++step) {
+    [branch] if (C[step].x != 0) {
+      const float2 uv = input[0].xy + C[step].yz;
+      float4 t = 0;
+      [unroll] for (int i = 0; i < 4; ++i) t += heap[textures[0].x].SampleLevel(samplers[textures[0].y], uv + half_pixel * float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1), 0) / 4;
+      o[0] += C[step].x * (brightest > 0 ? min(t, brightest) : t);
+    }
+  }
+}
+)";
+
+uint64_t HashOf(const std::vector<uint32_t>& words) {
+  uint64_t hash = 14695981039346656037ull;
+  for (const uint32_t word : words) hash = (hash ^ word) * 1099511628211ull;
+  return hash;
+}
+
 // On any thread.
 Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std::array<uint32_t, 8>& booleans) {
   const bool pixel = stage == kPixel;
@@ -1459,6 +1479,7 @@ Compiled Compile(const std::vector<uint32_t>& microcode, Stage stage, const std:
     std::string code = translated.code;
     if (pixel) code = UseTracedLight(UseMirror(translated.lit ? UseSecond(code) : code), translated);
     if (pixel) code = ShadeBeforeFog(code);
+    if (pixel && HashOf(microcode) == kBlurCode) code = kBlur;
     source.replace(source.find(mark), mark.size(), code);
     const char* const target = stage == kSkin ? "cs_5_1" : pixel ? "ps_5_1" : "vs_5_1";
     const std::filesystem::path file = SavedShader(source + target);

@@ -1439,3 +1439,17 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
 - **The green lamp by the lock lights its wall**, as a real lamp: the light its artists painted around it is in a picture, and
   the finder of such lamps read vertices only. Softer than the painted spot. Seen in the game; 22 other saved scenes unchanged.
   Still different there: the floor is brighter than the original (66 against 52), and the blue and red dots on the panels are dull.
+
+### More light and less time (2026-12-24, evening)
+
+- **The blur of the bloom costs 0.3 ms instead of 1.6.** The game runs it twice more with fourteen of its fifteen steps at weight
+  zero, and each step took a sample that was thrown away. Same picture: the difference to the build before is that of one build
+  with itself (four scenes, 300 frames).
+- **Rays that go on past their second surface do so in whole groups of pixels:** the traced light costs 6 to 9 % less, at the same
+  error and flicker.
+- **Three rays per traced pixel can be chosen, and Ultra has them.** Against a picture of thousands of rays without a denoiser the error is
+  5 to 13 % (three scenes, standing camera) lower than with two. Four gained in one scene and lost in another.
+- **Seen in the game** with three rays: 126 pictures a second at the start of Level 201, 121 in 207, before those frame generation
+  adds. In both the game's own work, 8 ms, is now the limit.
+- **Tried and left out:** directions spread evenly over frames (no better, once worse); dimmer light into Ray Regeneration (closer to the
+  truth in one scene, further in two). Ray Regeneration and our own denoiser are about equally far from the truth with a moving camera.

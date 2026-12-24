@@ -565,8 +565,8 @@ float3 Arriving(float3 origin, float3 normal, uint2 pixel) {
       const uint cell = CellOf(origin, normal, chance);
       const float samples = CellSamples(cell);
       // Before the picture's own light, which still has some noise and would hand it round and round. Each eighth path
-      // goes on, for the cell to learn.
-      if (samples >= 32 && (pictured || bounce > 0 || frac(chance.x * 1024) >= 0.125)) {
+      // goes on, for the cell to learn: whole groups of pixels together, as further up.
+      if (samples >= 32 && (pictured || bounce > 0 || Random(uint3(pixel / 16, path)).y >= 0.125)) {
         sum += through * CellLight(cell);
         break;
       }

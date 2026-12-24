@@ -115,7 +115,7 @@ const std::vector<Quality>& Qualities() {
     return std::vector<Quality>{{"low", "Low", "Niedrig", make("4", "0", "1", "1", "false", "false")},
                                 {"medium", "Medium", "Mittel", make("3", "1", "1", "2", "false", "true")},
                                 {"high", "High", "Hoch", make("2", "1", "1", "4", "true", "true")},
-                                {"ultra", "Ultra", "Ultra", make("1", "1", "2", "4", "true", "true")},
+                                {"ultra", "Ultra", "Ultra", make("1", "1", "3", "4", "true", "true")},
                                 {"extreme", "Extreme", "Extrem", make("1", "1", "4", "8", "true", "true")}};
   }();
   return all;
@@ -443,11 +443,11 @@ SettingsPage RayTracingPage() {
   regeneration.enabled_by = "native_renderer";
   page.settings.push_back(regeneration);
   Setting rays{"native_renderer_rays", "Light rays per pixel", "Lichtstrahlen pro Pixel",
-               "For the new renderer. More: calmer light, most of all in caves, and fewer frames: 2 costs about "
-               "2 ms of each frame on a Radeon RX 9070 XT, 4 about 4 ms.",
-               "F\xC3\xBCr den neuen Renderer. Mehr: ruhigeres Licht, vor allem in H\xC3\xB6hlen, und weniger Bilder: 2 kosten "
-               "etwa 2 ms pro Bild auf einer Radeon RX 9070 XT, 4 etwa 4 ms.",
-               {{"1", "1 (recommended)", "1 (empfohlen)"}, {"2", "2", "2"}, {"4", "4", "4"}, {"8", "8", "8"}}};
+               "For the new renderer. More: calmer light, most of all in caves, and fewer frames: each one more "
+               "costs about 1 ms of each frame on a Radeon RX 9070 XT.",
+               "F\xC3\xBCr den neuen Renderer. Mehr: ruhigeres Licht, vor allem in H\xC3\xB6hlen, und weniger Bilder: jeder weitere "
+               "kostet etwa 1 ms pro Bild auf einer Radeon RX 9070 XT.",
+               {{"1", "1 (recommended)", "1 (empfohlen)"}, {"2", "2", "2"}, {"3", "3", "3"}, {"4", "4", "4"}, {"8", "8", "8"}}};
   rays.enabled_by = "native_renderer";
   page.settings.push_back(rays);
   Setting mirrors{"native_renderer_mirrors", "Reflections", "Spiegelungen",
