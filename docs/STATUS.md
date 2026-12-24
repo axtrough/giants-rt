@@ -1414,7 +1414,7 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
 | 003 Catapult | grey snow | 0.10 | light in a picture *and* in the vertices: we put half grey for the picture |
 | 200 | 0.67 | 0.18 | sun half as strong as the artists' sunlit ground |
 | 203 The Machine | 0.75 | 0.22 | the same picture; deck 3 to 4 times too dark |
-| 207 Arkus Adventure | 0.82 | 0.31 | a sheet of water drawn over the floor before it; one lamp found in the cavern took its other light |
+| 207 Arkus Adventure | 0.82 | 0.33 | a sheet of water drawn over the floor before it; one lamp found in the cavern took its other light. At the start the floor had half the original's brightness, now two thirds |
 | 212 Defend the Ship | 0.61 | 0.32 | clouds far away lit by us, and black for it |
 | 211 Final Level | 0.31 | 0.08 | crystals white: their colour is in the vertices |
 | Hub 2, stage 2 | 1.17 | 0.20 | no sky at night: taken for a cavern without a sun |
