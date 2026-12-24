@@ -1,5 +1,7 @@
 # CLAUDE.md: GiantsRecomp
 
+Codex and other agents: [AGENTS.md](AGENTS.md) has the rules for working here at the same time; they are for Claude too.
+
 The rules every Skylanders repository follows (tests only on copies of the owner's data, git and
 GitHub, shared code, releases) are in Core of Light's maintainer/RULES.md
 (https://github.com/tsapZ/SkylandersCoreOfLight/blob/main/maintainer/RULES.md):

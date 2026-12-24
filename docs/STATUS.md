@@ -1456,6 +1456,6 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
 - **A thread of its own copies the level's meshes for the renderer** (`later_copies.h`): the big blocks that lay at the same address the
   frame before. The game's thread spends 1.6 ms a frame on copies instead of 2.3 at the start of Level 201, 1.9 instead of 2.7 in 207.
   Looked for in the game in two levels: of 2.2 million such blocks none was changed between its draw and the end of the
-  frame. Seven loads of a save and a change of figure without an error; going from one level to the next was not tried.
+  frame. Seven loads of a save, a change of figure and going from the ship to Chapter 1 without an error.
 - **For measuring:** with the screen off for long, the card drops to about 60 % of its speed some 40 s after the game starts, whatever the
   settings. Logs of real play do not show that.
