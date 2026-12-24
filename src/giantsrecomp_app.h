@@ -40,6 +40,7 @@
 #include "game/toy_upgrades.h"
 #include "localization.h"
 #include "portal_rex/achievements_ui.h"
+#include "portal_rex/title_icon.h"
 #include "portal_rex/discord_presence.h"
 #include "portal_rex/portal_menu.h"
 #include "portal_rex/portal_menu_input.h"
@@ -277,6 +278,9 @@ class GiantsrecompApp : public rex::ReXApp {
         [this]() -> rex::system::AchievementManager* {
           return runtime() && runtime()->kernel_state() ? &achievements() : nullptr;
         });
+    // That also starts to put the disc's icon on the window; ours stays, under our name.
+    skylanders::StopTitleIcon();
+    window()->SetTitle("Giants RT");
     skylanders::dev::InstallInputScript(
         runtime()->input_system(), runtime()->memory(),
         [this]() -> uint64_t {

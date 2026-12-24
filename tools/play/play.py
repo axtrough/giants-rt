@@ -62,6 +62,7 @@ def picture(pid):
         owner, r = W.DWORD(), W.RECT()
         user.GetWindowThreadProcessId(h, C.byref(owner))
         if owner.value == pid and user.IsWindowVisible(h):
+            if user.IsIconic(h): user.ShowWindow(h, 4); time.sleep(0.5)  # back, without taking the keyboard: minimised it has no picture
             user.GetClientRect(h, C.byref(r))
             if r.right * r.bottom > largest: found, largest = h, r.right * r.bottom
         return True
