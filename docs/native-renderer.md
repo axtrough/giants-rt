@@ -692,4 +692,4 @@ of [NVAPI](https://github.com/NVIDIA/nvapi). It has never run on an NVIDIA card.
 ## The settings menu's look
 
 `src/menu` replaces two files of skylanders-portal with this game's own (settings_menu.cpp, menu_draw.cpp) and adds look.cpp and
-pad_picture.cpp. `tools/menu_picture` draws a page into a file without the game; `tools/logo/make_logo.py` makes the logo.
+pad_picture.cpp. `tools/menu_picture` draws a page into a file without the game; the logo is in `.github/images`.

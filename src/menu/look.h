@@ -28,7 +28,7 @@ void Rune(ImDrawList* dl, Element element, ImVec2 c, float r, ImU32 colour, ImU3
 void CutBox(ImDrawList* dl, ImVec2 a, ImVec2 b, float cut, ImU32 left, ImU32 right);
 void CutBoxRim(ImDrawList* dl, ImVec2 a, ImVec2 b, float cut, ImU32 colour, float thickness);
 void Diamond(ImDrawList* dl, ImVec2 c, float w, float h, ImU32 colour);
-void Mark(ImDrawList* dl, ImVec2 c, float r);  // the logo, small (tools/logo)
+void Mark(ImDrawList* dl, ImVec2 c, float r);  // the logo, small (.github/images/logo.svg)
 void Glow(ImDrawList* dl, ImVec2 c, float r, ImU32 colour);  // fades to nothing at r
 
 // The ray: through all points, with light running along it.

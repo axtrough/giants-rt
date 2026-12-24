@@ -206,7 +206,7 @@ if(WIN32)
     # src/hooks/native_renderer.cpp; cabinet: src/hooks/save_state.cpp
     target_link_libraries(giantsrecompiled PRIVATE d3d12 dxgi d3dcompiler cabinet)
 endif()
-# The exe's icon is this project's own logo (tools/logo), not the disc's: see src/giants_rt.rc above.
+# The exe's icon is this project's own logo (.github/images/logo.svg), not the disc's: see src/giants_rt.rc above.
 
 # --- Pinned game executable -------------------------------------------------
 # The disc check (skylanders-portal src/xex, cmake/game_xex.cmake): the supported discs' SHA-256
