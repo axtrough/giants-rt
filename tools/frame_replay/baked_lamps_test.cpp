@@ -68,7 +68,7 @@ int main() {
   for (LitPoint& point : points) for (int k = 0; k < 3; ++k) point.light[k] += bowl.light[k] * GivenBy(bowl.at, point, true);
   const auto left = LeftBy(points, {bowl}, {0, 6, 0});
   for (int k = 0; k < 3; ++k) good &= std::fabs(even[k] - 0.1f) < 1e-3f && std::fabs(left[k] - 0.1f) < 1e-3f;
-  // Two red bulbs of one mesh in a wall: each is found, in front of the wall and as strong as it was; big things are none.
+  // Two red bulbs of one mesh in a wall: each is found, in front of the wall and as strong as it was; a whole wall that glows is none.
   {
     const std::array<float, 3> first = {0, 0, 1.0f}, second = {5, 0, 1.0f};
     std::vector<LitPoint> wall;
@@ -83,7 +83,7 @@ int main() {
     for (const BakedLamp& bulb : bulbs) std::printf("bulb %.2f %.2f %.2f: %.2f\n", bulb.at[0], bulb.at[1], bulb.at[2], bulb.light[0]);
     good &= bulbs.size() == 2 && std::fabs(bulbs[0].at[2] - 1) < 0.1f && std::fabs(bulbs[1].at[0] - 5) < 0.3f && std::fabs(bulbs[0].light[0] - 3) < 0.6f && bulbs[0].light[1] == 0;
     mesh.clear();
-    for (float x = 0; x <= 6; x += 0.5f) mesh.push_back({x, 0, 0});
+    for (float x = 0; x <= 20; ++x) for (float y = 0; y <= 20; ++y) mesh.push_back({x, y, 0});
     good &= BulbsOf(mesh, wall).empty();
   }
   std::puts(good ? "ok" : "FAILED");

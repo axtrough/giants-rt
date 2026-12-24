@@ -233,9 +233,9 @@ inline std::vector<BakedLamp> FindBakedLamps(const std::vector<LitPoint>& points
   return others;
 }
 
-// The lamps of a glowing mesh, which can be several bulbs, each no bigger than a head: how strong its artists saw them, by the
-// light around. A bulb sits in a wall, which it would hardly light itself; they had their lamp in front of it. None if the mesh
-// has bigger ones. In the colour of all of them together.
+// The lamps of a glowing mesh, which can be several bulbs or a tube, taken as a row of them: how strong its artists saw them, by the
+// light around. A bulb sits in a wall, which it would hardly light itself; they had their lamp in front of it. None if that
+// makes more than a dozen: something else that glows.
 inline std::vector<BakedLamp> BulbsOf(const std::vector<std::array<float, 3>>& mesh, const std::vector<LitPoint>& points) {
   constexpr float kSmall = 1, kApart = 1.5f, kNear = 3, kLights = 6, kBefore = 1;
   constexpr size_t kMost = 12;
