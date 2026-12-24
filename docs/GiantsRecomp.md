@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="../.github/images/banner.png" alt="Skylanders: Giants, recompiled" width="100%">
-
 <p>
 <a href="https://github.com/tsapZ/GiantsRecomp/releases"><img src="../.github/images/download.png" alt="Download for Windows" width="300" height="56"></a>
 </p>
