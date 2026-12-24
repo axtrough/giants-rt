@@ -204,7 +204,7 @@ cbuffer Draw : register(b0) {
   uint figure;  // 1: a character or loose thing, lit by the game's lamps and not by its baked light, see Lifted
   uint far_sky;  // 1: a part of the sky
   float4 lamp_colors[3], to_lamps[3], lamp_ambient;
-  float4 glow_tint;  // the colour of the lamp's light; w: how white its middle is
+  float4 glow_tint;  // the colour of the lamp's light; w: how white its middle is, below 0 for a small bulb, bright all over
 };
 // Direct3D 9 rules: zero times anything is zero. It is, since nothing here is without end or no number: the translator
 // bounds what divisions, roots and logarithms give, put_floats the constants. Asking each time costs five times as much.
@@ -658,12 +658,12 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     // What glows does not get dark in the shade: its own colour, not washed out to white. The 0.2 of coins is only for
     // their shimmer. What is white, as an eyeball, only half: it would lose its shape. Not the part of a paint that is
     // known to glow, as Hex's eyes.
-    const float core = glow_tint.w * pow(saturate(dot(n, e)), 2);
+    const float core = max(glow_tint.w, 0) * pow(saturate(dot(n, e)), 2);
     const float3 lit = Fetch(0, v.values[0].xy).rgb * 2 * lerp(glow_tint.rgb, 1, core);
     const float most = max(lit.r, max(lit.g, lit.b)), pale = much > least_glow || core > 0 ? 0 : min(lit.r, min(lit.g, lit.b)) / max(most, 1e-3);
     // A lamp does not light itself: gold ones were white in their own light. Darker toward its rim, or it would be flat.
     const bool lamp_itself = least_glow >= 1 && !figure;
-    if (lamp_itself) shaped = lerp(0.3 + 0.6 * saturate(dot(n, e)), 2.4, core);
+    if (lamp_itself) shaped = glow_tint.w < 0 ? 1.8 : lerp(0.3 + 0.6 * saturate(dot(n, e)), 2.4, core);
     o[0].rgb = max(lamp_itself ? 0 : o[0].rgb, lit / max(most / max(brightest, 1), 1) * saturate(2.3 * much) * smoothstep(0.2, 0.3, much) * (1 - 0.5 * pale * pale) * shaped);
   }
 #ifdef WRITES_DEPTH
@@ -1019,6 +1019,7 @@ constexpr float kHiddenPower = 4.6f;
 // Four times that, with the shader's kBowlBounce of the light the room throws back, or that fills every shadow. The floor
 // below gets more still: sofas and chains are in the way, and the artists' light there is what arrives.
 constexpr float kBulbPower = 4 * kHiddenPower * 3.1416f / 1.732f, kBelowPower = 1.5f;
+constexpr float kSmallPower = kBulbPower * 0.7f;  // of a small one with all that the room throws back
 // The windows of the lamps in houses: this paint (plaster) with this gloss (bling). The game gives them no light.
 constexpr uint64_t kLampPaint = 0x5db2f495f13a959dull, kLampGloss = 0x70b80f216adb876full;
 // Those fit the level, whose light the game bakes; for its characters and loose things (barrels, gates) see Lifted.
@@ -1620,8 +1621,12 @@ class Renderer {
   UINT ReliefOf(uint64_t content);  // the slot of the normal map the pack has for this paint; 0: none, or not yet
   float RepeatSizeOf(const CapturedDraw& draw);
   const LightPicture* LightPictureOf(const CapturedDraw& draw, const Shader& pixel) const;
-  const std::array<float, 3>& BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp);
-  std::map<uint64_t, std::array<float, 3>> baked_around_;  // by the lamp's vertices
+  struct Baked {
+    std::array<float, 3> color;  // around it, as shown
+    std::vector<BakedLamp> bulbs;  // see BulbsOf
+  };
+  const Baked& BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp);
+  std::map<uint64_t, Baked> baked_around_;  // by the lamp's vertices
   std::map<uint64_t, int> baked_asked_;
   // The lamps a cave's artists lit it with, as rays need them: a small panel each, that no picture shows but mirrors, with a
   // dark lid, as they shine down only.
@@ -1629,6 +1634,8 @@ class Renderer {
   bool SeeGround(const CapturedFrame& frame, const float view_from_world[16], const float world_from_view[16]);
   std::array<float, 3> ground_seen_at_ = {1e9f, 1e9f, 1e9f}, camera_was_ = {};
   std::vector<BakedLamp> hidden_lamps_;
+  struct SmallLamp { float view_from_model[16]; BakedLamp lamp; };
+  std::vector<SmallLamp> small_lamps_;  // of this frame, see BulbsOf
   // The colours, linear, that the artists gave to the shade of a level and to what is lit, from its vertices.
   struct Mood { std::array<float, 3> shade = {}, lit = {}; };
   Mood MoodOf(const CapturedFrame& frame, const float view_from_world[16]);
@@ -3113,16 +3120,21 @@ const LightPicture* Renderer::LightPictureOf(const CapturedDraw& draw, const Sha
   return found == textures_.end() || found->second.light.colors.empty() ? nullptr : &found->second.light;
 }
 
-const std::array<float, 3>& Renderer::BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp) {
-  static constexpr std::array<float, 3> kNone = {1, 1, 1};
-  struct Place { float at[3]; };
+const Renderer::Baked& Renderer::BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp) {
+  static constexpr Baked kNone = {{1, 1, 1}};
+  struct Place { float at[3]; std::array<float, 3> normal; };
   auto places_of = [](const CapturedDraw& draw, int color_at, auto each) {
-    int place_at = -1;
-    for (const auto& element : draw.format.elements) if (element.usage == 0 && element.type == 2) place_at = element.offset;
+    int place_at = -1, normal_at = -1;
+    for (const auto& element : draw.format.elements) {
+      if (element.usage == 0 && element.type == 2) place_at = element.offset;
+      if (element.usage == 1 && element.type == 0x28) normal_at = element.offset;
+    }
     const size_t stride = draw.format.stride;
     if (place_at < 0 || !stride || draw.format.first_stream_stride) return;
     for (size_t at = 0; at + stride <= draw.vertex_data.size(); at += stride) {
-      Place place;
+      Place place = {};
+      const uint32_t packed = normal_at < 0 ? 0 : Load32(&draw.vertex_data[at + normal_at]);  // three signed 10-bit numbers
+      for (int k = 0; k < 3; ++k) place.normal[k] = float(int32_t(packed << (22 - 10 * k)) >> 22) / 511;
       for (int k = 0; k < 3; ++k) {
         const uint32_t word = Load32(&draw.vertex_data[at + place_at + 4 * k]);
         std::memcpy(&place.at[k], &word, 4);
@@ -3132,13 +3144,14 @@ const std::array<float, 3>& Renderer::BakedAround(const CapturedFrame& frame, co
   };
   const uint64_t key = std::hash<std::string_view>{}({reinterpret_cast<const char*>(lamp.vertex_data.data()), lamp.vertex_data.size()});
   if (const auto known = baked_around_.find(key); known != baked_around_.end()) return known->second;
-  constexpr float kReach = 1;
+  constexpr float kReach = 1, kLights = 7;  // of what is around it, and what it lights
   std::vector<Place> parts;
   Place low = {{1e9f, 1e9f, 1e9f}}, high = {{-1e9f, -1e9f, -1e9f}};
   places_of(lamp, -1, [&](const Place& place, const uint8_t*) {
     parts.push_back(place);
     for (int k = 0; k < 3; ++k) low.at[k] = std::min(low.at[k], place.at[k]), high.at[k] = std::max(high.at[k], place.at[k]);
   });
+  std::vector<LitPoint> around;
   double sum[3] = {};
   int count = 0;
   for (const CapturedDraw& draw : frame.draws) {
@@ -3146,6 +3159,9 @@ const std::array<float, 3>& Renderer::BakedAround(const CapturedFrame& frame, co
     for (const auto& element : draw.format.elements) if (element.usage == 4 && element.type == 5) color_at = element.offset;
     if (color_at < 0 || std::memcmp(draw.model, lamp.model, sizeof(draw.model))) continue;
     places_of(draw, color_at, [&](const Place& place, const uint8_t* color) {
+      for (int k = 0; k < 3; ++k) if (!(place.at[k] > low.at[k] - kLights && place.at[k] < high.at[k] + kLights)) return;
+      LitPoint& point = around.emplace_back();
+      for (int k = 0; k < 3; ++k) point.at[k] = place.at[k], point.normal[k] = place.normal[k], point.light[k] = std::pow(color[k] / 255.0f, 2.2f);
       for (int k = 0; k < 3; ++k) if (!(place.at[k] > low.at[k] - kReach && place.at[k] < high.at[k] + kReach)) return;
       for (const Place& part : parts) {
         float away = 0;
@@ -3161,7 +3177,10 @@ const std::array<float, 3>& Renderer::BakedAround(const CapturedFrame& frame, co
   if (count < 20 && ++baked_asked_[key] < 300) return kNone;
   if (count < 20) return baked_around_[key] = kNone;
   auto& found = baked_around_[key];
-  for (int k = 0; k < 3; ++k) found[k] = float(sum[k] / count);
+  for (int k = 0; k < 3; ++k) found.color[k] = float(sum[k] / count);
+  std::vector<std::array<float, 3>> mesh;
+  for (const Place& part : parts) mesh.push_back({part.at[0], part.at[1], part.at[2]});
+  found.bulbs = BulbsOf(mesh, around);
   return found;
 }
 
@@ -3249,10 +3268,9 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     hidden_lamps_.clear();
     room_light_ = room_light_there_ = {};
     lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
-    return;
   }
   const std::array<float, 3> camera = {world_from_view[12], world_from_view[13], world_from_view[14]};
-  if (frame.whole && !finding_lamps_.valid() && apart(camera, lamps_sought_at_) > kAgain) {
+  if (inside > 0 && frame.whole && !finding_lamps_.valid() && apart(camera, lamps_sought_at_) > kAgain) {
     lamps_sought_at_ = camera;
     std::vector<LitPoint> points;
     for (const CapturedDraw& draw : frame.draws) {
@@ -3307,7 +3325,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
       return FoundLamps{lamps, LeftBy(points, lamps, camera)};
     });
   }
-  if (hidden_lamps_.empty()) return;
+  if (hidden_lamps_.empty() && small_lamps_.empty()) return;
   if (panel_.vertex_data.empty()) {
     constexpr float kCorners[8][3] = {{1, 0, 0}, {0, 0, 1}, {-1, 0, 0}, {0, 0, -1}, {1.1f, 0.1f, 0}, {0, 0.1f, 1.1f}, {-1.1f, 0.1f, 0}, {0, 0.1f, -1.1f}};
     for (const auto& corner : kCorners) for (const float one : corner) {
@@ -3335,6 +3353,16 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     bulb_.vertex_count = 6;
     bulb_.index_count = 24;
   }
+  for (const SmallLamp& one : small_lamps_) {
+    const auto& at = one.lamp.at;
+    const float model_from_panel[16] = {kRadius, 0, 0, 0, 0, kRadius, 0, 0, 0, 0, kRadius, 0, at[0], at[1], at[2], 1};
+    float view_from_panel[16];
+    Multiply(model_from_panel, one.view_from_model, view_from_panel);
+    NativeShadows::Look look = {};
+    for (int k = 0; k < 3; ++k) look.glow[k] = kSmallPower * one.lamp.light[k] / (kRadius * kRadius);
+    shadows_.AddRigid(bulb_, view_from_panel, false, look);
+  }
+  small_lamps_.clear();
   for (const BakedLamp& lamp : hidden_lamps_) {
     const float world_from_panel[16] = {kRadius, 0, 0, 0, 0, kRadius, 0, 0, 0, 0, kRadius, 0, lamp.at[0], lamp.at[1], lamp.at[2], 1};
     float view_from_panel[16];
@@ -4554,7 +4582,7 @@ void Renderer::Render(CapturedFrame& frame) {
     // Not where they painted strongly coloured light around it: that is a lamp of that colour, as the red ones in Flynn's
     // cabin (0.58, 0.13, 0.18). Around the domes it is nearly grey.
     auto colors_around = [&] {
-      const auto& around = BakedAround(frame, draw);
+      const auto& around = BakedAround(frame, draw).color;
       return std::max({around[0], around[1], around[2]}) > 2 * std::min({around[0], around[1], around[2]});
     };
     const bool colored_lamp = constants.traced && !skinned && !colored && !house_lamp && strength > 0.7f && colors_around();
@@ -4568,14 +4596,14 @@ void Renderer::Render(CapturedFrame& frame) {
     // The ship of the opening film flies, so its cabin has a matrix of its own.
     const bool level_lamp = (level || colored_lamp) && !skinned && !constants.figure && !house_lamp && strength > 0.7f && painted && constants.traced;
     if (level_lamp) {
-      const auto& baked = BakedAround(frame, draw);
+      const auto& baked = BakedAround(frame, draw).color;
       // In the colour of its material: the gold ones of the last castle were white.
       float color[3];
       for (int k = 0; k < 3; ++k) color[k] = baked[k] * (pixel.tint < 0 ? 1 : constant(draw, pixel.tint * 4 + k));
       const float most = std::max({color[0], color[1], color[2], 1e-3f});
       for (int k = 0; k < 3; ++k) constants.glow_tint[k] = color[k] / most;
       constants.least_glow = 1;  // it does not light itself
-      if (colored_lamp) constants.glow_tint[3] = 0.6f;  // as bright as in the game: red only at its rim
+      if (colored_lamp) constants.glow_tint[3] = BakedAround(frame, draw).bulbs.empty() ? 0.6f : -1;  // as bright as in the game: red only at its rim
       constants.shiny = 0;  // its paint is that of the metal around it: the sun's glint made one of the cabin's three white
     }
     for (int i = 0; i < 2; ++i) {
@@ -4718,7 +4746,14 @@ void Renderer::Render(CapturedFrame& frame) {
       const float most = std::max({color[0], color[1], color[2]}) * 255;
       if (most < 52) for (float& one : look.glow) one = std::min(one, glow_strength * 0.09f) * std::min(linear(most / 19), 1.0f);
     }
-    if (level_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= kLampPower * constants.glow_tint[k];
+    if (const Baked* const baked = colored_lamp ? &BakedAround(frame, draw) : nullptr; baked && !baked->bulbs.empty()) {
+      for (const BakedLamp& bulb : baked->bulbs) {
+        SmallLamp& one = small_lamps_.emplace_back();
+        std::copy_n(constants.view_from_model, 16, one.view_from_model);
+        one.lamp = bulb;
+      }
+      std::fill_n(look.glow, 3, 0.0f);
+    } else if (level_lamp) for (int k = 0; k < 3; ++k) look.glow[k] *= kLampPower * constants.glow_tint[k];
     if (dome) for (int k = 0; k < 3; ++k) look.glow[k] = kDomePower * (pixel.tint < 0 ? 1 : 2 * constant(draw, pixel.tint * 4 + k));
     if (pool) {
       look.cut = 0.02f;

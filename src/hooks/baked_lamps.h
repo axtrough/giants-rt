@@ -233,6 +233,57 @@ inline std::vector<BakedLamp> FindBakedLamps(const std::vector<LitPoint>& points
   return others;
 }
 
+// The lamps of a glowing mesh, which can be several bulbs, each no bigger than a head: how strong its artists saw them, by the
+// light around. A bulb sits in a wall, which it would hardly light itself; they had their lamp in front of it. None if the mesh
+// has bigger ones. In the colour of all of them together.
+inline std::vector<BakedLamp> BulbsOf(const std::vector<std::array<float, 3>>& mesh, const std::vector<LitPoint>& points) {
+  constexpr float kSmall = 1, kApart = 1.5f, kNear = 3, kLights = 6, kBefore = 1;
+  constexpr size_t kMost = 12;
+  auto apart = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+  struct Bulb { std::array<float, 3> low, high; };
+  std::vector<Bulb> bulbs;
+  for (const auto& at : mesh) {
+    auto bulb = std::find_if(bulbs.begin(), bulbs.end(), [&](const Bulb& b) { return apart(at, {(b.low[0] + b.high[0]) / 2, (b.low[1] + b.high[1]) / 2, (b.low[2] + b.high[2]) / 2}) < kApart; });
+    if (bulb == bulbs.end()) {
+      if (bulbs.size() == kMost) return {};
+      bulbs.push_back({at, at});
+      continue;
+    }
+    for (int k = 0; k < 3; ++k) bulb->low[k] = std::min(bulb->low[k], at[k]), bulb->high[k] = std::max(bulb->high[k], at[k]);
+  }
+  std::vector<BakedLamp> lamps;
+  for (const Bulb& bulb : bulbs) {
+    BakedLamp lamp = {{}, {}, true};
+    std::array<float, 3> out = {};
+    for (int k = 0; k < 3; ++k) {
+      if (bulb.high[k] - bulb.low[k] > 2 * kSmall) return {};
+      lamp.at[k] = (bulb.low[k] + bulb.high[k]) / 2;
+    }
+    for (const LitPoint& point : points) if (apart(point.at, lamp.at) < kNear) for (int k = 0; k < 3; ++k) out[k] += point.normal[k] * (point.light[0] + point.light[1] + point.light[2]);
+    const float length = std::max(std::hypot(out[0], out[1], out[2]), 1e-6f);
+    for (int k = 0; k < 3; ++k) lamp.at[k] += kBefore * out[k] / length;
+    float given = 0;
+    for (const LitPoint& point : points) {
+      if (apart(point.at, lamp.at) > kLights) continue;
+      const float much = GivenBy(lamp.at, point, true);
+      for (int k = 0; k < 3; ++k) lamp.light[k] += much * point.light[k];
+      given += much * much;
+    }
+    if (given <= 0) return {};
+    for (float& one : lamp.light) one /= given;
+    lamps.push_back(lamp);
+  }
+  // Each of them took the light of its neighbours for its own.
+  float with = 0, all = 0;
+  for (const LitPoint& point : points) {
+    std::array<float, 3> sum = {};
+    for (const BakedLamp& lamp : lamps) if (apart(point.at, lamp.at) < kLights) for (int k = 0; k < 3; ++k) sum[k] += lamp.light[k] * GivenBy(lamp.at, point, true);
+    for (int k = 0; k < 3; ++k) with += sum[k] * point.light[k], all += sum[k] * sum[k];
+  }
+  if (all > 0) for (BakedLamp& lamp : lamps) for (float& one : lamp.light) one *= with / all;
+  return lamps;
+}
+
 // What walls and ceilings around there have beside the light of these lamps, on average: the room's own, as the blue of an
 // evening. Not the floor, which is under the lamps: what they fail to explain is most there. None where much of it is white-hot:
 // around fires in bowls the bowls and their curtains would be all of it, 0.29 of the points there against 0.01 elsewhere.
