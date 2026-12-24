@@ -325,6 +325,9 @@ float PastRelief(int layer, float2 uv, float2 dx, float2 dy) {
   if (pixels < 1) return 1;
   float wide, high;
   maps.GetDimensions(wide, high);
+  // Close up the heights are blocks many pixels wide, whose edges would throw a comb of shadows.
+  const float near = 1 - smoothstep(1, 2.5, 1 / max(min(length(float2(dx.x, dy.x)) * wide, length(float2(dx.y, dy.y)) * high), 1e-9));
+  if (near <= 0) return 1;
   const float level = max(log2(finest * max(wide, high)), 0), from = maps.SampleLevel(samplers[0], uv, level).r;
   const int steps = (int)clamp(ceil(pixels), 4, 16);
   float over = 0;
@@ -333,7 +336,7 @@ float PastRelief(int layer, float2 uv, float2 dx, float2 dy) {
     // The nearer what is in the way, the sharper its edge.
     over = max(over, (maps.SampleLevel(samplers[0], uv + across * up, level).r - from - up) / max(up, 0.05));
   }
-  return 1 - saturate(over * 3) * saturate(pixels - 1);
+  return 1 - saturate(over * 3) * saturate(pixels - 1) * near;
 }
 float3 Shown(float3 light) { return pow(max(light, 0), 1 / 2.2); }
 static float2 layer_uv[2];
