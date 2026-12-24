@@ -212,7 +212,7 @@ is how the RTV black characters were found (docs/STATUS.md, 2026-10-17).
 
 ## A release
 
-The README's download is `GiantsRT.zip` of the latest release, so every release needs a file with that name. It holds the code and
+The README sends people to the latest release for `GiantsRT.zip`, so every release needs a file with that name. It holds the code and
 `setup.bat`, never a built game:
 
     git archive --format=zip --prefix=GiantsRT/ -o out/GiantsRT.zip HEAD
