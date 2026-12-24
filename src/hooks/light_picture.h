@@ -27,8 +27,8 @@ struct PicturedCorner {
   float u, v;
 };
 
-// Points two units apart over a triangle, at least one, in its middle.
-inline void AddLitPoints(const LightPicture& picture, const std::array<PicturedCorner, 3>& corners, std::vector<LitPoint>& points) {
+// Points so far apart over a triangle, at least one, in its middle.
+inline void AddLitPoints(const LightPicture& picture, const std::array<PicturedCorner, 3>& corners, std::vector<LitPoint>& points, float apart = 2, int most = 7) {
   float longest = 0;
   for (int i = 0; i < 3; ++i) {
     const auto &a = corners[i].at, &b = corners[(i + 1) % 3].at;
@@ -36,7 +36,7 @@ inline void AddLitPoints(const LightPicture& picture, const std::array<PicturedC
   }
   if (picture.colors.empty() || !(longest < 1e4f)) return;
   // shortcut: at most 28 a triangle; more if a level has floors of triangles longer than 14 units.
-  const int parts = std::clamp(int(longest / 2), 1, 7);
+  const int parts = std::clamp(int(longest / apart), 1, most);
   for (int i = 0; i < parts; ++i) for (int j = 0; i + j < parts; ++j) {
     const float a = (i + 1 / 3.0f) / parts, b = (j + 1 / 3.0f) / parts, share[3] = {a, b, 1 - a - b};
     LitPoint point = {};

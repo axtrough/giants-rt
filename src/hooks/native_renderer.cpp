@@ -1636,6 +1636,7 @@ class Renderer {
     bool whole = false;            // fitted to all that is around them, not only to what was in the picture
   };
   const Baked& BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp);
+  void AddPicturePoints(const CapturedDraw& draw, const std::function<bool(const std::array<float, 3>&)>& close, std::vector<LitPoint>& points, float apart = 2, int most = 7);
   std::map<uint64_t, Baked> baked_around_;  // by the lamp's vertices
   std::map<uint64_t, int> baked_asked_;
   // The lamps a cave's artists lit it with, as rays need them: a small panel each, that no picture shows but mirrors, with a
@@ -3131,6 +3132,38 @@ const LightPicture* Renderer::LightPictureOf(const CapturedDraw& draw, const Sha
   return found == textures_.end() || found->second.light.colors.empty() ? nullptr : &found->second.light;
 }
 
+// The light on a mesh whose artists put it in a picture, of the triangles that are close. None if it has no such picture.
+void Renderer::AddPicturePoints(const CapturedDraw& draw, const std::function<bool(const std::array<float, 3>&)>& close, std::vector<LitPoint>& points,
+                                float apart, int most) {
+  int place_at = -1, normal_at = -1, second_at = -1;
+  for (const auto& element : draw.format.elements) {
+    if (element.usage == 0 && element.type == 2) place_at = element.offset;
+    if (element.usage == 1 && element.type == 0x28) normal_at = element.offset;
+    if (element.usage == 5 && element.usage_index == 1 && element.type == 0x2A) second_at = element.offset;
+  }
+  const size_t stride = draw.format.stride;
+  if (place_at < 0 || normal_at < 0 || second_at < 0 || !stride || draw.format.first_stream_stride) return;
+  const LightPicture* const picture = draw.primitive_type == 3 && (draw.depth_control & 6) == 6 ? LightPictureOf(draw, ShaderOf(draw.pixel_shader, kPixel, draw.booleans)) : nullptr;
+  const size_t end = std::min(size_t(draw.first_index) + draw.index_count, draw.index_data.size());
+  for (size_t i = draw.first_index; picture && i + 3 <= end; i += 3) {
+    std::array<PicturedCorner, 3> corners;
+    bool known = true;
+    for (int c = 0; c < 3 && known; ++c) {
+      const size_t at = draw.index_data[i + c] * stride;
+      known = at + stride <= draw.vertex_data.size();
+      if (!known) break;
+      const uint8_t* const vertex = &draw.vertex_data[at];
+      for (int k = 0; k < 3; ++k) corners[c].at[k] = std::bit_cast<float>(Load32(vertex + place_at + 4 * k));
+      const uint32_t packed = Load32(vertex + normal_at), half = Load32(vertex + second_at);
+      for (int k = 0; k < 3; ++k) corners[c].normal[k] = float(int32_t(packed << (22 - 10 * k)) >> 22) / 511;
+      corners[c].u = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(half >> 16));
+      corners[c].v = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(half));
+      known = close(corners[c].at);
+    }
+    if (known) AddLitPoints(*picture, corners, points, apart, most);
+  }
+}
+
 const Renderer::Baked& Renderer::BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp) {
   static constexpr Baked kNone = {{1, 1, 1}};
   struct Place { float at[3]; std::array<float, 3> normal; };
@@ -3168,7 +3201,23 @@ const Renderer::Baked& Renderer::BakedAround(const CapturedFrame& frame, const C
   for (const CapturedDraw& draw : frame.draws) {
     int color_at = -1;
     for (const auto& element : draw.format.elements) if (element.usage == 4 && element.type == 5) color_at = element.offset;
-    if (color_at < 0 || std::memcmp(draw.model, lamp.model, sizeof(draw.model))) continue;
+    if (std::memcmp(draw.model, lamp.model, sizeof(draw.model))) continue;
+    if (color_at < 0) {  // a wall whose light is in a picture, as behind the green lamp of the room with the lock
+      auto within = [&](const std::array<float, 3>& at, float reach) {
+        for (int k = 0; k < 3; ++k) if (!(at[k] > low.at[k] - reach && at[k] < high.at[k] + reach)) return false;
+        return true;
+      };
+      std::vector<LitPoint> pictured;
+      AddPicturePoints(draw, [&](const std::array<float, 3>& at) { return within(at, 4 * kLights); }, pictured, 0.3f, 40);
+      for (const LitPoint& point : pictured) {
+        if (!within(point.at, kLights)) continue;
+        around.push_back(point);
+        if (!within(point.at, kReach)) continue;
+        for (int k = 0; k < 3; ++k) sum[k] += std::pow(point.light[k], 1 / 2.2f);
+        ++count;
+      }
+      continue;
+    }
     places_of(draw, color_at, [&](const Place& place, const uint8_t* color) {
       for (int k = 0; k < 3; ++k) if (!(place.at[k] > low.at[k] - kLights && place.at[k] < high.at[k] + kLights)) return;
       LitPoint& point = around.emplace_back();
@@ -3310,25 +3359,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
       Multiply(draw.model, draw.view, view_from_model);
       if (std::memcmp(view_from_model, view_from_world, sizeof(view_from_model))) continue;
       if (color_at < 0) {  // a floor whose light is in a picture
-        const LightPicture* const picture = draw.primitive_type == 3 && (draw.depth_control & 6) == 6 ? LightPictureOf(draw, ShaderOf(draw.pixel_shader, kPixel, draw.booleans)) : nullptr;
-        const size_t end = std::min(size_t(draw.first_index) + draw.index_count, draw.index_data.size());
-        for (size_t i = draw.first_index; picture && i + 3 <= end; i += 3) {
-          std::array<PicturedCorner, 3> corners;
-          bool known = true;
-          for (int c = 0; c < 3 && known; ++c) {
-            const size_t at = draw.index_data[i + c] * stride;
-            known = at + stride <= draw.vertex_data.size();
-            if (!known) break;
-            const uint8_t* const vertex = &draw.vertex_data[at];
-            for (int k = 0; k < 3; ++k) corners[c].at[k] = std::bit_cast<float>(Load32(vertex + place_at + 4 * k));
-            const uint32_t packed = Load32(vertex + normal_at), half = Load32(vertex + second_at);
-            for (int k = 0; k < 3; ++k) corners[c].normal[k] = float(int32_t(packed << (22 - 10 * k)) >> 22) / 511;
-            corners[c].u = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(half >> 16));
-            corners[c].v = DirectX::PackedVector::XMConvertHalfToFloat(uint16_t(half));
-            known = apart(corners[c].at, camera) < kAround;
-          }
-          if (known) AddLitPoints(*picture, corners, points);
-        }
+        AddPicturePoints(draw, [&](const std::array<float, 3>& at) { return apart(at, camera) < kAround; }, points);
         continue;
       }
       for (size_t at = 0; at + stride <= draw.vertex_data.size(); at += stride) {

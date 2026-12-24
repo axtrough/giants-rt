@@ -1436,3 +1436,6 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
   original has 52). Its floor has its light in a picture alone, its vertices are all half grey: the rule for snow and steel
   leaves those now. The rule for caverns takes the ground's paint only up to twice what the lamps leave. Checked on 36 saved
   scenes, old light against new: only the balloon level differs, which was to get more sun. Seen in the game.
+- **The green lamp by the lock lights its wall**, as a real lamp: the light its artists painted around it is in a picture, and
+  the finder of such lamps read vertices only. Softer than the painted spot. Seen in the game; 22 other saved scenes unchanged.
+  Still different there: the floor is brighter than the original (66 against 52), and the blue and red dots on the panels are dull.
