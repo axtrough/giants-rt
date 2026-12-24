@@ -36,9 +36,9 @@ settings (native resolution, HD textures, four rays per pixel).
 
 ## Download and play
 
-**[Download Giants RT (ZIP)](https://github.com/axtrough/giants-rt/archive/refs/heads/main.zip)**
+**[Download the latest release (GiantsRT.zip)](https://github.com/axtrough/giants-rt/releases/latest/download/GiantsRT.zip)**
 
-1. **Unpack the ZIP** into a short path, such as `C:\giants`.
+1. **Unpack the ZIP** into a short path, such as `C:\`.
 2. **Drag your disc onto `setup.bat`**: the `.iso` file, or the folder with the disc's files.
    It installs what is missing and builds the game. Answer its questions at the start, then leave it alone.
 3. **Open `play.bat`.** F4 is the settings, F6 puts figures on the portal; no real portal needed.

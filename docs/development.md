@@ -209,3 +209,13 @@ is how the RTV black characters were found (docs/STATUS.md, 2026-10-17).
 - **The game refuses to start because of the XEX check:** expected until Phase 1 records the
   real hash; after that it means the dump is a different version.
 - **Paths too long:** turn on Windows long paths and `git config --global core.longpaths true`.
+
+## A release
+
+The README's download is `GiantsRT.zip` of the latest release, so every release needs a file with that name. It holds the code and
+`setup.bat`, never a built game:
+
+    git archive --format=zip --prefix=GiantsRT/ -o out/GiantsRT.zip HEAD
+    gh release create v0.2.0 out/GiantsRT.zip -R axtrough/giants-rt --target main --title "Giants RT 0.2.0" --notes "..."
+
+`setup.bat` turns the unpacked folder into a clone of `main`, so what is on `main` has to build.
