@@ -127,6 +127,12 @@ void Mark(ImDrawList* dl, ImVec2 c, float r) {
     dl->PathArcTo(c, r * 0.84f, angle - kPi * 0.1f, angle + kPi * 0.1f, 6);
     dl->PathStroke(ColourOf(kAround[i]), 0, r * 0.32f);
   }
+  // Out of the gem to the right the eight colours, into it from the lower left the ray, between two stones.
+  for (int i = 0; i < 8; ++i) {
+    const float angle = kPi * (float(i) - 4.0f) / 25.0f;
+    dl->AddTriangleFilled(c, At(c, r * 0.63f, angle), At(c, r * 0.63f, angle + kPi / 25.0f), ColourOf(kAround[i]));
+  }
+  dl->AddLine(At(c, r * 1.05f, kPi * 0.875f), c, IM_COL32_WHITE, r * 0.1f);
   Diamond(dl, c, r * 0.27f, r * 0.47f, IM_COL32_WHITE);
 }
 
