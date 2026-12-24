@@ -32,7 +32,7 @@ float LoadFloat(uint8_t* base, uint32_t address) { return rex::memory::load_and_
 // Objects begin with the address of their class's functions, which are in the executable. Some that are drawn have no
 // kAttachedTo and a number there: 32.0 taken for an address ended the game (2026-12-24).
 bool IsObject(uint8_t* base, uint32_t address) {
-  if (address < 0x80000000 || address >= 0xC0000000 || address % 4 || !script::Readable(base, address, kAttachedTo + 4)) return false;
+  if (address < 0x80000000 || address >= 0xC0000000 || address % 4 || !giantsrecomp::script::Readable(base, address, kAttachedTo + 4)) return false;
   const uint32_t functions = Load32(base, address);
   return functions >= 0x82000000 && functions < 0x82800000;
 }
