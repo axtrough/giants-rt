@@ -1186,6 +1186,25 @@ above and docs/roadmap.md.
 - **Open:** surfaces jitter with the shield up. After the native renderer is switched off, parts of the emulated picture can be
   old or missing: what the game draws only once is skipped while the other renderer shows.
 
+## 2026-12-24: saves of the whole game, steadier motion, the lock game's room
+
+- **Saves of the whole running game** (F5, F9, L for the list, autosaves). Seen live: 60 loads in a row, twice; 20 saves and 10 loads
+  while running and attacking and in the fairy's shop; 17 loads that alternated between two figures and places after a restart, without
+  sound errors; the menu's "New save", a load from it and one from the title. An autosave came after a minute with the timer at 1.
+- **Not checked:** two players, the German texts, hours of play, a load from one level into another with the disc's own files, a save
+  in a film.
+- **Steadier motion:** Anti-Lag 2 bunched the game's steps up. The game waits for the card itself now: the spread of the steps went
+  from 6.6 to 0.8 ms, the delay from 27 to 17 ms. What a script turns, as the hologram ship, turns 9 degrees a second at 30, 60 and 210
+  pictures a second.
+- **Seen live beside the original:** the lock game (no crash in several visits; shadows inside the lock), the round room around it with its
+  red, green and yellow lamps back, the deck in flight, the red room without lamps going out, Flynn's cabin, and in Junkyard Isles the
+  meadow, the cave, the place of an earlier crash and the ground around the big barrel.
+- **Seen live:** no comb of shadows on beams and barrels close to the camera any more.
+- **Speed at 1440p** in those places: 98 to 141 pictures a second. Every 8 seconds the whole level is looked over, which makes one picture
+  about 6 ms longer.
+- **Different from the original:** the small blue and red dots on the panels of the round room are dull; the wall by the cabin's candles is
+  dimmer.
+
 ## 2026-12-23: own look, rooms lit by their lamps, save anywhere
 
 - **Seen live (log 198), confirmed by the player:** no more freezes, no jitter, Ninjini's change without black, Cali, the NPC in the

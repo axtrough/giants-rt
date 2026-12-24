@@ -9,8 +9,11 @@ the game runs in.
 | What | Controller | Keyboard | Setting |
 |---|---|---|---|
 | Portal menu: put Skylanders, sidekicks and items on the portal | Guide (Xbox), Back + Start, hold Back | F6 | `portal_menu_open_buttons`, `bind_portal_menu` |
-| Portal overview: what is on the portal, taken off one by one (the item too) without lifting the Skylander | Back + Y | F5 | `portal_item_off_buttons`, `bind_portal_item_off` |
+| Portal overview: what is on the portal, taken off one by one (the item too) without lifting the Skylander | Back + Y | V | `portal_item_off_buttons`, `bind_portal_item_off` |
 | Player menu: which controller is which player | L3 + R3, or F4 > Portal > "Open the player menu" | C | `player_menu_buttons`, `bind_player_menu` |
+| Save the whole game / load the last save | F4 > Game > Saves | F5 / F9 | |
+| Saves, with pictures | F4 > Game > Saves | L | `autosave_minutes` |
+| Mark a place / go back to it | | K / J | |
 | Settings menu | Back + RB | F4 | `settings_menu_buttons`, `bind_settings_menu` |
 | Achievements | F4 > Game > Achievements | F11 | `bind_achievements` |
 | Quit or restart the game (both ask first, "No" chosen) | F4 > Game > "Quit the game" / "Restart the game" | Alt+F4 | |
@@ -19,6 +22,15 @@ the game runs in.
 
 Button entries are comma-separated: a button (`guide`, `back`, `start`, `a`, `b`, `x`, `y`, `lb`,
 `rb`, `ls`, `rs`, `up`, `down`, `left`, `right`), a chord joined with `+`, or `hold_<button>`.
+
+## Saves
+
+F5 saves the whole running game: where everyone stands, their health, the enemies, what is open, the sound. F9 loads the last one, also from
+the title after a restart. L shows all of them with pictures: load, delete (asked first) or make a new one. The game saves by itself in each
+new level and every `autosave_minutes` (5; 0 is never), once the player stands still. They lie in `saves` beside the figures and settings.
+
+Loading also puts the figure's gold and level back to those of the save. The figure files from before are kept in
+`saves/before_loading`. The game's own saves are left alone. How it works: [save_state.cpp](../src/hooks/save_state.cpp).
 
 ## Portal menu
 

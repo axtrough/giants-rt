@@ -619,8 +619,21 @@ light sank for seconds, and the bound with it (a floor in the cave from 57 to 40
 what it gives above the usual light adds to a figure, and at most doubles the game's own. The same goes for what its metal
 mirrors. Without it, coins beside a cave's lamp were white.
 
+Small coloured lamps on a wall (the red, green and yellow ones around the lock game) are glowing meshes too small for the rays to find
+often enough: their light was lost and the room was grey. `BulbsOf` splits such a mesh into its bulbs and fits how strong each is to the
+light the artists painted within 6 units of it. Each becomes a small glowing ball one unit in front of the wall (`small_lamps_`), at
+0.7 of that power because the room throws light back as well. 26 other saved scenes stayed as they were.
+Still missing there: the small blue and red dots on the wooden panels, which are bright in the original.
+
 A jump pad has two paints, and the second one shines by itself: its maps are of kind 8 (SHINES), the shader gets `cracks = -1`,
 and the light it gives is the average colour of that paint.
+
+## The sun in the relief, close up
+
+`PastRelief` lets the height maps throw shadows on themselves. Close to the camera one of their texels covers several pixels, and its
+edges threw a comb of short shadows over beams and barrels. Smoother heights between the texels did not help. The shadow now fades
+while a texel grows from 1 to 2.5 pixels, measured between the texture's own rows and columns: by the pixel's smaller step alone, a
+paint that is stretched along a beam was missed.
 
 ## The colour of a level's light
 
