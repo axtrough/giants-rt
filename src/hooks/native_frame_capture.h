@@ -11,8 +11,11 @@
 #include <cstdint>
 #include <condition_variable>
 #include <mutex>
+#include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "later_copies.h"
 
 namespace native_capture {
 
@@ -168,6 +171,12 @@ class FrameCapture {
 
   std::vector<CapturedDraw> spare_;  // game thread
   double copying_ms_ = 0;            // of this frame (game thread)
+  // Copies a block of the game's meshes, the big ones that lay there in the frame before too on another thread: the level's
+  // stay as they are, and the console's GPU read them later than this as well.
+  void CopyMesh(void* to, uint32_t address, size_t bytes, bool swapped);
+  LaterCopies& later_ = *new LaterCopies;       // its thread never ends
+  std::vector<LaterCopies::Copy> pending_copies_;  // those of pending_, once it is in the frame: what is dropped frees its memory
+  std::unordered_set<uint64_t> meshes_, old_meshes_;  // the big blocks of this frame and of the last, by address and size
   CapturedDraw pending_;  // the geometry whose D3D draw comes next (game thread)
   bool has_pending_ = false;
   CapturedDraw* last_ = nullptr;  // the last captured draw, for its vertex shader (game thread)

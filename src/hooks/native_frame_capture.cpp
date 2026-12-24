@@ -113,18 +113,6 @@ VertexFormat DecodeVertexFormat(uint32_t format_guest) {
   return fmt;
 }
 
-// Copy big-endian 16-bit indices to little-endian.
-void CopyIndexData(uint32_t data_guest, uint32_t count, std::vector<uint16_t>& out) {
-  if (!ValidGuest(data_guest) || !count) return;
-  out.resize(count);
-  const uint8_t* src = GuestBase() + data_guest;
-  for (uint32_t i = 0; i < count; ++i) {
-    uint16_t val;
-    std::memcpy(&val, src + i * 2, 2);
-    out[i] = _byteswap_ushort(val);
-  }
-}
-
 // The microcode at a physical address, big-endian.
 void CopyShader(uint32_t physical, uint32_t bytes, std::vector<uint32_t>& out) {
   out.clear();
@@ -150,15 +138,13 @@ CapturedDraw FrameCapture::Spare() {
   CapturedDraw draw = {};
   if (spare_.empty()) return draw;
   CapturedDraw& old = spare_.back();
-  draw.vertex_data.swap(old.vertex_data);
+  draw.vertex_data.swap(old.vertex_data);  // with what is in it: emptied, it would be filled with zeros first
   draw.index_data.swap(old.index_data);
   draw.constants.swap(old.constants);
   draw.fetch_constants.swap(old.fetch_constants);
   draw.vertex_shader.swap(old.vertex_shader);
   draw.pixel_shader.swap(old.pixel_shader);
   spare_.pop_back();
-  draw.vertex_data.clear();
-  draw.index_data.clear();
   draw.vertex_shader.clear();
   draw.pixel_shader.clear();
   return draw;  // the constants are overwritten whole
@@ -171,8 +157,19 @@ struct Timed {
   ~Timed() { sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); }
 };
 
+void FrameCapture::CopyMesh(void* to, uint32_t address, size_t bytes, bool swapped) {
+  const LaterCopies::Copy copy = {to, GuestBase() + address, bytes, swapped};
+  if (bytes >= 4096) {
+    const uint64_t block = uint64_t(address) << 32 | uint32_t(bytes);
+    meshes_.insert(block);
+    if (old_meshes_.contains(block)) return pending_copies_.push_back(copy);
+  }
+  LaterCopies::Make(copy);
+}
+
 void FrameCapture::CaptureGeometryDraw(uint32_t attr_guest, uint32_t ctx_guest) {
   has_pending_ = false;
+  pending_copies_.clear();
   if (!Enabled()) return;
   Timed timed{copying_ms_};
 
@@ -207,18 +204,23 @@ void FrameCapture::CaptureGeometryDraw(uint32_t attr_guest, uint32_t ctx_guest) 
 
   const uint32_t vertex_bytes = ReadU32(data_block) & 0x0FFFFFFFu;
   if (!ValidGuest(vertex_data_guest) || vertex_bytes < size_t(vertex_count) * draw.format.stride) return;
-  const uint8_t* vertices = GuestBase() + vertex_data_guest;
-  draw.vertex_data.assign(vertices, vertices + vertex_bytes);
+  draw.vertex_data.resize(vertex_bytes);
+  CopyMesh(draw.vertex_data.data(), vertex_data_guest, vertex_bytes, false);
 
   // Index array.
+  uint32_t indices = 0;
   if (ValidGuest(index_array)) {
     uint32_t index_count = ReadU32(index_array + 8);
     uint32_t idx_block = ReadU32(index_array + 20);
     if (ValidGuest(idx_block)) {
       uint32_t index_data_guest = ReadU32(idx_block + 4);
-      CopyIndexData(index_data_guest, index_count, draw.index_data);
+      if (ValidGuest(index_data_guest)) {
+        draw.index_data.resize(indices = index_count);
+        CopyMesh(draw.index_data.data(), index_data_guest, size_t(index_count) * 2, true);
+      }
     }
   }
+  if (!indices) draw.index_data.clear();
 
   // Matrices from visual context: +736 + 64 * type.
   ReadMatrix(ctx_guest + 736 + 64 * 0, draw.projection);
@@ -316,6 +318,8 @@ void FrameCapture::CaptureDeviceDraw(uint32_t device, uint32_t first_index, uint
   pending_.first_index = first_index;
   pending_.index_count = index_count;
   last_vertex_shader_ = ReadDevice(device, pending_);
+  for (const auto& copy : pending_copies_) later_.Add(copy);
+  pending_copies_.clear();
   std::lock_guard lock(mutex_);
   building_.draws.push_back(std::move(pending_));
   last_ = &building_.draws.back();
@@ -331,12 +335,15 @@ void FrameCapture::CapturePass(uint32_t device, uint32_t type, uint32_t first_ve
   draw.first_index = first_vertex;
   draw.vertex_count = vertex_count;
   last_vertex_shader_ = ReadDevice(device, draw);
+  draw.index_data.clear();
   // Vertex stream 0 is the last fetch constant: a physical address, then its size in words from bit 2.
   const uint32_t address = _byteswap_ulong(draw.fetch_constants[190]) & 0x1FFFFFFC;
   const uint32_t bytes = _byteswap_ulong(draw.fetch_constants[191]) & 0x03FFFFFC;
   if (bytes <= 0x100000 && address + bytes <= 0x20000000u) {
     const uint8_t* from = rex::system::kernel_state()->memory()->physical_membase() + address;
     draw.vertex_data.assign(from, from + bytes);
+  } else {
+    draw.vertex_data.clear();
   }
   std::lock_guard lock(mutex_);
   draw.primitive_count = uint32_t(building_.draws.size());
@@ -356,6 +363,12 @@ bool FrameCapture::WantsWhole(bool perspective) {
 }
 
 void FrameCapture::EndFrame() {
+  {
+    Timed timed{copying_ms_};
+    later_.Finish();
+    std::swap(meshes_, old_meshes_);
+    meshes_.clear();
+  }
   if (const bool wanted = REXCVAR_GET(native_capture) || REXCVAR_GET(native_renderer); wanted != enabled) {
     enabled = wanted;
     std::lock_guard lock(mutex_);
