@@ -1465,3 +1465,8 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
 - **`setup.bat` for people without git:** it installs missing tools with winget, opens the Developer Mode page, asks everything first, makes
   the unpacked ZIP a git folder, and offers DLSS on NVIDIA cards (files checked to be the ones built with). The installs themselves
   were only tried with a stand-in for winget, since this PC has all of them.
+- **HD textures for everyone:** `hd_textures.bat` (`tools/hd_textures.ps1`, `tools/texture_pack/whole_game.py`) unpacks the disc, makes material
+  maps and textures the quick way (PBRify V3 alone); setup offers it. Level 214, 886 textures, RX 9070 XT: 232 s, against 814 s with V4;
+  in a scene of Level 213 the two can hardly be told apart. From a fresh copy, stopped once and gone on: 711 textures, loaded by the game. The whole
+  game was only unpacked (596 files, 102 s, 3.4 GB), not made; no other card was tried. The interface's pictures stay the game's own.
+- **Release 0.1.0**, then 0.1.1 with the HD textures in setup. The networks are in the release `networks-1`.
