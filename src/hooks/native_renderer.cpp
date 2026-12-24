@@ -4092,8 +4092,9 @@ void Renderer::Render(CapturedFrame& frame) {
   if (inside > 0 && !closed && !hidden_lamps_.empty()) {
     auto brightness = [](const auto& color) { return 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2]; };
     const float sky = brightness(sky_light), room = brightness(room_light_);
-    // Without a roof it comes from above, and what faces up has it all: as much as the ground was painted with.
-    const float all = std::lerp(std::max(room, painted_ground / std::pow(2.0f, 2.2f)), room, covered_);
+    // Without a roof it comes from above, and what faces up has it all: as much as the ground was painted with. Not
+    // where that is far more than the lamps leave: then it is their light, as on the floor of the room with the lock.
+    const float all = std::lerp(std::clamp(painted_ground / std::pow(2.0f, 2.2f), room, 2 * room), room, covered_);
     const float much = std::clamp((all / std::max(sky, 1e-4f) - 1) / 0.5f, 0.0f, 1.0f) * inside;
     for (int k = 0; k < 3; ++k) sky_light[k] = std::lerp(sky_light[k], room_light_[k] / std::max(room, 1e-4f) * std::min(all, std::lerp(12.0f, 2.0f, covered_) * sky), much);
   }
@@ -4612,8 +4613,12 @@ void Renderer::Render(CapturedFrame& frame) {
       // Some have light in their vertices too, and that picture whole where it is light: half of it made snow asphalt.
       // Half of it where two layers of paint are multiplied, whose constant comes just before: both have the light of the
       // vertices in them, and what lies in the shade is dark twice. White snow burnt out.
+      // And where all vertices are half grey: they say nothing, the light is in the picture alone. The room with the lock
+      // had its floor twice as bright.
+      const auto mean = MeanColor(draw);
+      const bool plain = std::all_of(mean.begin(), mean.begin() + 3, [](float one) { return std::fabs(one - 0.5f) < 0.005f; });
       const bool twice = colored && pixel.textures & 2 && pixel.second > 0 && constant(draw, (pixel.second - 1) * 4 + 2) == 1 && MeanColor(draw)[1] < 0.5f;
-      constants.textures[2][0] = colored && !twice ? kWhiteSlot : kNoShadowSlot;
+      constants.textures[2][0] = colored && !twice && !plain ? kWhiteSlot : kNoShadowSlot;
       constants.traced = 1;
     }
     const Maps* const own_light = lights.found && !skinned && !glow && !over && contents[0] && MapsOf(contents[0]).own_light[0] > 0 ? &MapsOf(contents[0]) : nullptr;

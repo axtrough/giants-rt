@@ -1432,3 +1432,7 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
   light: it is painted into the vertices and no lamp is there to be seen. In 207 an urn with a gold rim is green, for only
   the blue light of its own dome falls on it.
 - The window keeps our icon and is called Giants RT.
+- **Broken and mended the same day:** the room with the lock had its floor twice as bright (143 of 255 instead of 66, the
+  original has 52). Its floor has its light in a picture alone, its vertices are all half grey: the rule for snow and steel
+  leaves those now. The rule for caverns takes the ground's paint only up to twice what the lamps leave. Checked on 36 saved
+  scenes, old light against new: only the balloon level differs, which was to get more sun. Seen in the game.
