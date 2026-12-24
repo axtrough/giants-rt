@@ -1414,7 +1414,8 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
 | 003 Catapult | grey snow | 0.10 | light in a picture *and* in the vertices: we put half grey for the picture |
 | 200 | 0.67 | 0.18 | sun half as strong as the artists' sunlit ground |
 | 203 The Machine | 0.75 | 0.22 | the same picture; deck 3 to 4 times too dark |
-| 207 Arkus Adventure | 0.82 | 0.62 | a sheet of water drawn over the floor before it; still darker than the original |
+| 207 Arkus Adventure | 0.82 | 0.31 | a sheet of water drawn over the floor before it; one lamp found in the cavern took its other light |
+| 212 Defend the Ship | 0.61 | 0.32 | clouds far away lit by us, and black for it |
 | 211 Final Level | 0.31 | 0.08 | crystals white: their colour is in the vertices |
 | Hub 2, stage 2 | 1.17 | 0.20 | no sky at night: taken for a cavern without a sun |
 
@@ -1425,8 +1426,9 @@ in stops over the brightness of the whole picture (saved scenes of the same tour
   saved scene.
 - **Glowing things have the colour of their vertices**, in the picture and in their light.
 - Behind a level without a sky it is black, not dark grey.
-- Seen in the game: 003, 203, 207, 209, 211 and the deck at night. The correction for snow that burnt out in 003 and the
-  last form of the silhouette rule were checked on saved scenes only.
-- Known: 213 has a wall in the sun that the artists left in the shade (1.2 stops brighter), 212 lacks the red light of
-  its lamps on the deck, in 207 an urn with a gold rim is green.
+- Seen in the game: 003, 201, 203, 207, 209, 211, 212 and the deck at night. The last form of the silhouette rule was
+  checked on saved scenes only.
+- Known: 213 has a wall in the sun that the artists left in the shade (1.2 stops brighter). In 212 the deck has no red
+  light: it is painted into the vertices and no lamp is there to be seen. In 207 an urn with a gold rim is green, for only
+  the blue light of its own dome falls on it.
 - The window keeps our icon and is called Giants RT.

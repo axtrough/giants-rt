@@ -4088,12 +4088,12 @@ void Renderer::Render(CapturedFrame& frame) {
   }
   // A room whose artists gave its walls more light than that, beside the lamps', has that instead: the blue of an evening on
   // Flynn's ship, where the lamp shines on the floor alone and the walls were black. At most twice as bright, or it is no
-  // longer the lamps that light it.
+  // longer the lamps that light it; in a cavern without a roof six times, one lamp of its many had made it dark.
   if (inside > 0 && !closed && !hidden_lamps_.empty()) {
     auto brightness = [](const auto& color) { return 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2]; };
     const float sky = brightness(sky_light), room = brightness(room_light_);
     const float much = std::clamp((room / std::max(sky, 1e-4f) - 1) / 0.5f, 0.0f, 1.0f) * inside;
-    for (int k = 0; k < 3; ++k) sky_light[k] = std::lerp(sky_light[k], room_light_[k] * std::min(1.0f, 2 * sky / std::max(room, 1e-4f)), much);
+    for (int k = 0; k < 3; ++k) sky_light[k] = std::lerp(sky_light[k], room_light_[k] * std::min(1.0f, std::lerp(6.0f, 2.0f, covered_) * sky / std::max(room, 1e-4f)), much);
   }
   // Those lamps are made for the characters, and some levels' are green where the level is blue. The sun has the colour the
   // artists gave the level then, and the light from all around has half of its shade's; what that gains the sun loses.
@@ -4545,9 +4545,9 @@ void Renderer::Render(CapturedFrame& frame) {
     if (lights.found && !glow && !over) {
       set_light(constants);
       // Not on what adds or multiplies light, nor on what glows (neither lights nor baked light), nor on the
-      // sky, which is a light itself.
+      // sky, which is a light itself. Clouds far away have the colour of their night: lit they were black.
       if (draw.depth_offset <= kSkyDepth && (opaque || (blend & 0x1FFF) == 0x0706) &&
-          (pixel.lights >= 0 || (colored && !BrightColors(draw))) && (!portal || solid)) {
+          (pixel.lights >= 0 || (colored && !BrightColors(draw) && (opaque || draw.depth_offset <= 0.98f))) && (!portal || solid)) {
         constants.traced = 1;
         if (!opaque || !solid) set_depth(constants);
         if (cloud) constants.kind = 8;  // lit as the air it hangs in
