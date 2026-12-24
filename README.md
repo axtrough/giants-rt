@@ -32,27 +32,42 @@ the game's models, textures and lights: the eyes glow, the gem lights the grass,
 Click a picture for its full 2560x1440. They are moments saved while playing, drawn again by the renderer at its best
 settings (native resolution, HD textures, four rays per pixel).
 
-**Work in progress.** You bring your own disc: nothing of the game is in here, and none of it can be asked for here.
+**Work in progress.** You bring your own disc: nothing of the game is in here, and none of it can be asked for here. [Download and play](#download-and-play)
 
-## Play it
+## Download and play
 
-There is no download: your PC builds the game from your own disc. You need
+**[Download Giants RT (ZIP)](https://github.com/axtrough/giants-rt/archive/refs/heads/main.zip)**
 
-- Windows 10 or 11 and about 30 GB of free space while it builds
-- a graphics card with DirectX 12 ray tracing. Made and tested on a Radeon RX 9070 XT; NVIDIA and Intel cards have not been tried yet
-- your own **Xbox 360 disc** of the game, European or North American, as an ISO or a folder. `setup.bat` checks that it fits; the Wii, PS3 and
-  other versions are different programs and do not work
+1. **Unpack the ZIP** into a short path, such as `C:\giants`.
+2. **Drag your disc onto `setup.bat`**: the `.iso` file, or the folder with the disc's files.
+   It installs what is missing and builds the game. Answer its questions at the start, then leave it alone.
+3. **Open `play.bat`.** F4 is the settings, F6 puts figures on the portal; no real portal needed.
 
-1. Get the code into a short path, such as `C:\giants`:
+If setup stops, open `setup.bat` again: it goes on where it was.
 
-   ```
-   git clone https://github.com/axtrough/giants-rt.git C:\giants
-   ```
-2. Drop your disc (the `.iso`, or its folder) on **`setup.bat`**. It tells you which tools are missing and how to install them,
-   gets the libraries, checks the disc and builds the game. The first time took 6 minutes on a fast PC, longer on others; stopped in between, just run it again.
-3. Start **`play.bat`**.
+### What you need
 
-To update: `git pull`, then `setup.bat` again.
+| | |
+|---|---|
+| The game | your own **Xbox 360 disc** of Skylanders: Giants, European or North American, as an ISO or a folder. Wii, PS3 and other versions are different programs and do not work |
+| Windows | 10 or 11, with about 30 GB free while it builds |
+| Graphics card | DirectX 12 ray tracing. Made and tested on a Radeon RX 9070 XT; NVIDIA and Intel cards have not been tried yet |
+
+### What setup gets for you
+
+You do not have to download any of this yourself. Setup asks before it installs, and skips what you already have.
+
+| | |
+|---|---|
+| Build tools, all free | Visual Studio Build Tools (C++), Git, CMake, Ninja, LLVM, Python |
+| Libraries | the recompiler and the portal, from GitHub |
+| AMD FSR (97 MB, optional) | smoother edges and calmer light |
+| One Windows setting | Developer Mode: setup opens the page, you turn it on |
+
+**Why is there no finished game to download?** The built game contains Activision's code. So your PC builds it from your own disc,
+which took 6 minutes on a fast PC once the tools were there, and longer on others.
+
+**Updating:** open a terminal in the folder, type `git pull`, then open `setup.bat` again.
 
 ## Keys
 
