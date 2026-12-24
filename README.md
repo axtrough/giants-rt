@@ -21,12 +21,15 @@ the game's models, textures and lights: the eyes glow, the gem lights the grass,
 
 | | |
 |---|---|
-| ![Prism Break's crystal lights the cave around it](.github/images/cave.jpg) | ![The glass domes and waterfalls of Arkus are its lamps](.github/images/arkus.jpg) |
-| ![Thumpback at the carnival at night](.github/images/carnival.jpg) | ![Lava and crystals light the rock](.github/images/lava.jpg) |
-| ![Ninjini on the castle island](.github/images/castle.jpg) | ![A jump pad lights the rock and grass around it](.github/images/pad.jpg) |
-| ![Shadows and metal in the evening sun](.github/images/planks.jpg) | ![The settings menu](.github/images/menu.jpg) |
+| ![Hot Head's fire on the snow](.github/images/hot-head.jpg) | ![Eye-Brawl on the docks by torchlight](.github/images/eye-brawl.jpg) |
+| ![Crusher's crystals above the clouds](.github/images/crusher.jpg) | ![Lightning Rod's sparks light a dark hall](.github/images/lightning-rod.jpg) |
+| ![Bouncer under a green sky](.github/images/bouncer.jpg) | ![Swarm before the castle](.github/images/swarm.jpg) |
+| ![Spyro in the hall of the winged gates](.github/images/spyro.jpg) | ![Pop Fizz in the evening snow](.github/images/pop-fizz.jpg) |
+| ![Prism Break's crystal lights the cave around it](.github/images/cave.jpg) | ![Thumpback at the carnival at night](.github/images/carnival.jpg) |
+| ![Lava and crystals light the rock](.github/images/lava.jpg) | ![Lanterns over the graveyard](.github/images/graveyard.jpg) |
+| ![Ninjini on the castle island](.github/images/castle.jpg) | ![The settings menu](.github/images/menu.jpg) |
 
-Click a picture for its full 2560x1440. They are moments saved while playing, drawn again by the current renderer at its best
+Click a picture for its full 2560x1440. They are moments saved while playing, drawn again by the renderer at its best
 settings (native resolution, HD textures, four rays per pixel).
 
 **Work in progress.** You bring your own disc: nothing of the game is in here, and none of it can be asked for here.
