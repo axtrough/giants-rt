@@ -1,4 +1,5 @@
 # Makes HD textures and material maps out of the disc that setup.bat unpacked. Usage: hd_textures.bat [level ...]
+param([Parameter(ValueFromRemainingArguments)][string[]]$Levels)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 
@@ -12,7 +13,7 @@ $program = 'out\build\win-amd64-release'
 $game = "$program\rom"
 if (-not (Test-Path "$game\default.xex")) { Stop-Here 'Open setup.bat first: it builds the game and unpacks your disc.' }
 $free = (Get-PSDrive (Get-Location).Drive.Name).Free / 1GB
-if (-not $args -and $free -lt 40 -and -not (Test-Path "$program\texture_packs\hd\textures")) {
+if (-not $Levels -and $free -lt 40 -and -not (Test-Path "$program\texture_packs\hd\textures")) {
     Stop-Here "The whole game needs about 40 GB of free space; there are $([int]$free) GB."
 }
 $work = 'out\hd'
@@ -56,5 +57,5 @@ if (-not (Test-Path "$work\extract.exe") -or -not (Test-Path tools\texture_pack\
     Invoke-Native 'Building the unpacker' { clang++ -std=c++20 -O2 -D_CRT_SECURE_NO_WARNINGS "-I$maps" "-I$maps\alchemy" "$maps\extract.cpp" "$maps\alchemy\iga_archive.cpp" "$maps\alchemy\igz_scene.cpp" "$maps\alchemy\lzma_decoder.cpp" -o "$work\extract.exe" }
     Invoke-Native 'Building the texture writer' { clang++ -std=c++20 -O2 -D_CRT_SECURE_NO_WARNINGS tools\texture_pack\to_dds.cpp -o tools\texture_pack\to_dds.exe }
 }
-Invoke-Native 'Making the textures' { & $python tools\texture_pack\whole_game.py $game $program $work @args }
+Invoke-Native 'Making the textures' { & $python tools\texture_pack\whole_game.py $game $program $work @Levels }
 Write-Host "`nDone. The game uses them from its next start; F1 switches between them and the game's own." -ForegroundColor Green
