@@ -1,4 +1,6 @@
-<p align="center"><img src=".github/images/giants-rt.svg" alt="Giants RT" width="720"></p>
+<p align="center"><img src=".github/images/giants-rt.svg" alt="Giants RT: Skylanders Giants recomp with ray tracing" width="720"></p>
+
+<h1 align="center">Giants RT: Skylanders Giants Recomp with Ray Tracing</h1>
 
 <p align="center"><b>Skylanders: Giants on PC, with every light ray traced.</b><br>
 The 2012 Xbox 360 game runs natively on Windows; a new Direct3D 12 renderer draws the whole picture.</p>
@@ -9,7 +11,8 @@ The 2012 Xbox 360 game runs natively on Windows; a new Direct3D 12 renderer draw
 
 I wanted to see how Skylanders Giants could look as a true remake. So I had a little fun.
 
-It is not a filter over the old picture. The game's own code runs, recompiled for PC, and the renderer draws every frame anew from
+Giants RT is an unofficial PC port of Skylanders: Giants: a static recompilation (recomp) of the Xbox 360 game, not an emulator, with
+raytracing in place of the old lighting. It is not a filter over the old picture. The game's own code runs, recompiled for PC, and the renderer draws every frame anew from
 the game's models, textures and lights: the eyes glow, the gem lights the grass, the lamp lights the room.
 
 | The original | The new renderer |
