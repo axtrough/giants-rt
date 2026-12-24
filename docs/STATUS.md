@@ -1403,3 +1403,30 @@ deck in both renderers, and Junkyard Isles was played from the cabin through the
 - **Metal in Flynn's cabin sparkled** though nothing moved: its reflections came from two random rays and a short memory,
   as for figures. Rays are spread evenly, and what rests remembers longer. On the saved scene the biggest jumps from one
   picture to the next went from 14 to 5 (of 255, 99.9 % of the pixels). Not yet seen in the game.
+
+### Every level next to the original
+
+The start of all 22 levels and two walks on from it, ours and the original picture from the same spot. What differed most,
+in stops over the brightness of the whole picture (saved scenes of the same tour, old light against new):
+
+| Level | before | after | what it was |
+|---|---|---|---|
+| 003 Catapult | grey snow | 0.10 | light in a picture *and* in the vertices: we put half grey for the picture |
+| 200 | 0.67 | 0.18 | sun half as strong as the artists' sunlit ground |
+| 203 The Machine | 0.75 | 0.22 | the same picture; deck 3 to 4 times too dark |
+| 207 Arkus Adventure | 0.82 | 0.62 | a sheet of water drawn over the floor before it; still darker than the original |
+| 211 Final Level | 0.31 | 0.08 | crystals white: their colour is in the vertices |
+| Hub 2, stage 2 | 1.17 | 0.20 | no sky at night: taken for a cavern without a sun |
+
+- **The sun is as strong as the artists painted the ground in it**, near the camera (80 units), from 1 to 3 times the
+  lamp of the figures; never weaker, and not where the level has no sky.
+- **Water and hot air were drawn over what stands before them** (207, 209): the rule for the player's silhouette behind
+  walls took every blended mesh that lays its depth first. Now only those that lay it solid. The silhouette is whole on a
+  saved scene.
+- **Glowing things have the colour of their vertices**, in the picture and in their light.
+- Behind a level without a sky it is black, not dark grey.
+- Seen in the game: 003, 203, 207, 209, 211 and the deck at night. The correction for snow that burnt out in 003 and the
+  last form of the silhouette rule were checked on saved scenes only.
+- Known: 213 has a wall in the sun that the artists left in the shade (1.2 stops brighter), 212 lacks the red light of
+  its lamps on the deck, in 207 an urn with a gold rim is green.
+- The window keeps our icon and is called Giants RT.

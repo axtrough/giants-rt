@@ -36,6 +36,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -662,7 +663,9 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     // their shimmer. What is white, as an eyeball, only half: it would lose its shape. Not the part of a paint that is
     // known to glow, as Hex's eyes.
     const float core = max(glow_tint.w, 0) * pow(saturate(dot(n, e)), 2);
-    const float3 lit = Fetch(0, v.values[0].xy).rgb * 2 * lerp(glow_tint.rgb, 1, core);
+    // The crystals of Arkus are white paint: the colour is in their vertices.
+    const float3 hue = baked_offset < 0 || figure || least_glow <= 0 || least_glow >= 1 ? 1 : v.baked / max(max(v.baked.r, max(v.baked.g, v.baked.b)), 1e-3);
+    const float3 lit = Fetch(0, v.values[0].xy).rgb * 2 * lerp(glow_tint.rgb, 1, core) * hue;
     const float most = max(lit.r, max(lit.g, lit.b)), pale = much > least_glow || core > 0 ? 0 : min(lit.r, min(lit.g, lit.b)) / max(most, 1e-3);
     // A lamp does not light itself: gold ones were white in their own light. Darker toward its rim, or it would be flat.
     const bool lamp_itself = least_glow >= 1 && !figure;
@@ -1236,6 +1239,7 @@ constexpr D3D12_RESOURCE_STATES kReadable =
 // Descriptors that are always there; 0 is a null view, for textures that can't be read (black).
 enum : UINT {
   kNoShadowSlot = 1,
+  kWhiteSlot,
   kSceneDepthSlot,
   kRampSlot,
   kNormalsSlot,
@@ -1643,8 +1647,8 @@ class Renderer {
   struct SmallLamp { float view_from_model[16]; BakedLamp lamp; };
   std::vector<SmallLamp> small_lamps_;  // of this frame, see BulbsOf
   // The colours, linear, that the artists gave to the shade of a level and to what is lit, from its vertices.
-  struct Mood { std::array<float, 3> shade = {}, lit = {}; };
-  Mood MoodOf(const CapturedFrame& frame, const float view_from_world[16]);
+  struct Mood { std::array<float, 3> shade = {}, lit = {}, ground = {}, below = {}; };  // ground: in the sun, below: what faces down
+  Mood MoodOf(const CapturedFrame& frame, const float view_from_world[16], const std::array<float, 3>& camera);
   Mood mood_, mood_there_;  // now, and where it goes: from place to place it changes slowly
   std::array<float, 3> mood_sought_at_ = {1e9f, 1e9f, 1e9f};
   struct FoundLamps {
@@ -1768,7 +1772,7 @@ class Renderer {
   std::map<std::array<uint32_t, 4>, NativeShadows::Look> looks_;  // of the things drawn so far, by where their vertices are
   std::set<std::array<uint32_t, 4>> asked_about_;  // those only the shadow map had, see AddUnseenMoving
   std::set<uint64_t> glow_shaders_, portal_glow_shaders_;  // pixel shaders of the bloom's mask, by the hash of the microcode
-  ComPtr<ID3D12Resource> no_shadow_, normals_, sky_, sky_depth_;
+  ComPtr<ID3D12Resource> no_shadow_, white_, normals_, sky_, sky_depth_;
   ComPtr<ID3D12Resource> solid_depth_;  // of the scene without its sheets of leaves
   NativeShadows shadows_;
   bool has_shadows_ = false;
@@ -3395,11 +3399,17 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
   }
 }
 
-Renderer::Mood Renderer::MoodOf(const CapturedFrame& frame, const float view_from_world[16]) {
-  std::vector<std::array<float, 4>> colors;  // the last one: how bright
+Renderer::Mood Renderer::MoodOf(const CapturedFrame& frame, const float view_from_world[16], const std::array<float, 3>& camera) {
+  constexpr float kAround = 80;  // of the ground: that where the camera is
+  using Colors = std::vector<std::array<float, 4>>;  // the last one: how bright
+  Colors colors, up, away;  // of all, of what faces up, and of what faces down: that gets no sun
   for (const CapturedDraw& draw : frame.draws) {
-    int color_at = -1;
-    for (const auto& element : draw.format.elements) if (element.usage == 4 && element.type == 5) color_at = element.offset;
+    int color_at = -1, normal_at = -1, place_at = -1;
+    for (const auto& element : draw.format.elements) {
+      if (element.usage == 4 && element.type == 5) color_at = element.offset;
+      if (element.usage == 1 && element.type == 0x28) normal_at = element.offset;
+      if (element.usage == 0 && element.type == 2) place_at = element.offset;
+    }
     const size_t stride = draw.format.stride;
     if (color_at < 0 || !stride || draw.format.first_stream_stride) continue;
     float view_from_model[16];
@@ -3412,17 +3422,26 @@ Renderer::Mood Renderer::MoodOf(const CapturedFrame& frame, const float view_fro
       for (int k = 0; k < 3; ++k) color[k] = std::pow(painted[k] / 127.5f, 2.2f);
       color[3] = 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2];
       colors.push_back(color);
+      if (normal_at < 0 || place_at < 0) continue;
+      float apart = 0;
+      for (int k = 0; k < 3; ++k) apart = std::max(apart, std::abs(std::bit_cast<float>(Load32(&draw.vertex_data[at + place_at + 4 * k])) - camera[k]));
+      if (apart > kAround) continue;
+      const float height = float(int32_t(Load32(&draw.vertex_data[at + normal_at]) << 12) >> 22) / 511;
+      if (height > 0.7f) up.push_back(color);
+      if (height < -0.2f) away.push_back(color);
     }
   }
   if (colors.size() < 1000) return {};
-  std::sort(colors.begin(), colors.end(), [](const auto& a, const auto& b) { return a[3] < b[3]; });
-  auto mean = [&](double from, double to) {  // of that part of them, not of the darkest corners nor the lamps
+  auto mean = [](Colors& colors, double from, double to) {  // of that part of them, not of the darkest corners nor the lamps
     std::array<float, 3> sum = {};
+    std::sort(colors.begin(), colors.end(), [](const auto& a, const auto& b) { return a[3] < b[3]; });
     const size_t first = size_t(colors.size() * from), last = size_t(colors.size() * to);
     for (size_t i = first; i < last; ++i) for (int k = 0; k < 3; ++k) sum[k] += colors[i][k] / float(last - first);
     return sum;
   };
-  return {mean(0.2, 0.5), mean(0.8, 0.98)};
+  Mood mood = {mean(colors, 0.2, 0.5), mean(colors, 0.8, 0.98)};
+  if (up.size() > 300 && away.size() > 300) mood.ground = mean(up, 0.6, 0.9), mood.below = mean(away, 0.4, 0.8);
+  return mood;
 }
 
 float Renderer::RepeatSizeOf(const CapturedDraw& draw) {
@@ -3772,7 +3791,7 @@ void Renderer::Render(CapturedFrame& frame) {
 
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv = DepthView(0), final_dsv = DepthView(2);
   // The portal's clouds do not cover all of the picture.
-  const float background[4] = {portal ? 0 : 0.2f, portal ? 0 : 0.2f, portal ? 0 : 0.25f, 1};
+  const float background[4] = {0, 0, 0, 1};  // as the game's: Flynn's ship at night has no sky
   const float nothing[4] = {};
   for (UINT place = 0; place < kPlaces; ++place) {
     list_->ClearRenderTargetView(PlaceView(place), place == kScene ? background : nothing, 0, nullptr);
@@ -3804,6 +3823,8 @@ void Renderer::Render(CapturedFrame& frame) {
   if (!no_shadow_) {
     Upload(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, [](uint32_t, uint8_t* out) { std::memset(out, 128, 4); }, no_shadow_);
     MakeView(no_shadow_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, kNoShadowSlot);
+    Upload(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, [](uint32_t, uint8_t* out) { std::memset(out, 255, 4); }, white_);
+    MakeView(white_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, kWhiteSlot);
   }
 
   UINT64 offset = 0;
@@ -4036,7 +4057,9 @@ void Renderer::Render(CapturedFrame& frame) {
   // come from their lamps and crystals. 0.31 to 0.37 inside, 0.5 and more outside. Where the lamps are known, no sun at all.
   // Nor in a level without a sky, however bright the lamp of its characters: a whole frame has all there is of it.
   if (frame.whole && lights.found && !portal) {
-    closed_ = std::none_of(frame.draws.begin(), frame.draws.end(), [&](const CapturedDraw& draw) { return in_scene(draw) && draw.depth_offset > kSkyDepth; });
+    const bool closed = std::none_of(frame.draws.begin(), frame.draws.end(), [&](const CapturedDraw& draw) { return in_scene(draw) && draw.depth_offset > kSkyDepth; });
+    if (closed != closed_) REXLOG_INFO("NativeRenderer: {} sky in this level", closed ? "no" : "a");
+    closed_ = closed;
   }
   const bool closed = closed_ && !portal;
   // In flight Flynn's ship lights its figures as on deck, 0.79, in its rooms too: there it is the ceiling that tells.
@@ -4055,7 +4078,9 @@ void Renderer::Render(CapturedFrame& frame) {
     covered_ = jumped || wait_ ? there : std::clamp(there, covered_ - 0.05f, covered_ + 0.05f);
   }
   const float dim = std::clamp((0.5f - *std::max_element(lights.light[0], lights.light[0] + 3)) / 0.1f, 0.0f, 1.0f);
-  const float inside = portal ? 0 : closed ? 1 : std::max(dim, covered_);
+  // The deck of Flynn's ship at night has no sky either, but ground its artists painted sunlit: 0.94, that of a cavern 0.35.
+  const float painted_ground = 0.2126f * mood_.ground[0] + 0.7152f * mood_.ground[1] + 0.0722f * mood_.ground[2];
+  const float inside = portal ? 0 : std::max({dim, covered_, closed ? std::clamp((0.8f - painted_ground) / 0.2f, 0.0f, 1.0f) : 0.0f});
   for (int k = 0; k < 3; ++k) {
     sun_light[k] *= 1 - (hidden_lamps_.empty() && !closed ? 0.65f : 1) * inside;
     sky_light[k] *= 1 - (hidden_lamps_.empty() ? 0.35f : 0.7f) * inside;
@@ -4076,13 +4101,15 @@ void Renderer::Render(CapturedFrame& frame) {
     const std::array<float, 3> camera = {world_from_view[12], world_from_view[13], world_from_view[14]};
     if (frame.whole && std::hypot(camera[0] - mood_sought_at_[0], camera[1] - mood_sought_at_[1], camera[2] - mood_sought_at_[2]) > 40) {
       mood_sought_at_ = camera;
-      if (const Mood mood = MoodOf(frame, view_from_world); mood.lit[1] > 0) mood_there_ = mood;
+      if (const Mood mood = MoodOf(frame, view_from_world, camera); mood.lit[1] > 0) mood_there_ = mood;
       if (mood_.lit[1] <= 0 || wait_) mood_ = mood_there_;
     }
     auto brightness = [](const auto& color) { return 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2]; };
     for (int k = 0; k < 3; ++k) {
       mood_.shade[k] += 0.02f * (mood_there_.shade[k] - mood_.shade[k]);
       mood_.lit[k] += 0.02f * (mood_there_.lit[k] - mood_.lit[k]);
+      mood_.ground[k] += 0.02f * (mood_there_.ground[k] - mood_.ground[k]);
+      mood_.below[k] += 0.02f * (mood_there_.below[k] - mood_.below[k]);
     }
     const float shade = brightness(mood_.shade), lit = brightness(mood_.lit), sky = brightness(sky_light), sun = brightness(sun_light);
     if (shade > 0 && lit > 0 && inside <= 0) {  // rooms and caverns are lit by their lamps
@@ -4095,6 +4122,20 @@ void Renderer::Render(CapturedFrame& frame) {
       }
       const float painted = std::max(brightness(color), 1e-4f);
       for (int k = 0; k < 3; ++k) sun_light[k] = new_sun * std::lerp(sun_light[k] / std::max(sun, 1e-4f), color[k] / painted, cold);
+    }
+    // How strong they are too: those lamps are to show the figures, and with them the sunlit ground of a level was half as
+    // bright as its artists have it. The game's shaders double what the vertices hold. Only more sun, never less: ground
+    // that is painted dark lies in the shade.
+    if (const float ground = brightness(mood_.ground) / std::pow(2.0f, 2.2f), below = brightness(mood_.below) / std::pow(2.0f, 2.2f); ground > 0) {
+      float height = 0;  // of the sun
+      for (int i = 0; i < 3; ++i) height += lights.to_light[0][i] * world_from_view[i * 4 + 1];
+      const float outside = 1 - std::min(inside * 3, 1.0f);
+      auto times = [&](float to, const float* light, float least, float most) {
+        return std::lerp(1.0f, std::clamp(std::pow(to / std::max(brightness(std::span(light, 3)), 1e-4f), 0.75f), least, most), outside);
+      };
+      const float to_sky = 2 * below, to_sun = std::max(ground - to_sky, 0.0f) / std::max(height, 0.4f);  // the light that is thrown back comes on top
+      const float sky_times = times(to_sky, sky_light, 0.8f, 1), sun_times = closed ? 1 : times(to_sun, sun_light, 1, 3);  // that of the ship at night is bright already
+      for (int k = 0; k < 3; ++k) sky_light[k] *= sky_times, sun_light[k] *= sun_times;
     }
   }
   const float sky_before = hidden_lamps_.empty() ? 1 : (1 - 0.35f * inside) / (1 - 0.7f * inside);
@@ -4400,7 +4441,8 @@ void Renderer::Render(CapturedFrame& frame) {
   std::set<const CapturedDraw*> through;
   for (CapturedDraw& draw : frame.draws) {
     if (!lights.found || !in_scene(draw)) continue;
-    if (!(draw.color_mask & 15) && (draw.depth_control & 6) == 6) laid.insert(mesh_of(draw));
+    // Solid: hot air and water lay their depth first too, blended, and were drawn over what stands before them.
+    if (!(draw.color_mask & 15) && (draw.depth_control & 6) == 6 && (draw.blend_control & 0x1FFF) == 1) laid.insert(mesh_of(draw));
     else if ((draw.depth_control & 6) == 2 && (draw.blend_control & 0x1FFF) == 0x0706 && laid.contains(mesh_of(draw))) draw.depth_control = (draw.depth_control & ~0x70) | 0x40, through.insert(&draw);
   }
   std::vector<LookKey> look_keys(frame.draws.size());
@@ -4551,6 +4593,12 @@ void Renderer::Render(CapturedFrame& frame) {
 
     uint64_t contents[4] = {};
     const uint32_t reads = set_textures(draw, pixel, constants, contents);
+    // Hot air shows the picture behind it bent, which is lit already: lit twice it was black in Arkus and all grains on the
+    // great robot.
+    if (constants.traced && !opaque && Ready::PlaceOf(constants.textures[14][0]) < kPlaces) {
+      constants.traced = 0;
+      constants.baked_offset = -1;
+    }
     // A second picture that is multiplied in and has colours is the light its artists saw on it, from lamps to the shadows of
     // the sun: Flynn's cabin has the light of its floor in one, and as paint that made it black wherever they saw little.
     // The shaders double it, so half grey changes nothing.
@@ -4559,7 +4607,11 @@ void Renderer::Render(CapturedFrame& frame) {
     // light of ours, and nobody had a shadow on it.
     const bool lit_by_picture = !portal && solid && opaque && !glow && draw.depth_offset <= kSkyDepth;
     if ((constants.traced || lit_by_picture) && !skinned && LightPictureOf(draw, pixel)) {
-      constants.textures[2][0] = kNoShadowSlot;
+      // Some have light in their vertices too, and that picture whole where it is light: half of it made snow asphalt.
+      // Half of it where two layers of paint are multiplied, whose constant comes just before: both have the light of the
+      // vertices in them, and what lies in the shade is dark twice. White snow burnt out.
+      const bool twice = colored && pixel.textures & 2 && pixel.second > 0 && constant(draw, (pixel.second - 1) * 4 + 2) == 1 && MeanColor(draw)[1] < 0.5f;
+      constants.textures[2][0] = colored && !twice ? kWhiteSlot : kNoShadowSlot;
       constants.traced = 1;
     }
     const Maps* const own_light = lights.found && !skinned && !glow && !over && contents[0] && MapsOf(contents[0]).own_light[0] > 0 ? &MapsOf(contents[0]) : nullptr;
@@ -4778,6 +4830,12 @@ void Renderer::Render(CapturedFrame& frame) {
       const auto color = MeanColor(draw);
       const float most = std::max({color[0], color[1], color[2]}) * 255;
       if (most < 52) for (float& one : look.glow) one = std::min(one, glow_strength * 0.09f) * std::min(linear(most / 19), 1.0f);
+    }
+    // Their light too, see hue in kPixelShader.
+    if (constants.baked_offset >= 0 && !constants.figure && constants.least_glow > 0 && constants.least_glow < 1) {
+      const auto color = MeanColor(draw);
+      const float most = std::max({color[0], color[1], color[2], 1e-3f});
+      for (int k = 0; k < 3; ++k) look.glow[k] *= linear(color[k] / most);
     }
     if (const Baked* const baked = colored_lamp ? &BakedAround(frame, draw) : nullptr; baked && !baked->bulbs.empty()) {
       for (const BakedLamp& bulb : baked->bulbs) {
