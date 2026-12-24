@@ -204,11 +204,13 @@ std::vector<rex::system::object_ref<XThread>> Threads() {
   return threads;
 }
 
+constexpr uint32_t kMixerRests = 0x8244870C;  // after its KeWaitForMultipleObjects
+
 // The game's other threads, held still for as long as this lives, and the system's that call into the game (sync, sound).
 // Only with the kernel's lock, so that none of them has it.
 class Held {
   // Where their calls to wait return to: waits for one, for several, the sound's three.
-  static constexpr uint32_t kRests[] = {0x8240BA68, 0x8240B9F4, 0x823E1F74, 0x8244870C, 0x8225A8BC};
+  static constexpr uint32_t kRests[] = {0x8240BA68, 0x8240B9F4, 0x823E1F74, kMixerRests, 0x8225A8BC};
 
  public:
   Held() {
@@ -279,6 +281,11 @@ Live Objects() {
 
 State::Object Described(XObject& object) {
   State::Object known = {object.handle(), uint32_t(object.type()), object.guest_object()};
+  if (known.guest) {
+    // The game has made another one in the same place since: nobody can ask for this one there any more.
+    const auto* header = rex::system::kernel_memory()->TranslateVirtual<rex::system::X_DISPATCH_HEADER*>(known.guest);
+    if (header->wait_list_flink == rex::system::kXObjSignature && header->wait_list_blink != known.handle) known.guest = 0;
+  }
   if (object.type() == XObject::Type::Event) {
     uint32_t automatic;
     static_cast<XEvent&>(object).Query(&automatic, &known.state);
@@ -342,7 +349,8 @@ Live Matched(const State& state, const Live& live, const std::map<uint32_t, PPCC
       auto* over = new XEvent(kernel);
       over->Initialize(true, true);
       matched[i] = rex::system::retain_object<XObject>(over);
-    } else if (XObject::Type(then.type) == XObject::Type::Event && !then.guest) {
+    } else if (XObject::Type(then.type) == XObject::Type::Event && then.guest >> 28 != 3) {
+      // Not one of the system's own (at 0x3...): the game finds it by the handle in its memory.
       auto* event = new XEvent(kernel);
       event->Initialize(then.manual, then.state);
       matched[i] = rex::system::retain_object<XObject>(event);
@@ -471,7 +479,16 @@ std::string RestoreState(uint8_t* base, const State& state) {
         ++changed;
       }
     }
-    for (const auto& [guest, context] : held.contexts) *context = state.threads.at(guest);
+    for (const auto& [guest, context] : held.contexts) {
+      *context = state.threads.at(guest);
+      // The mixer waits as long as it was told to before, perhaps for ever, and not as long as it would have then. Its third
+      // event only makes it count again what is wanted.
+      if (uint32_t(context->lr) != kMixerRests) continue;
+      const uint32_t wanted = rex::memory::load_and_swap<uint32_t>(rex::system::kernel_memory()->TranslateVirtual(context->r1.u32 + 96 + 8));
+      const auto event = std::ranges::find_if(matched, [&](const auto& o) { return o->type() == XObject::Type::Event && o->guest_object() == wanted; });
+      if (event != matched.end()) static_cast<XEvent&>(**event).Set(0, false);
+      else REXLOG_WARN("Save state: the mixer's event {:08X} is not there", wanted);
+    }
     processor.*(&Processor::read_ptr_index_) = state.ring_at;
     processor.*(&Processor::write_ptr_index_) = state.ring_at;
     if (const uint64_t now = rex::chrono::Clock::QueryGuestTickCount(); now < state.ticks) {
@@ -499,7 +516,7 @@ std::string RestoreState(uint8_t* base, const State& state) {
 namespace {
 
 // The file: kMagic, then numbers and blocks as they come; memory in pieces, each packed for itself.
-constexpr uint64_t kMagic = 0x3430455441545347;  // "GSTATE04"; another number whenever what follows changes
+constexpr uint64_t kMagic = 0x3530455441545347;  // "GSTATE05"; another number whenever what follows changes
 constexpr size_t kPiece = 1 << 20;
 
 template <typename T>
