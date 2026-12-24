@@ -57,7 +57,9 @@ To update: `git pull`, then `setup.bat` again.
 | What is on the portal, take figures off | Back + Y | V |
 | Which controller is which player | L3 + R3 | C |
 | Game's textures / HD pack / first pack | | F1 |
-| Save the place where you stand / go back to it (new) | F4 > Game | F5 / F9 |
+| Save the whole game, anywhere / load the last save | F4 > Game > Saves | F5 / F9 |
+| Saves, with pictures: load, delete, make a new one (it also saves by itself every 5 minutes) | F4 > Game > Saves | L |
+| Mark the place where you stand / go back to it | | K / J |
 | Save the picture and its scene, to report what looks wrong | | F7 |
 | The game's own picture and back, to compare | | Home |
 | Step through the debug views | F4 > Developer | Page Down / Page Up |

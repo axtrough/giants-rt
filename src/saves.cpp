@@ -358,7 +358,7 @@ void Autosave(const std::string& level, const float place[3]) {
     g_playing.now = level;
     g_playing.came = now;
   }
-  if (std::fabs(place[0] - g_playing.place[0]) + std::fabs(place[1] - g_playing.place[1]) + std::fabs(place[2] - g_playing.place[2]) > 0.05f) {
+  if (std::fabs(place[0] - g_playing.place[0]) + std::fabs(place[1] - g_playing.place[1]) + std::fabs(place[2] - g_playing.place[2]) > 1.0f) {  // less is a ship that sways
     std::copy_n(place, 3, g_playing.place);
     g_playing.moved = now;
   }
