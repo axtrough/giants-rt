@@ -1627,6 +1627,7 @@ class Renderer {
   struct Baked {
     std::array<float, 3> color;  // around it, as shown
     std::vector<BakedLamp> bulbs;  // see BulbsOf
+    bool whole = false;            // fitted to all that is around them, not only to what was in the picture
   };
   const Baked& BakedAround(const CapturedFrame& frame, const CapturedDraw& lamp);
   std::map<uint64_t, Baked> baked_around_;  // by the lamp's vertices
@@ -1650,7 +1651,8 @@ class Renderer {
   };
   std::future<FoundLamps> finding_lamps_;
   std::array<float, 3> room_light_ = {}, room_light_there_ = {};  // now, and what it goes to
-  std::array<float, 3> lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
+  std::array<float, 3> lamps_sought_at_ = {1e9f, 1e9f, 1e9f}, lamps_camera_was_ = {};
+  std::chrono::steady_clock::time_point lamps_shown_at_ = {};
   CapturedDraw panel_, lid_, bulb_;
   void MakeView(ID3D12Resource* resource, DXGI_FORMAT format, UINT slot,
                 UINT swizzle = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
@@ -3146,7 +3148,7 @@ const Renderer::Baked& Renderer::BakedAround(const CapturedFrame& frame, const C
     }
   };
   const uint64_t key = std::hash<std::string_view>{}({reinterpret_cast<const char*>(lamp.vertex_data.data()), lamp.vertex_data.size()});
-  if (const auto known = baked_around_.find(key); known != baked_around_.end()) return known->second;
+  if (const auto known = baked_around_.find(key); known != baked_around_.end() && (known->second.bulbs.empty() || known->second.whole || !frame.whole)) return known->second;
   constexpr float kReach = 1, kLights = 7;  // of what is around it, and what it lights
   std::vector<Place> parts;
   Place low = {{1e9f, 1e9f, 1e9f}}, high = {{-1e9f, -1e9f, -1e9f}};
@@ -3184,6 +3186,9 @@ const Renderer::Baked& Renderer::BakedAround(const CapturedFrame& frame, const C
   std::vector<std::array<float, 3>> mesh;
   for (const Place& part : parts) mesh.push_back({part.at[0], part.at[1], part.at[2]});
   found.bulbs = BulbsOf(mesh, around);
+  // From what is in the picture alone the same room came out red or grey, by the way one walked in.
+  found.whole = frame.whole;
+  if (!found.whole && !found.bulbs.empty()) native_capture::FrameCapture::Get().AskWhole();
   return found;
 }
 
@@ -3259,6 +3264,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     room_light_there_ = left;
     std::erase_if(found, [&](const BakedLamp& lamp) { return apart(lamp.at, lamps_sought_at_) >= kTrusted; });
     // The ones that are known stay where they are: from elsewhere they come out a hand's breadth away.
+    if (!wait_) for (BakedLamp& lamp : found) lamp.shown = 0;
     for (BakedLamp& lamp : found) for (const BakedLamp& known : hidden_lamps_) if (apart(lamp.at, known.at) < 3) lamp = known;
     for (const BakedLamp& known : hidden_lamps_) if (apart(known.at, lamps_sought_at_) >= kTrusted) found.push_back(known);
     hidden_lamps_ = std::move(found);
@@ -3273,7 +3279,15 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     lamps_sought_at_ = {1e9f, 1e9f, 1e9f};
   }
   const std::array<float, 3> camera = {world_from_view[12], world_from_view[13], world_from_view[14]};
-  if (inside > 0 && frame.whole && !finding_lamps_.valid() && apart(camera, lamps_sought_at_) > kAgain) {
+  // Once the camera rests in a new place, or has come into a room: else its lamps may take 900 frames to be found.
+  const bool rests = apart(camera, lamps_camera_was_) < 0.02f;
+  lamps_camera_was_ = camera;
+  const bool seek = inside > 0 && !finding_lamps_.valid() && apart(camera, lamps_sought_at_) > kAgain;
+  if (seek && !frame.whole && (rests || lamps_sought_at_[0] == 1e9f)) native_capture::FrameCapture::Get().AskWhole();
+  const auto now = std::chrono::steady_clock::now();
+  const float come = std::chrono::duration<float>(now - std::exchange(lamps_shown_at_, now)).count() / 0.7f;
+  for (BakedLamp& lamp : hidden_lamps_) lamp.shown = std::min(lamp.shown + come, 1.0f);
+  if (seek && frame.whole) {
     lamps_sought_at_ = camera;
     std::vector<LitPoint> points;
     for (const CapturedDraw& draw : frame.draws) {
@@ -3371,7 +3385,7 @@ void Renderer::AddHiddenLamps(const CapturedFrame& frame, const float view_from_
     float view_from_panel[16];
     Multiply(world_from_panel, view_from_world, view_from_panel);
     NativeShadows::Look look = {};
-    for (int k = 0; k < 3; ++k) look.glow[k] = (lamp.all_sides ? kBulbPower : kHiddenPower) * inside * lamp.light[k] / (kRadius * kRadius);
+    for (int k = 0; k < 3; ++k) look.glow[k] = (lamp.all_sides ? kBulbPower : kHiddenPower) * inside * lamp.shown * lamp.light[k] / (kRadius * kRadius);
     look.in_bowl = lamp.all_sides ? kBelowPower * lamp.below : 0;
     look.flat = !lamp.all_sides;
     shadows_.AddRigid(lamp.all_sides ? bulb_ : panel_, view_from_panel, false, look);

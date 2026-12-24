@@ -22,6 +22,7 @@ struct BakedLamp {  // shines down, to the side less and less, and not up
   std::array<float, 3> at, light;  // what a surface that faces it gets from one unit below
   bool all_sides = false;  // shines up as well, as the fire in a bowl on chains
   float below = 1;  // how much of its light the bowl lets through to the floor
+  float shown = 1;  // how far it has come up since it was found
 };
 
 // What a lamp of strength 1 there gives to a point. A flat one: the light on floors and walls goes better with that than

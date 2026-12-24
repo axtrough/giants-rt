@@ -623,6 +623,8 @@ Small coloured lamps on a wall (the red, green and yellow ones around the lock g
 often enough: their light was lost and the room was grey. `BulbsOf` splits such a mesh into its bulbs and fits how strong each is to the
 light the artists painted within 6 units of it. Each becomes a small glowing ball one unit in front of the wall (`small_lamps_`), at
 0.7 of that power because the room throws light back as well. 26 other saved scenes stayed as they were.
+The fit is made again from the first whole frame: from what is in the picture alone the room came out red or grey, by the way one
+walked in. Hidden lamps are looked for as soon as the camera rests in a new place, not up to 900 frames later, and come up over 0.7 s.
 Still missing there: the small blue and red dots on the wooden panels, which are bright in the original.
 
 A jump pad has two paints, and the second one shines by itself: its maps are of kind 8 (SHINES), the shader gets `cracks = -1`,

@@ -1199,6 +1199,7 @@ above and docs/roadmap.md.
 - **Seen live beside the original:** the lock game (no crash in several visits; shadows inside the lock), the round room around it with its
   red, green and yellow lamps back, the deck in flight, the red room without lamps going out, Flynn's cabin, and in Junkyard Isles the
   meadow, the cave, the place of an earlier crash and the ground around the big barrel.
+- **Seen live:** the round room has its final light from the first picture on; before, a lamp switched on some 5 seconds after arriving.
 - **Seen live:** no comb of shadows on beams and barrels close to the camera any more.
 - **Speed at 1440p** in those places: 98 to 141 pictures a second. Every 8 seconds the whole level is looked over, which makes one picture
   about 6 ms longer.
