@@ -181,11 +181,11 @@ cbuffer Draw : register(b0) {
   uint vertex_count, skinned_at;
   int baked_offset;  // of the colour whose light is left out, see Vertex; -1: none
   float layer_share;  // as in CapturedDraw
-  uint kind;  // 8: a cloud of dust, 7: a puddle, 1: stamped into the ground, 2: solid bits lying or flying about, 3: only normals, 4: sky, 5: mist, 6: only the glow of its parts
+  uint kind;  // 9: the figure shown through what hides it, 8: a cloud of dust, 7: a puddle, 1: stamped into the ground, 2: solid bits lying or flying about, 3: only normals, 4: sky, 5: mist, 6: only the glow of its parts
   float far_depth;  // the scene's depth at no end
   uint scene_depth;  // the slot
   uint light_slot, normals_slot;
-  uint moving;  // not a part of the level
+  uint moving;  // not a part of the level; 2: of the player's figure
   uint baked_stream, baked_stride;
   uint mirror_slot, water;  // water: its surface mirrors; 2: a puddle, 3: worn metal, 4: a pool on the ground, 5: the portal's disc, glass that glows
   uint air_slot;
@@ -673,6 +673,8 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
   depth = more.x;
 #endif
   clip(o[0].a - alpha_cut);
+  // Not through itself, its far side through its near one: where that is seen the normal's alpha is 1.25 and more.
+  if (kind == 9 && fmod(heap[normals_slot].Load(int3(v.position.xy, 0)).a, 2) > 1.1) discard;
   if (kind == 3) {
     // A figure's glass, as Chill's shield: the light is kept for one surface a pixel, and that must be the floor behind
     // it, or her shadow ends at its rim.
@@ -681,7 +683,7 @@ float4 main(V v, out float2 motion : SV_Target1) : SV_Target {
     if (painted_relief > 0 && !any(mapped != 0) && any(v.normal != 0)) normal = PaintedNormal(v, n);
     if (water == 2) normal = PuddleNormal(v.values[0].xy, normal, t, b);
     normal -= min(2 * dot(normal, toward), 0) * toward;  // the side that is seen
-    return float4(normalize(normal), (moving ? 1 : 0.25) + (water == 3 || shiny == 2 ? 4 : water == 4 ? 10 : water == 5 ? 18 : water || mirror > 0 ? 2 : 0));
+    return float4(normalize(normal), (moving == 2 ? 1.25 : moving ? 1 : 0.25) + (water == 3 || shiny == 2 ? 4 : water == 4 ? 10 : water == 5 ? 18 : water || mirror > 0 ? 2 : 0));
   }
   if (view == 4) {
     clip(traced && !scene_depth ? 1 : -1);  // sheets of mist would hide what is behind them
@@ -4384,10 +4386,11 @@ void Renderer::Render(CapturedFrame& frame) {
   // Where a wall hides the player's figure the game shows it faintly: it forgets the depth of all else, lays that of the
   // figure alone and draws it over the picture. The depth is needed here, so it is drawn where it is behind something.
   std::set<std::array<uint32_t, 3>> laid;
+  std::set<const CapturedDraw*> through;
   for (CapturedDraw& draw : frame.draws) {
     if (!lights.found || !in_scene(draw)) continue;
     if (!(draw.color_mask & 15) && (draw.depth_control & 6) == 6) laid.insert(mesh_of(draw));
-    else if ((draw.depth_control & 6) == 2 && (draw.blend_control & 0x1FFF) == 0x0706 && laid.contains(mesh_of(draw))) draw.depth_control = (draw.depth_control & ~0x70) | 0x40;
+    else if ((draw.depth_control & 6) == 2 && (draw.blend_control & 0x1FFF) == 0x0706 && laid.contains(mesh_of(draw))) draw.depth_control = (draw.depth_control & ~0x70) | 0x40, through.insert(&draw);
   }
   std::vector<LookKey> look_keys(frame.draws.size());
   size_t stand_ins = 0;
@@ -4663,6 +4666,8 @@ void Renderer::Render(CapturedFrame& frame) {
     const D3D12_VIEWPORT viewport = {0, 0, over ? float(kWidth) : float(width_), over ? float(kHeight) : float(height_), nearest, farthest};
     // Eyes and other things without light, which hide what is behind them. Not a figure's depth, laid once more for the
     // silhouette it has behind walls.
+    if (through.contains(&draw)) constants.kind = 9;
+    if (laid.contains(mesh_of(draw))) constants.moving = 2;
     const bool only_moves = scaled && !solid && !glow && !over && opaque && (draw.color_mask & 7) && (draw.depth_control & 6) == 6 &&
                             draw.depth_offset <= kSkyDepth;
     if (solid && !surface && !distant) surface = &draw;
