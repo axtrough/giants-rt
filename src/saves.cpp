@@ -28,6 +28,7 @@
 
 #include "dev/where.h"
 #include "game/game_text.h"
+#include "game/portal_prompt_watch.h"
 #include "hooks/save_state.h"
 #include "portal/figure_catalog.h"
 #include "portal/software/software_portal.h"
@@ -351,7 +352,9 @@ void Step(uint8_t* base, const std::string& level) {
 // By itself: in each new level once the player has it, and every so many minutes, then best while they stand still.
 void Autosave(const std::string& level, const float place[3]) {
   const auto now = Clock::now();
-  if (level != g_playing.now) {
+  // Not in the portal's scene, where a figure is asked for or comes in: that would be no good place to go on from.
+  const bool portal_scene = PortalPromptActive();
+  if (level != g_playing.now || portal_scene) {
     g_playing.now = level;
     g_playing.came = now;
   }
@@ -360,9 +363,7 @@ void Autosave(const std::string& level, const float place[3]) {
     g_playing.moved = now;
   }
   const auto every = std::chrono::minutes(REXCVAR_GET(autosave_minutes));
-  if (level.empty() || !every.count()) return;
-  // Without a Skylander on it the game only asks for one.
-  if (skylanders::GetSoftwarePortal() && ToysOn().empty()) return;
+  if (level.empty() || portal_scene || !every.count()) return;
   const bool rests = now - g_playing.moved > std::chrono::milliseconds(1500);
   const bool fresh = level != g_playing.level && now - g_playing.came > std::chrono::seconds(5);
   const auto played = now - g_playing.since;

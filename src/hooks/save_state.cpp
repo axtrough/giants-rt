@@ -114,18 +114,32 @@ void OnGraphicsThread(CommandProcessor& processor, std::function<void()> what) {
   (processor.*(&Processor::write_ptr_index_event_))->Set();
 }
 
-// The sound's decoder, paused for as long as this lives. Before the kernel's lock: it may need that to finish.
+// The sound, paused for as long as this lives: what asks the game for more of it, and the decoder. Before the kernel's lock:
+// they may need that to finish.
 struct SoundHeld {
-  rex::audio::XmaDecoder& decoder =
-      *static_cast<rex::audio::AudioSystem*>(rex::system::kernel_state()->emulator()->audio_system())->xma_decoder();
-  SoundHeld() { decoder.Pause(); }
-  ~SoundHeld() { decoder.Resume(); }
+  rex::audio::AudioSystem& system = *static_cast<rex::audio::AudioSystem*>(rex::system::kernel_state()->emulator()->audio_system());
+  rex::audio::XmaDecoder& decoder = *system.xma_decoder();
+  const bool was = system.is_paused();
+  SoundHeld() {
+    system.Pause();
+    // A thread that was just woken still looks as if it waited. In a state taken then its waking would be lost, and who waits
+    // for it would wait forever (the mixer, about every 20th time). With the sound paused only this thread wakes others.
+    // shortcut: a computer so busy that a woken thread does not run within this time; a mark in the kernel's waits would tell.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ~SoundHeld() {
+    if (!was) system.Resume();
+  }
 };
 
-// True once the graphics processor has done all it was given; only this thread gives it more.
+bool GraphicsDone(CommandProcessor& processor) {
+  return processor.*(&Processor::read_ptr_index_) == (processor.*(&Processor::write_ptr_index_)).load();
+}
+
+// True once the graphics processor has done all it was given. The game's sync callback may give it more again.
 bool GraphicsAtRest(CommandProcessor& processor) {
   const auto until = Clock::now() + std::chrono::milliseconds(200);
-  while (processor.*(&Processor::read_ptr_index_) != (processor.*(&Processor::write_ptr_index_)).load()) {
+  while (!GraphicsDone(processor)) {
     if (Clock::now() > until) return false;
     std::this_thread::yield();
   }
@@ -190,7 +204,8 @@ std::vector<rex::system::object_ref<XThread>> Threads() {
   return threads;
 }
 
-// The game's other threads, held still for as long as this lives. Only with the kernel's lock, so that none of them has it.
+// The game's other threads, held still for as long as this lives, and the system's that call into the game (sync, sound).
+// Only with the kernel's lock, so that none of them has it.
 class Held {
   // Where their calls to wait return to: waits for one, for several, the sound's three.
   static constexpr uint32_t kRests[] = {0x8240BA68, 0x8240B9F4, 0x823E1F74, 0x8244870C, 0x8225A8BC};
@@ -198,8 +213,8 @@ class Held {
  public:
   Held() {
     for (const auto& thread : Threads()) {
-      if (!thread->is_guest_thread() || !thread->is_running() || !thread->thread_state()) continue;
-      contexts[thread->guest_object()] = thread->thread_state()->context();
+      if (!thread->is_running() || !thread->thread_state()) continue;
+      (thread->is_guest_thread() ? contexts : system_)[thread->guest_object()] = thread->thread_state()->context();
       if (thread.get() != XThread::GetCurrentThread()) handles_.push_back(HANDLE(thread->thread()->native_handle()));
     }
     for (const HANDLE thread : handles_) SuspendThread(thread);
@@ -207,7 +222,7 @@ class Held {
   ~Held() {
     for (const HANDLE thread : handles_) ResumeThread(thread);
   }
-  // Nothing if each is in a wait of Windows', so that nothing of the game's is half done; otherwise which is not.
+  // Nothing if each is in a wait of Windows', so that nothing is half done and no lock is held; otherwise which is not.
   std::string Busy() const {
     for (const auto& [guest, context] : contexts) {
       if (context != XThread::GetCurrentThread()->thread_state()->context() &&
@@ -215,22 +230,31 @@ class Held {
         return fmt::format("busy: thread {:08X} is at {:08X}", guest, uint32_t(context->lr));
       }
     }
-    static const HMODULE windows = GetModuleHandleW(L"ntdll.dll");
+    for (const auto& [guest, context] : system_) {
+      if (context->lr) return fmt::format("busy: the system's thread {:08X} is in the game at {:08X}", guest, uint32_t(context->lr));
+    }
+    static const auto waits = [] {
+      std::vector<uint64_t> starts;
+      for (const char* name : {"NtWaitForSingleObject", "NtWaitForMultipleObjects", "NtDelayExecution", "NtWaitForAlertByThreadId"}) {
+        starts.push_back(uint64_t(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), name)));
+      }
+      return starts;
+    }();
     for (const HANDLE thread : handles_) {
       alignas(16) CONTEXT at = {};
       at.ContextFlags = CONTEXT_CONTROL;
-      HMODULE in = nullptr;
       if (!GetThreadContext(thread, &at)) return fmt::format("busy: no context, error {}", GetLastError());
-      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                         reinterpret_cast<LPCWSTR>(at.Rip), &in);
-      if (in != windows) return fmt::format("busy: a thread runs at {:X}", at.Rip);
+      if (std::ranges::none_of(waits, [&](uint64_t start) { return start && at.Rip - start < 32; })) {  // the size of such a call
+        return fmt::format("busy: a thread runs at {:X}", at.Rip);
+      }
     }
     return {};
   }
 
-  std::map<uint32_t, PPCContext*> contexts;  // by where the game has the thread; this one's too
+  std::map<uint32_t, PPCContext*> contexts;  // the game's, by where it has the thread; this one's too
 
  private:
+  std::map<uint32_t, PPCContext*> system_;
   std::vector<HANDLE> handles_;
 };
 
@@ -359,6 +383,7 @@ std::string TakeState(uint8_t* base, std::shared_ptr<const State>& taken) {
     auto lock = rex::thread::global_critical_region::AcquireDirect();
     const Held held;
     if (std::string busy = held.Busy(); !busy.empty()) return busy;
+    if (!GraphicsDone(processor)) return "busy: the graphics again";
     size_t at = 0;
     for (const Region& region : state->regions) {
       if (!region.saved()) continue;
@@ -395,6 +420,7 @@ std::string RestoreState(uint8_t* base, const State& state) {
     auto lock = rex::thread::global_critical_region::AcquireDirect();
     const Held held;
     if (std::string busy = held.Busy(); !busy.empty()) return busy;
+    if (!GraphicsDone(processor)) return "busy: the graphics again";
     for (const auto& [guest, context] : held.contexts) {
       const auto then = state.threads.find(guest);
       if (then == state.threads.end()) return fmt::format("busy: thread {:08X} was not there", guest);
@@ -446,6 +472,8 @@ std::string RestoreState(uint8_t* base, const State& state) {
       }
     }
     for (const auto& [guest, context] : held.contexts) *context = state.threads.at(guest);
+    processor.*(&Processor::read_ptr_index_) = state.ring_at;
+    processor.*(&Processor::write_ptr_index_) = state.ring_at;
     if (const uint64_t now = rex::chrono::Clock::QueryGuestTickCount(); now < state.ticks) {
       rex::chrono::Clock::AdvanceGuestTickCount(state.ticks - now);
     }
@@ -460,8 +488,6 @@ std::string RestoreState(uint8_t* base, const State& state) {
         }
       }
     }
-    processor.*(&Processor::read_ptr_index_) = state.ring_at;
-    processor.*(&Processor::write_ptr_index_) = state.ring_at;
     done.set_value();
   });
   done.get_future().wait();
