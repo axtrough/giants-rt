@@ -3,6 +3,7 @@
 #include "hdr_calibration.h"
 #include "hooks/native_renderer.h"
 #include "hooks/where_hook.h"
+#include "saves.h"
 
 #include <algorithm>
 #include <set>
@@ -645,23 +646,23 @@ SettingsPage FrameRatePage() {
 
 SettingsPage GamePage() {
   SettingsPage page{"Game", "Spiel", {}};
-  Setting save;
-  save.en = "Save the place";
-  save.de = "Ort speichern";
-  save.help_en = "Keeps where you stand, one place per level (key: F5). What you opened or beat in a level that is not "
-                 "finished is not kept: the game itself never saves that. Your save is not touched.";
-  save.help_de = "Merkt sich, wo du stehst, einen Ort je Level (Taste: F5). Was du in einem unfertigen Level ge\xC3\xB6" "ffnet "
-                 "oder besiegt hast, bleibt nicht: Das speichert auch das Spiel selbst nie. Dein Spielstand bleibt unber\xC3\xBChrt.";
-  save.action = giantsrecomp::SavePlace;
-  page.settings.push_back(std::move(save));
-  Setting go;
-  go.en = "Go back to the saved place";
-  go.de = "Zur\xC3\xBC" "ck zum gespeicherten Ort";
-  go.help_en = "Puts you where you saved in this level (key: F9), also after a restart: start the level, then choose this.";
-  go.help_de = "Setzt dich dorthin, wo du in diesem Level gespeichert hast (Taste: F9), auch nach einem Neustart: Level "
-               "starten, dann das hier w\xC3\xA4hlen.";
-  go.action = giantsrecomp::GoToSavedPlace;
-  page.settings.push_back(std::move(go));
+  Setting saves;
+  saves.en = "Saves";
+  saves.de = "Spielst\xC3\xA4nde";
+  saves.help_en = "Load, make and delete saves of the whole game (key: L). Everything comes back as it was: where you stand, coins, "
+                  "chests, doors and enemies. F5 saves quickly, F9 loads your last save.";
+  saves.help_de = "Spielst\xC3\xA4nde des ganzen Spiels laden, anlegen und l\xC3\xB6schen (Taste: L). Alles kommt zur\xC3\xBC" "ck, wie es war: "
+                  "wo du stehst, M\xC3\xBCnzen, Truhen, T\xC3\xBCren und Gegner. F5 speichert schnell, F9 l\xC3\xA4" "dt deinen letzten Spielstand.";
+  saves.action = giantsrecomp::OpenSavesMenu;
+  page.settings.push_back(std::move(saves));
+  page.settings.push_back({"autosave_minutes", "Autosave", "Automatisch speichern",
+                           "Saves the whole game by itself, also in each new level. The newest three are kept.",
+                           "Speichert das ganze Spiel von selbst, auch in jedem neuen Level. Die neuesten drei bleiben.",
+                           {{"0", "Off", "Aus"},
+                            {"2", "Every 2 minutes", "Alle 2 Minuten"},
+                            {"5", "Every 5 minutes", "Alle 5 Minuten"},
+                            {"10", "Every 10 minutes", "Alle 10 Minuten"},
+                            {"20", "Every 20 minutes", "Alle 20 Minuten"}}});
   // The languages of src/localization.cpp; German, Italian and Spain's Spanish through the region
   // hook (Latin American Spanish is the disc's North American set).
   // "auto" follows the Windows display language if it is one of them, else English.
@@ -966,6 +967,12 @@ SettingsPage DeveloperPage() {
       "Switches between the new renderer and the game's own picture, to compare them at the same place.",
       "Schaltet zwischen dem neuen Renderer und dem Bild des Spiels um, um sie am selben Ort zu vergleichen.");
   page.settings.back().enabled_by.clear();  // it is the way back too
+  key("bind_mark_place", "Mark the place (key)", "Ort merken (Taste)", "Keeps where you stand, one place per level.",
+      "Merkt sich, wo du stehst, einen Ort je Level.");
+  page.settings.back().enabled_by.clear();
+  key("bind_go_to_marked_place", "Go to the marked place (key)", "Zum gemerkten Ort (Taste)", "Puts you there. Nothing else changes.",
+      "Setzt dich dorthin. Sonst \xC3\xA4ndert sich nichts.");
+  page.settings.back().enabled_by.clear();
   key("bind_save_scene", "Save the scene (key)", "Szene speichern (Taste)",
       "Saves the picture and everything in it, to look into what looks wrong. The files scene_... lie beside the game.",
       "Speichert das Bild und alles darin, um zu untersuchen, was falsch aussieht. Die Dateien scene_... liegen neben dem Spiel.");

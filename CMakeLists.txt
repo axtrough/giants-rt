@@ -138,6 +138,7 @@ set(GIANTSRECOMP_SOURCES
     src/game/toy_portraits.cpp
     src/game/toy_upgrades.cpp
     src/hdr_calibration.cpp
+    src/saves.cpp
     src/render_numbers.cpp
     src/localization.cpp
     src/settings_pages.cpp

@@ -31,6 +31,7 @@
 // words: three colours of a byte each channel, and the angles. Nothing else writes them (watched in the running game).
 
 #include "hooks/where_hook.h"
+#include "saves.h"
 
 #include <atomic>
 #include <cctype>
@@ -194,15 +195,15 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
     if (written) std::filesystem::rename(fresh, file, error);
     written = written && !error;
     REXLOG_INFO("Saved place: {} at {:.2f} {:.2f} {:.2f}{}", level, at[0], at[1], at[2], written ? "" : " NOT written");
-    skylanders::PostPortalToast(written ? "Place saved. \"Go back\" in F4 > Game (key F9) brings you here." : "The place could not be saved.",
-                                written ? "Ort gespeichert. \"Zur\xC3\xBC" "ck\" in F4 > Spiel (Taste F9) bringt dich hierher."
+    skylanders::PostPortalToast(written ? "Place marked. J brings you back here." : "The place could not be saved.",
+                                written ? "Ort gemerkt. J bringt dich hierher zur\xC3\xBC" "ck."
                                         : "Der Ort konnte nicht gespeichert werden.");
     return;
   }
   std::ifstream in(file);
   if (!(in >> at[0] >> at[1] >> at[2]) || !std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) {
-    skylanders::PostPortalToast("No place saved in this level yet.",
-                                "In diesem Level ist noch kein Ort gespeichert.");
+    skylanders::PostPortalToast("No place marked in this level yet.",
+                                "In diesem Level ist noch kein Ort gemerkt.");
     return;
   }
   float from[3];
@@ -226,7 +227,7 @@ void DoWish(PPCContext& ctx, uint8_t* base, Wish wish, uint32_t scripts, const s
               at[1], at[2], lights ? "with its light" : "the light as it was");
   std::memcpy(g_put, at, sizeof(g_put));
   g_put_frames = 10;
-  skylanders::PostPortalToast("Back at your saved place.", "Zur\xC3\xBC" "ck am gespeicherten Ort.");
+  skylanders::PostPortalToast("Back at your marked place.", "Zur\xC3\xBC" "ck am gemerkten Ort.");
 }
 
 }  // namespace
@@ -266,6 +267,10 @@ REX_HOOK_RAW(sub_821E93F8) {
   static bool was_idle = false, jumped = false, have_last = false, moved = false, reported = false;
   static std::string seen_level;
   static float last[3] = {}, told[3] = {};  // the place last seen, the place last told
+  static std::string savable;  // the level, if it has its player and nothing is being loaded
+  // First, with everything as the game called this: a save goes on from here.
+  giantsrecomp::SavesStep(base, savable, last);
+  savable.clear();
   const auto now = Clock::now();
   const uint32_t request_holder = Load32(base, kHolderPointer);
   const bool idle = !Load32(base, kPendingArchive) && Readable(request_holder + 8, 4) && !Load32(base, request_holder + 8);
@@ -298,6 +303,7 @@ REX_HOOK_RAW(sub_821E93F8) {
       }
       std::memcpy(last, place, sizeof(last));
       have_last = true;
+      if (idle && level != "Title") savable = level;
       const bool settled = (jumped && now - jumped_at >= std::chrono::seconds(2)) ||
                            now - level_since >= std::chrono::seconds(30);
       player = settled && idle && now - idle_since >= std::chrono::seconds(2) && level != "Title";

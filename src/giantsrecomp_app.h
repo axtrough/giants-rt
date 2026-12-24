@@ -51,6 +51,7 @@
 #include "portal_rex/title_music.h"
 #include "settings_pages.h"
 #include "hdr_calibration.h"
+#include "saves.h"
 #include "render_numbers.h"
 #include "portal_rex/portal_rex.h"
 #include "xex/xex_verify.h"
@@ -123,6 +124,7 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::ShutdownPlayerMenu();
     skylanders::ShutdownSettingsMenu();
     giantsrecomp::ShutdownHdrCalibration();
+    giantsrecomp::ShutdownSaves();
     giantsrecomp::ShutdownRenderNumbers();
   }
 
@@ -266,6 +268,7 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::dev::InstallCrashReport(runtime()->memory());
     // And where the player was (the level and position), in the log and with a problem note.
     giantsrecomp::InstallWhere(game_data_root_, user_data_root());
+    giantsrecomp::InstallSaves(user_data_root());
     // The Soul Gem run's story levels (level_finish_hook.cpp tells it when one is finished).
     giantsrecomp::InstallLevelFinish();
     // The achievements list (F7, F4 > Spiel > Erfolge); the kernel's list exists from launch on.
@@ -376,7 +379,7 @@ class GiantsrecompApp : public rex::ReXApp {
     // F10 and stays reachable from the menu's last page.
     SetDefault("bind_settings", "F10");
     SetDefault("bind_achievements", "F11");  // F7 saves a scene, see bind_save_scene
-    // F5 and F9 save the place and go back to it, as in most games: what the portal's code has there moves.
+    // F5 and F9 save and load, as in most games: what the portal's code has there moves.
     SetDefault("bind_portal_item_off", "V");
     SetDefault("bind_player_menu", "C");
     skylanders::RegisterSettingsMenu(
@@ -396,8 +399,12 @@ class GiantsrecompApp : public rex::ReXApp {
       const std::string now = rex::cvar::GetFlagByName("native_renderer_upscaled");
       rex::cvar::SetFlagByName("native_renderer_upscaled", now == "0" ? "1" : now == "1" ? "2" : "0");
     });
-    rex::ui::RegisterBind("bind_save_place", "F5", "Save the place where you stand", [] { giantsrecomp::SavePlace(); });
-    rex::ui::RegisterBind("bind_go_to_saved_place", "F9", "Go back to the place you saved in this level",
+    giantsrecomp::RegisterSavesMenu(drawer, immediate_drawer(), &app_context());
+    rex::ui::RegisterBind("bind_quick_save", "F5", "Save the whole game as it is now", [] { giantsrecomp::QuickSave(); });
+    rex::ui::RegisterBind("bind_load_save", "F9", "Load your last save", [] { giantsrecomp::LoadLastSave(); });
+    rex::ui::RegisterBind("bind_saves", "L", "Your saves: load, make and delete them", [] { giantsrecomp::OpenSavesMenu(); });
+    rex::ui::RegisterBind("bind_mark_place", "K", "Mark the place where you stand", [] { giantsrecomp::SavePlace(); });
+    rex::ui::RegisterBind("bind_go_to_marked_place", "J", "Go to the place you marked in this level",
                           [] { giantsrecomp::GoToSavedPlace(); });
     rex::ui::RegisterBind("bind_next_view", "PageDown", "The next debug view of the new renderer", [] { giantsrecomp::StepDebugView(1); });
     rex::ui::RegisterBind("bind_previous_view", "PageUp", "The debug view before", [] { giantsrecomp::StepDebugView(-1); });

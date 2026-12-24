@@ -75,6 +75,7 @@ constexpr uint16_t kHiddenTreasure = 201;
 constexpr uint16_t kPlatinumDeco = 2;
 
 std::mutex g_mutex;
+std::function<std::string(const std::string&)> g_level_name;  // under g_mutex
 std::unordered_map<uint16_t, std::string> g_names;  // by catalog id, UTF-8
 
 // The language pack the game uses for an Xbox 360 language id (user_language).
@@ -182,16 +183,24 @@ void Load(std::filesystem::path rom, std::string pack) {
     }
   }
   REXLOG_INFO("Game text: {} level names", names->size());
-  skylanders::SetDiscordLevelNames([names, ship](const std::string& level) {
+  auto name_of = [names, ship](const std::string& level) {
     if (level.starts_with(kHubPrefix)) return ship;
     if (!level.starts_with(kLevelPrefix)) return std::string();
     const size_t number = kLevelPrefix.size(), end = level.find('_', number);
     const auto it = names->find(level.substr(number, end == std::string::npos ? end : end - number));
     return it == names->end() ? std::string() : it->second;
-  });
+  };
+  skylanders::SetDiscordLevelNames(name_of);
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_level_name = std::move(name_of);
 }
 
 }  // namespace
+
+std::string LevelName(const std::string& level) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_level_name ? g_level_name(level) : std::string();
+}
 
 std::string LanguagePackName() { return PackName(REXCVAR_GET(user_language)); }
 

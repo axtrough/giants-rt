@@ -11,7 +11,7 @@
     play.py stop                     ends the game that start began, and only that
 
 Lines are those of --input_script (thirdparty/skylanders-portal/src/dev/input_script.h): tap a; stick 0 1 1500; wait 1;
-key F5; place 0 <file>; set native_renderer_view 3. The copies live in out/play and are kept between starts:
+key K; place 0 <file>; set native_renderer_view 3. The copies live in out/play and are kept between starts:
 "start fresh" makes new ones. The player's own saves, figures and settings are read once and never written.
 """
 import ctypes as C, json, os, re, shutil, subprocess, sys, time

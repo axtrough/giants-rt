@@ -30,4 +30,7 @@ std::optional<std::vector<std::pair<std::string, std::string>>> ReadSceneTexts(
 // and registers the portal menu's figure name provider. Call once, after the language is applied.
 void InstallGameText(const std::filesystem::path& rom_dir);
 
+// The game's own name for a level ("Level_214_Tutotial_2": "Junkyard Isles"), empty until it is read or without one.
+std::string LevelName(const std::string& level);
+
 }  // namespace giantsrecomp

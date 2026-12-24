@@ -23,6 +23,8 @@
 #include <thread>
 #include <vector>
 
+#include <rex/audio/audio_system.h>
+#include <rex/audio/xma/decoder.h>
 #include <rex/chrono/clock.h>
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/vfs.h>
@@ -46,22 +48,29 @@ namespace giantsrecomp {
 
 struct State {
   struct Region {
-    uint32_t start, size;
+    uint32_t start, size;         // pages next to each other that are alike
+    uint32_t base, whole;         // what they were asked for with
+    uint32_t base_protect, protect, state;
     bool operator==(const Region&) const = default;
+    bool saved() const {
+      constexpr uint32_t kBoth = rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite;
+      return (state & rex::memory::kMemoryAllocationCommit) && (protect & kBoth) == kBoth;
+    }
   };
   struct Object {
     uint32_t handle, type;
     uint32_t guest;   // where the game has it, the same in every run; its handle is not
-    uint32_t state;   // an event: set or not; a semaphore: its count; a file: what it was opened for
+    uint32_t state;   // an event: set or not; a semaphore: its count; a file: what it was opened for; a thread: runs or is over
     uint32_t manual;  // an event: stays set; a file: it is a folder
     uint64_t position;
     std::string path;
   };
   std::vector<Region> regions;
-  std::vector<uint8_t> memory;             // theirs, one after the other
+  std::vector<uint8_t> memory;             // of the saved() ones, one after the other
   std::map<uint32_t, PPCContext> threads;  // by where the game has the thread
   std::vector<Object> objects;             // by handle, upwards
   std::vector<uint32_t> registers;
+  std::vector<uint8_t> sound;  // XmaDecoder::Save
   uint32_t ring_at = 0;
   uint64_t ticks = 0;
 };
@@ -105,6 +114,14 @@ void OnGraphicsThread(CommandProcessor& processor, std::function<void()> what) {
   (processor.*(&Processor::write_ptr_index_event_))->Set();
 }
 
+// The sound's decoder, paused for as long as this lives. Before the kernel's lock: it may need that to finish.
+struct SoundHeld {
+  rex::audio::XmaDecoder& decoder =
+      *static_cast<rex::audio::AudioSystem*>(rex::system::kernel_state()->emulator()->audio_system())->xma_decoder();
+  SoundHeld() { decoder.Pause(); }
+  ~SoundHeld() { decoder.Resume(); }
+};
+
 // True once the graphics processor has done all it was given; only this thread gives it more.
 bool GraphicsAtRest(CommandProcessor& processor) {
   const auto until = Clock::now() + std::chrono::milliseconds(200);
@@ -124,14 +141,53 @@ std::vector<Region> Regions() {
     for (uint64_t at = heap->heap_base(), end = at + heap->heap_size(); at < end;) {
       rex::memory::HeapAllocationInfo info{};
       if (!heap->QueryRegionInfo(uint32_t(at), &info) || !info.region_size) break;
-      constexpr uint32_t kBoth = rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite;
-      if ((info.state & rex::memory::kMemoryAllocationCommit) && (info.protect & kBoth) == kBoth) {
-        regions.push_back({uint32_t(info.base_address), uint32_t(info.region_size)});
+      if (info.state) {
+        regions.push_back({info.base_address, info.region_size, info.allocation_base, info.allocation_size, info.allocation_protect,
+                           info.protect, info.state});
       }
       at = uint64_t(info.base_address) + info.region_size;
     }
   }
   return regions;
+}
+
+// Gives back what the game has asked for since and asks for what it had, at the same places.
+bool LayOut(const std::vector<Region>& then) {
+  const auto heap = [](const Region& region) { return rex::system::kernel_memory()->LookupHeap(region.start); };
+  const auto now = Regions();
+  const auto whole = [](const std::vector<Region>& of, const Region& as) {
+    return std::ranges::any_of(of, [&](const Region& r) { return r.base == as.base && r.whole == as.whole; });
+  };
+  bool good = true;
+  for (const Region& r : now) {
+    if (r.start == r.base && !whole(then, r)) good &= heap(r)->Release(r.base);
+  }
+  for (const Region& r : then) {
+    if (std::ranges::any_of(now, [&](const Region& other) { return other == r; })) continue;
+    auto& in = *heap(r);
+    if (r.start == r.base && !whole(now, r)) {
+      good &= in.AllocFixed(r.base, r.whole, in.page_size(), rex::memory::kMemoryAllocationReserve, r.base_protect);
+    }
+    if (r.state & rex::memory::kMemoryAllocationCommit) {
+      good &= in.AllocFixed(r.start, r.size, in.page_size(), rex::memory::kMemoryAllocationCommit, r.base_protect);
+      if (r.protect != r.base_protect) good &= in.Protect(r.start, r.size, r.protect);
+    } else {
+      good &= in.Decommit(r.start, r.size);
+    }
+  }
+  return good;
+}
+
+// Not base + start: from 0xE0000000 up the host has it a page further on.
+uint8_t* Host(const Region& region) { return rex::system::kernel_memory()->TranslateVirtual(region.start); }
+
+// By number, not by handle: the game closes the handle of one that runs on.
+std::vector<rex::system::object_ref<XThread>> Threads() {
+  std::vector<rex::system::object_ref<XThread>> threads;
+  for (uint32_t id = 1; id < 1000; ++id) {
+    if (auto thread = rex::system::kernel_state()->GetThreadByID(id)) threads.push_back(std::move(thread));
+  }
+  return threads;
 }
 
 // The game's other threads, held still for as long as this lives. Only with the kernel's lock, so that none of them has it.
@@ -141,7 +197,7 @@ class Held {
 
  public:
   Held() {
-    for (const auto& thread : rex::system::kernel_state()->object_table()->GetObjectsByType<XThread>()) {
+    for (const auto& thread : Threads()) {
       if (!thread->is_guest_thread() || !thread->is_running() || !thread->thread_state()) continue;
       contexts[thread->guest_object()] = thread->thread_state()->context();
       if (thread.get() != XThread::GetCurrentThread()) handles_.push_back(HANDLE(thread->thread()->native_handle()));
@@ -212,6 +268,8 @@ State::Object Described(XObject& object) {
     known.manual = (file.entry()->attributes() & rex::filesystem::kFileAttributeDirectory) != 0;
     known.position = file.position();
     known.path = file.entry()->absolute_path();
+  } else if (object.type() == XObject::Type::Thread) {
+    known.state = static_cast<XThread&>(object).is_running();
   }
   return known;
 }
@@ -255,7 +313,12 @@ Live Matched(const State& state, const Live& live, const std::map<uint32_t, PPCC
       });
     }
     if (matched[i]) continue;
-    if (XObject::Type(then.type) == XObject::Type::Event && !then.guest) {
+    if (XObject::Type(then.type) == XObject::Type::Thread && !then.state) {
+      // It was over and the game had only not closed its handle yet: to wait for it is all that is left to do.
+      auto* over = new XEvent(kernel);
+      over->Initialize(true, true);
+      matched[i] = rex::system::retain_object<XObject>(over);
+    } else if (XObject::Type(then.type) == XObject::Type::Event && !then.guest) {
       auto* event = new XEvent(kernel);
       event->Initialize(then.manual, then.state);
       matched[i] = rex::system::retain_object<XObject>(event);
@@ -287,17 +350,19 @@ std::string TakeState(uint8_t* base, std::shared_ptr<const State>& taken) {
   auto state = std::make_shared<State>();
   state->regions = Regions();
   size_t size = 0;
-  for (const Region& region : state->regions) size += region.size;
+  for (const Region& region : state->regions) size += region.saved() ? region.size : 0;
   static std::vector<uint8_t> memory;  // kept from one try to the next
   memory.resize(size);
   {
+    const SoundHeld sound;
     // Nothing slow between these two: a thread that wakes meanwhile stops at the lock, not in its wait.
     auto lock = rex::thread::global_critical_region::AcquireDirect();
     const Held held;
     if (std::string busy = held.Busy(); !busy.empty()) return busy;
     size_t at = 0;
     for (const Region& region : state->regions) {
-      std::memcpy(memory.data() + at, base + region.start, region.size);
+      if (!region.saved()) continue;
+      std::memcpy(memory.data() + at, Host(region), region.size);
       at += region.size;
     }
     for (const auto& [guest, context] : held.contexts) state->threads.emplace(guest, *context);
@@ -305,6 +370,7 @@ std::string TakeState(uint8_t* base, std::shared_ptr<const State>& taken) {
     const auto& registers = graphics.register_file()->values;
     state->registers.assign(std::begin(registers), std::end(registers));
     state->ring_at = processor.*(&Processor::read_ptr_index_);
+    state->sound = sound.decoder.Save();
     state->ticks = rex::chrono::Clock::QueryGuestTickCount();
   }
   state->memory = std::move(memory);
@@ -323,18 +389,9 @@ std::string RestoreState(uint8_t* base, const State& state) {
   if (!GraphicsAtRest(processor)) return "busy: the graphics";
   const auto begin = Clock::now();
   // Everything is looked at before anything is changed.
-  if (const auto regions = Regions(); regions != state.regions) {
-    std::string which;
-    for (const Region& r : regions) {
-      if (std::ranges::find(state.regions, r) == state.regions.end()) which += fmt::format(" +{:08X}:{:X}", r.start, r.size);
-    }
-    for (const Region& r : state.regions) {
-      if (std::ranges::find(regions, r) == regions.end()) which += fmt::format(" -{:08X}:{:X}", r.start, r.size);
-    }
-    return "the game's memory is laid out differently:" + which.substr(0, 1500);
-  }
   size_t changed = 0;
   {
+    const SoundHeld sound;
     auto lock = rex::thread::global_critical_region::AcquireDirect();
     const Held held;
     if (std::string busy = held.Busy(); !busy.empty()) return busy;
@@ -347,16 +404,20 @@ std::string RestoreState(uint8_t* base, const State& state) {
       }
     }
     if (held.contexts.size() != state.threads.size()) return "busy: a thread is missing";
-    const Live live = Objects();
+    Live live = Objects();
     std::string why;
     const Live matched = Matched(state, live, held.contexts, why);
     if (!why.empty()) return why;
+    if (!sound.decoder.Restore(state.sound)) return "the sound does not fit";
 
-    // From here on there is no way back. What was made anew above has written to memory; so memory comes after it.
+    // From here on there is no way back. What was made anew above has written to memory; so memory comes after it. So does the
+    // end of what is not needed any more: it gives its own memory back.
     auto& table = *kernel->object_table();
     for (const auto& object : Objects()) {
       for (const uint32_t handle : std::vector<uint32_t>(object->handles())) table.RemoveHandle(handle);
     }
+    live.clear();
+    if (!LayOut(state.regions)) REXLOG_ERROR("Save state: the memory is not laid out as it was");
     for (size_t i = 0; i < matched.size(); ++i) {
       const State::Object& then = state.objects[i];
       XObject& object = *matched[i];
@@ -376,8 +437,9 @@ std::string RestoreState(uint8_t* base, const State& state) {
     constexpr uint32_t kPage = 4096;
     size_t at = 0;
     for (const Region& region : state.regions) {
+      if (!region.saved()) continue;
       for (uint32_t offset = 0; offset < region.size; offset += kPage, at += kPage) {
-        uint8_t* to = base + region.start + offset;
+        uint8_t* to = Host(region) + offset;
         if (!std::memcmp(to, state.memory.data() + at, kPage)) continue;
         std::memcpy(to, state.memory.data() + at, kPage);  // as the game writes: who watches the page hears of it
         ++changed;
@@ -411,7 +473,7 @@ std::string RestoreState(uint8_t* base, const State& state) {
 namespace {
 
 // The file: kMagic, then numbers and blocks as they come; memory in pieces, each packed for itself.
-constexpr uint64_t kMagic = 0x3130455441545347;  // "GSTATE01"; another number whenever what follows changes
+constexpr uint64_t kMagic = 0x3430455441545347;  // "GSTATE04"; another number whenever what follows changes
 constexpr size_t kPiece = 1 << 20;
 
 template <typename T>
@@ -475,6 +537,7 @@ bool WriteState(const State& state, const std::filesystem::path& path) {
     Put(to, uint32_t(sizeof(PPCContext)));
     PutAll(to, state.regions);
     PutAll(to, state.registers);
+    PutAll(to, state.sound);
     Put(to, state.ring_at);
     Put(to, state.ticks);
     Put(to, uint32_t(state.threads.size()));
@@ -508,7 +571,8 @@ std::shared_ptr<const State> ReadState(const std::filesystem::path& path) {
   uint64_t magic = 0, size = 0;
   uint32_t context_size = 0, count = 0;
   if (!Get(from, magic) || magic != kMagic || !Get(from, context_size) || context_size != sizeof(PPCContext) ||
-      !GetAll(from, state->regions, 1 << 20) || !GetAll(from, state->registers, 1 << 20) || !Get(from, state->ring_at) ||
+      !GetAll(from, state->regions, 1 << 20) || !GetAll(from, state->registers, 1 << 20) ||
+      !GetAll(from, state->sound, 1 << 26) || !Get(from, state->ring_at) ||
       !Get(from, state->ticks) || !Get(from, count) || count > 1000) {
     return nullptr;
   }
@@ -530,7 +594,7 @@ std::shared_ptr<const State> ReadState(const std::filesystem::path& path) {
     state->objects.push_back(std::move(o));
   }
   uint64_t all = 0;
-  for (const Region& region : state->regions) all += region.size;
+  for (const Region& region : state->regions) all += region.saved() ? region.size : 0;
   if (!Get(from, size) || size != all || size > (uint64_t(1) << 32)) return nullptr;
   std::vector<std::vector<uint8_t>> packed((size + kPiece - 1) / kPiece);
   for (auto& piece : packed) {
