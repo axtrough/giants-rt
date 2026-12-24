@@ -62,6 +62,7 @@ You do not have to download any of this yourself. Setup asks before it installs,
 | Build tools, all free | Visual Studio Build Tools (C++), Git, CMake, Ninja, LLVM, Python |
 | Libraries | the recompiler and the portal, from GitHub |
 | AMD FSR (97 MB, optional) | smoother edges and calmer light |
+| NVIDIA DLSS (120 MB, optional) | the same for NVIDIA cards; setup asks only if you have one |
 | One Windows setting | Developer Mode: setup opens the page, you turn it on |
 
 **Why is there no finished game to download?** The built game contains Activision's code. So your PC builds it from your own disc,
@@ -92,15 +93,15 @@ HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR
 - Sun shadows, sky light and bounced light, all traced; lamps, fire, eyes and crystals light what is around them
 - Mirrors in water, metal, gems and eyes; relief on stone and wood
 - AMD FSR for smooth edges, FSR Ray Regeneration for calm light and FSR Frame Generation (Radeon RX 9000), Anti-Lag 2, HDR
-- NVIDIA DLSS, DLSS Ray Reconstruction, DLSS Frame Generation and Reflex, shown on NVIDIA cards only. **Never run on an NVIDIA card
-  yet**, and only in the build if you add NVIDIA's DLSS SDK yourself: [how](docs/native-renderer.md#nvidias-networks)
-- HD textures and material maps, made on your PC from your own disc:
-  [texture pack](tools/texture_pack/README.md), [material maps](tools/material_maps/README.md) (optional)
+- NVIDIA DLSS, DLSS Ray Reconstruction, DLSS Frame Generation and Reflex, on NVIDIA cards only: `setup.bat` asks if you want them.
+  **Never run on an NVIDIA card yet**
+- HD textures and material maps, made on your PC from your own disc. Optional, and for now only for people who are at home with
+  Python: [texture pack](tools/texture_pack/README.md), [material maps](tools/material_maps/README.md)
 
 ## How far it is
 
-The tutorial level has been looked at closely, of the 18 others the start of each beside the original. Known faults and measurements:
-[docs/native-renderer.md](docs/native-renderer.md); what each session did: [docs/STATUS.md](docs/STATUS.md).
+The tutorial level has been looked at closely, of the 18 others the start of each beside the original. For developers, long and
+technical: [how the renderer works and its known faults](docs/native-renderer.md), [work log](docs/STATUS.md).
 
 Something looks wrong? Press F7 there and [open an issue](https://github.com/axtrough/giants-rt/issues) with the picture `scene_....bmp`
 from the game's folder. Keep the `.frame` file beside it to yourself: it holds parts of the game.

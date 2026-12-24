@@ -684,8 +684,9 @@ they lie elsewhere there. Ask through a function that is compiled in the SDK (`g
 
 ## NVIDIA's networks
 
-`native_ngx.cpp` has DLSS, its Frame Generation, Ray Reconstruction and Reflex. It is built in only if `thirdparty/ngx` is there:
-`include`, `lib/nvsdk_ngx_d.lib` and `bin/*.dll` of [NVIDIA's DLSS SDK](https://github.com/NVIDIA/DLSS) 310.9, and `nvapi` with the headers
+`native_ngx.cpp` has DLSS, its Frame Generation, Ray Reconstruction and Reflex. It is built in only if `thirdparty/ngx` is there; `setup.bat` offers it
+on a PC with an NVIDIA card, or by hand:
+`include`, `lib/nvsdk_ngx_d.lib` and `bin/*.dll` of [NVIDIA's DLSS SDK](https://github.com/NVIDIA/DLSS) 310.9.16, and `nvapi` with the headers
 of [NVAPI](https://github.com/NVIDIA/nvapi). It has never run on an NVIDIA card.
 
 ## The settings menu's look

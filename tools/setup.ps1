@@ -75,7 +75,7 @@ if ((Get-FileHash rom\default.xex -Algorithm SHA256).Hash.ToLower() -notin $know
 }
 Write-Host 'The right version.'
 
-Step "3/5 AMD's FSR libraries (optional: smoother edges, calmer light)"
+Step "3/5 AMD's and NVIDIA's libraries (optional: smoother edges, calmer light)"
 $fsr = 'thirdparty\fidelityfx\bin'
 $libraries = @{
     'amd_fidelityfx_loader_dx12.dll'         = 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'
@@ -87,7 +87,7 @@ $libraries = @{
 $wanted = @($libraries.Keys | Where-Object { -not (Test-Path "$fsr\$_") })
 if (-not $wanted) {
     Write-Host 'All there.'
-} elseif ((Read-Host 'Download them from AMD on GitHub (97 MB, FidelityFX SDK 2.4.0)? y/n') -eq 'y') {
+} elseif ((Read-Host 'Download AMD FSR from AMD on GitHub (97 MB, FidelityFX SDK 2.4.0)? y/n') -eq 'y') {
     New-Item -ItemType Directory -Force $fsr | Out-Null
     [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
     $ProgressPreference = 'SilentlyContinue'  # its bar makes downloads many times slower
@@ -100,6 +100,43 @@ if (-not $wanted) {
         Move-Item "$fsr\$name.part" "$fsr\$name"
         Write-Host "  $name"
     }
+}
+
+# NVIDIA's, for DLSS and Reflex, from fixed commits: exactly the files the renderer was built with.
+$nvidia = (Get-CimInstance Win32_VideoController).Name -match 'NVIDIA'
+if ($nvidia -and -not (Test-Path thirdparty\ngx) -and
+    (Read-Host 'Download NVIDIA DLSS from NVIDIA on GitHub (120 MB, DLSS SDK 310.9.16)? You accept its licence with it: github.com/NVIDIA/DLSS. Not tested on an NVIDIA card yet. y/n') -eq 'y') {
+    $part = 'thirdparty\ngx.part'
+    New-Item -ItemType Directory -Force "$part\bin", "$part\lib", "$part\include", "$part\nvapi" | Out-Null
+    [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+    $ProgressPreference = 'SilentlyContinue'
+    $dlss = 'https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689'
+    $nvapi = 'https://github.com/NVIDIA/nvapi/raw/51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e'
+    Invoke-WebRequest "$dlss/LICENSE.txt" -OutFile "$part\LICENSE.txt" -UseBasicParsing
+    foreach ($name in @(
+        'nvsdk_ngx.h', 'nvsdk_ngx_defs.h', 'nvsdk_ngx_defs_dlssd.h', 'nvsdk_ngx_defs_dlssg.h', 'nvsdk_ngx_helpers.h',
+        'nvsdk_ngx_helpers_cuda.h', 'nvsdk_ngx_helpers_d3d.h', 'nvsdk_ngx_helpers_dlssd.h',
+        'nvsdk_ngx_helpers_dlssd_d3d.h', 'nvsdk_ngx_helpers_dlssg.h', 'nvsdk_ngx_helpers_dlssg_d3d.h',
+        'nvsdk_ngx_loader.h', 'nvsdk_ngx_params.h', 'nvsdk_ngx_params_dlssd.h', 'nvsdk_ngx_params_dlssg.h')) {
+        Invoke-WebRequest "$dlss/include/$name" -OutFile "$part\include\$name" -UseBasicParsing
+    }
+    foreach ($name in @(
+        'License.txt', 'nvapi.h', 'nvapi_interface.h', 'nvapi_lite_common.h', 'nvapi_lite_d3dext.h',
+        'nvapi_lite_salend.h', 'nvapi_lite_salstart.h', 'nvapi_lite_sli.h', 'nvapi_lite_stereo.h',
+        'nvapi_lite_surround.h')) {
+        Invoke-WebRequest "$nvapi/$name" -OutFile "$part\nvapi\$name" -UseBasicParsing
+    }
+    foreach ($file in @(
+        @('x64/nvsdk_ngx_d.lib', 'lib', 'bc43df9ec032004fde681d3e3afd01cde239e03a0125b822e88674c84287f99c'),
+        @('rel/nvngx_dlss.dll', 'bin', 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'),
+        @('rel/nvngx_dlssd.dll', 'bin', 'b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee'),
+        @('rel/nvngx_dlssg.dll', 'bin', '8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7'))) {
+        $to = "$part\$($file[1])\$(Split-Path $file[0] -Leaf)"
+        Invoke-WebRequest "$dlss/lib/Windows_x86_64/$($file[0])" -OutFile $to -UseBasicParsing
+        if ((Get-FileHash $to -Algorithm SHA256).Hash -ne $file[2]) { Stop-Setup "$($file[0]) came damaged. Run setup.bat again." }
+        Write-Host "  $(Split-Path $to -Leaf)"
+    }
+    Move-Item $part thirdparty\ngx  # in one go: a half one would break the build
 }
 
 Step '4/5 Libraries (a while the first time; nothing more is asked from here on)'

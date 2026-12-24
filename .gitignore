@@ -37,4 +37,5 @@ CMakeUserPresets.json
 *.profdata
 /thirdparty/fidelityfx/bin/
 /thirdparty/ngx/
+/thirdparty/ngx.part/
 /thirdparty/xess/
