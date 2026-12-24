@@ -165,6 +165,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/soul_gem_hook.cpp
     src/hooks/spin_hook.cpp
     src/hooks/ultrawide_hook.cpp
+    src/hooks/save_state.cpp
     src/hooks/where_hook.cpp
     src/hooks/world_query_hook.cpp
 )
@@ -201,8 +202,8 @@ endif()
 
 target_link_libraries(giantsrecompiled PRIVATE skylanders_portal_rex skylanders_alchemy)
 if(WIN32)
-    # src/hooks/native_renderer.cpp
-    target_link_libraries(giantsrecompiled PRIVATE d3d12 dxgi d3dcompiler)
+    # src/hooks/native_renderer.cpp; cabinet: src/hooks/save_state.cpp
+    target_link_libraries(giantsrecompiled PRIVATE d3d12 dxgi d3dcompiler cabinet)
 endif()
 # The exe's icon is this project's own logo (tools/logo), not the disc's: see src/giants_rt.rc above.
 
