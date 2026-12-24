@@ -160,4 +160,7 @@ if (-not (Test-Path generated\default\codegen.stamp)) {
     Invoke-Native 'Preparing the build' { cmake --preset $preset "-DPYTHON_EXECUTABLE=$python" "-DPython3_EXECUTABLE=$python" }
 }
 Invoke-Native 'Building' { cmake --build --preset $preset }
+# The game looks for the disc beside itself: a link, not a second copy.
+$link = "out\build\$preset\rom"
+if (-not (Test-Path $link)) { New-Item -ItemType Junction -Path $link -Target "$PWD\rom" | Out-Null }
 Write-Host "`nDone. Start the game with play.bat. Settings: F4 in the game." -ForegroundColor Green
