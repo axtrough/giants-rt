@@ -1,8 +1,9 @@
 """Makes a pack of textures four times as wide and high as the game's, with networks made for that.
 
-Usage: make_pack.py [--interface] <pack folder> <extracted folder>...     (make_pack.py --test: self-check)
+Usage: make_pack.py [--interface | --fast] <pack folder> <extracted folder>...     (make_pack.py --test: self-check)
 
 --interface: only what is made for the interface, with HDcube and Upscayl; without it all else, with PBRify.
+--fast: PBRify V3 alone, and no pictures. V4, ten times as slow, gives stone, wood and dirt a little more grain.
 
 The extracted folders come from ../material_maps/extract.cpp. Writes
   <pack>/textures/<key>.dds             what the native renderer shows (native_renderer_upscaled)
@@ -12,12 +13,16 @@ Run again it goes on where it stopped. Normal and specular maps have no pictures
 blurred pictures that stand for what surfaces mirror, where more texels show nothing more, and textures of 16 texels.
 """
 import concurrent.futures
+import contextlib
+import functools
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -113,14 +118,38 @@ def gentle(a):
     return np.asarray(Image.fromarray(a).filter(ImageFilter.GaussianBlur(0.8)).resize((a.shape[1] * 4, a.shape[0] * 4), Image.BICUBIC))
 
 
-def load(name):
+def session_on(card, name):
     import onnxruntime
     options = onnxruntime.SessionOptions()
     options.log_severity_level = 3
-    # shortcut: the first graphics card; name another here where that is the slow one inside the processor.
+    return onnxruntime.InferenceSession(f'{HERE}/models/{name}.onnx', options, providers=[('DmlExecutionProvider', {'device_id': str(card)})])
+
+
+@functools.cache
+def fastest_card():
+    """Its number. Windows' own choice may be the slow one inside the processor."""
+    times = {}
+    for card in range(4):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                session = session_on(card, RELIEF)
+            if session.get_providers()[0] != 'DmlExecutionProvider':  # no such card: it took the processor
+                break
+            given = {session.get_inputs()[0].name: np.zeros((1, 3, RELIEF_TILE, RELIEF_TILE), np.float32)}
+            session.run(None, given)
+            start = time.perf_counter()
+            session.run(None, given)
+            times[card] = time.perf_counter() - start
+        except Exception:  # one that cannot do it
+            continue
+    if not times:
+        raise SystemExit('no graphics card with DirectX 12 found')
+    return min(times, key=times.get)
+
+
+def load(name):
     with ONE_AT_A_TIME:
-        session = onnxruntime.InferenceSession(f'{HERE}/models/{name}.onnx', options,
-                                               providers=[('DmlExecutionProvider', {'device_id': '0'})])
+        session = session_on(fastest_card(), name)
 
     given = session.get_inputs()[0].name
 
@@ -165,7 +194,7 @@ def edges(a, seen):
     return np.percentile(np.hypot(np.diff(grey, axis=0)[:, :-1], np.diff(grey, axis=1)[:-1]), 97)
 
 
-def finish(job, work, pack, relief):
+def finish(job, work, pack, relief, pictures):
     """Its lines for to_dds. relief: the network that makes normal maps, or None where the game has one."""
     key, path, name, kind = job
     small = np.asarray(Image.open(path).convert('RGBA'))
@@ -197,7 +226,7 @@ def finish(job, work, pack, relief):
         lines = f'{n.shape[1]} {n.shape[0]} 3 {work}/raw/{key}n.raw|{pack}/normals/{key}.dds\n'
     raw = f'{work}/raw/{key}.raw'
     whole.tofile(raw)
-    if kind == 'paint':
+    if kind == 'paint' and pictures:
         picture = f'{pack}/pictures/{name}'
         os.makedirs(os.path.dirname(picture), exist_ok=True)
         if np.ptp(small[..., 3]):
@@ -207,7 +236,7 @@ def finish(job, work, pack, relief):
     return lines + f'{whole.shape[1]} {whole.shape[0]} {1 if bc1 else 3} {raw}|{pack}/textures/{key}.dds\n'
 
 
-def main(pack, folders, interface):
+def main(pack, folders, interface, fast=False):
     jobs, left, seen, names, used, relieved = [], 0, set(), {}, {}, set()
     for folder in folders:
         for line in open(folder + '/materials.tsv'):
@@ -252,17 +281,18 @@ def main(pack, folders, interface):
             network(RELIEF)
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             def one(job):
-                return finish(job, work, pack, networks[RELIEF] if bare(job) else None)
+                return finish(job, work, pack, networks[RELIEF] if bare(job) else None, not fast)
             lines = list(pool.map(one, batch))
 
             def compress(part):
                 return subprocess.run([HERE + '/to_dds.exe'], input=''.join(part), text=True).returncode
             if any(pool.map(compress, [lines[i::8] for i in range(8)])):
                 raise SystemExit('to_dds failed')
-        print(f'{done} of {len(jobs)}', flush=True)
+        done = min(done, len(jobs))
+        print(f'{done} of {len(jobs)}, about {(time.time() - began) / done * (len(jobs) - done) / 60:.0f} minutes left', flush=True)
 
     # One batch is written while the graphics card works on the next.
-    before, soft = None, 0
+    before, soft, began = None, 0, time.time()
     with concurrent.futures.ThreadPoolExecutor(1) as behind:
         for start in range(0, len(jobs), BATCH):
             batch = jobs[start:start + BATCH]
@@ -283,8 +313,8 @@ def main(pack, folders, interface):
                     elif kind == 'paint' and SMOKE.search(name):
                         Image.fromarray(gentle(pad(texels))).save(f'{work}/out/{key}{part}.png', compress_level=1)
                     else:
-                        big = enlarge(network((DRAWN_ALPHA if interface else ALPHA) if part == 'a' else NETWORKS[kind]), pad(texels))
-                        if kind == 'paint' and part == 'c':
+                        big = enlarge(network((DRAWN_ALPHA if interface else ALPHA) if part == 'a' or fast else NETWORKS[kind]), pad(texels))
+                        if kind == 'paint' and part == 'c' and not fast:
                             big = mixed(big, enlarge(network(ALPHA), pad(texels)), pad(texels))
                         Image.fromarray(big).save(f'{work}/out/{key}{part}.png', compress_level=1)
             if interface:
@@ -334,8 +364,8 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--test']:
         test()
     elif len(sys.argv) > 2:
-        interface = sys.argv[1] == '--interface'
-        folders = sys.argv[1 + interface:]
-        main(folders[0].rstrip('/\\'), folders[1:], interface)
+        interface, fast = sys.argv[1] == '--interface', sys.argv[1] == '--fast'
+        folders = sys.argv[1 + (interface or fast):]
+        main(folders[0].rstrip('/\\'), folders[1:], interface, fast)
     else:
         raise SystemExit(__doc__)

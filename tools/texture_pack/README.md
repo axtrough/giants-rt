@@ -1,5 +1,8 @@
 # Upscaled textures
 
+For players: `hd_textures.bat` does all of this by itself (`whole_game.py`), the quick way: `--fast`, PBRify V3 alone, without the
+interface's pictures. Below is how the slow, best pack is made. On Level 214 (886 textures, RX 9070 XT): 232 s quick, 814 s best.
+
 `make_pack.py <pack folder> <extracted folders...>` takes the textures `../material_maps/extract.cpp` got out of a copy of
 the game's archives, makes them four times as
 large in each direction with PBRify (with `--interface` only what the interface shows, with HDcube and Upscayl) and writes them as `textures/<name>.dds` (what the game loads, compressed by

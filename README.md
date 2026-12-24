@@ -63,7 +63,21 @@ You do not have to download any of this yourself. Setup asks before it installs,
 | Libraries | the recompiler and the portal, from GitHub |
 | AMD FSR (97 MB, optional) | smoother edges and calmer light |
 | NVIDIA DLSS (120 MB, optional) | the same for NVIDIA cards; setup asks only if you have one |
+| HD textures (optional) | made on your PC from your own disc, see below |
 | One Windows setting | Developer Mode: setup opens the page, you turn it on |
+
+### HD textures
+
+Setup asks if you want them; later, open **`hd_textures.bat`**. It makes the textures of your own disc four times as wide and high, and
+material maps for relief, roughness and metal. The first levels come first, you can play meanwhile, and close it and go on another time.
+
+| | |
+|---|---|
+| Time | 4 minutes for a level on a Radeon RX 9070 XT, about 1.5 hours for the whole game (estimated); longer on slower cards |
+| Space | about 40 GB |
+| Only one level | `hd_textures.bat Level_214_Tutotial_2` (the names are the files in `rom\level`) |
+
+F1 in the game switches them on and off. They are made from the game's pictures: please do not share them.
 
 **Why is there no finished game to download?** The built game contains Activision's code. So your PC builds it from your own disc,
 which took 6 minutes on a fast PC once the tools were there, and longer on others.
@@ -95,8 +109,7 @@ HDR: turn it on in Windows and in F4 > Ray tracing, restart, then "Calibrate HDR
 - AMD FSR for smooth edges, FSR Ray Regeneration for calm light and FSR Frame Generation (Radeon RX 9000), Anti-Lag 2, HDR
 - NVIDIA DLSS, DLSS Ray Reconstruction, DLSS Frame Generation and Reflex, on NVIDIA cards only: `setup.bat` asks if you want them.
   **Never run on an NVIDIA card yet**
-- HD textures and material maps, made on your PC from your own disc. Optional, and for now only for people who are at home with
-  Python: [texture pack](tools/texture_pack/README.md), [material maps](tools/material_maps/README.md)
+- [HD textures](#hd-textures) and material maps, made on your PC from your own disc
 
 ## How far it is
 

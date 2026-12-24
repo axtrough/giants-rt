@@ -139,6 +139,14 @@ if ($nvidia -and -not (Test-Path thirdparty\ngx) -and
     Move-Item $part thirdparty\ngx  # in one go: a half one would break the build
 }
 
+$hd = $false
+if (-not (Test-Path 'out\build\win-amd64-release\texture_packs\hd\textures')) {
+    Write-Host "`nHD textures and material maps, made on this PC from your own disc: sharper pictures, relief, metal that shines."
+    Write-Host 'About 40 GB, and 1.5 hours on a Radeon RX 9070 XT, several on slower cards. You can play meanwhile, close it and go on'
+    Write-Host 'later with hd_textures.bat. The first levels come first. Better leave it with less than 12 GB of video memory.'
+    $hd = (Read-Host 'Make them once the game is built? y/n') -eq 'y'
+}
+
 Step '4/5 Libraries (a while the first time; nothing more is asked from here on)'
 # From the ZIP there is no git folder yet, and only git gets the libraries (and later updates).
 if (-not (Test-Path .git)) { Invoke-Native 'Preparing the folder' { git init -q -b main } }
@@ -164,3 +172,9 @@ Invoke-Native 'Building' { cmake --build --preset $preset }
 $link = "out\build\$preset\rom"
 if (-not (Test-Path $link)) { New-Item -ItemType Junction -Path $link -Target "$PWD\rom" | Out-Null }
 Write-Host "`nDone. Start the game with play.bat. Settings: F4 in the game." -ForegroundColor Green
+if ($hd) {
+    Write-Host "`nNow the HD textures. You can play already." -ForegroundColor Yellow
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\hd_textures.ps1
+} else {
+    Write-Host 'HD textures from your disc, whenever you like: hd_textures.bat'
+}
